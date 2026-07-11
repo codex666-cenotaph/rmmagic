@@ -75,6 +75,11 @@ func CreateSchedule(ctx context.Context, tx pgx.Tx, tenantID, scriptID, createdB
 	name, cron string, target, params json.RawMessage,
 	timeoutS, expiresInS int, enabled bool, checkType string, warningExitCodes []int32,
 	nextRunAt time.Time) (uuid.UUID, error) {
+	// warning_exit_codes is NOT NULL; a nil slice encodes to SQL NULL, so
+	// normalize to an empty array for non-exit-code checks.
+	if warningExitCodes == nil {
+		warningExitCodes = []int32{}
+	}
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO schedules (tenant_id, script_id, name, cron, target, parameters,
@@ -90,6 +95,9 @@ func UpdateSchedule(ctx context.Context, tx pgx.Tx, id uuid.UUID,
 	name, cron string, target, params json.RawMessage,
 	timeoutS, expiresInS int, enabled bool, checkType string, warningExitCodes []int32,
 	nextRunAt time.Time) error {
+	if warningExitCodes == nil {
+		warningExitCodes = []int32{}
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE schedules SET name=$2, cron=$3, target=$4, parameters=$5,
 		       timeout_s=$6, expires_in_s=$7, enabled=$8, check_type=$9, warning_exit_codes=$10,
