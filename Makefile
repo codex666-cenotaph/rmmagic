@@ -44,10 +44,10 @@ migrate-down:
 	migrate -path server/migrations -database "$(DATABASE_URL)" down 1
 
 dev-stack:
-	docker compose up -d --wait
+	docker compose -f docker-compose.dev.yml up -d --wait
 
 dev-stack-down:
-	docker compose down
+	docker compose -f docker-compose.dev.yml down
 
 # dev starts the backend (port 8080) and the Vite HMR dev server (port
 # 5173) together. Open http://localhost:5173 in your browser; API

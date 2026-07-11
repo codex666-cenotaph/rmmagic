@@ -12,7 +12,7 @@ multi-tenant dashboard/config platform, secure Linux agent with full lifecycle (
 ## Repository Layout (monorepo, Go workspace)
 
 ```
-go.work, Makefile, docker-compose.yml        # dev stack: postgres, nats, minio, mailpit
+go.work, Makefile, docker-compose.dev.yml    # dev stack: postgres, nats, minio, mailpit
 proto/rmm/v1/                                # protobuf agent↔server protocol (buf toolchain)
 server/                                      # Go module
   cmd/rmmserver/main.go                      # single binary, --roles=api,gateway,worker

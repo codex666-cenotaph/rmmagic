@@ -1,3 +1,11 @@
+# Local development stack only (postgres, nats, minio, mailpit) — used by
+# `make dev-stack`. It publishes service ports on 127.0.0.1 and uses fixed
+# dev-only credentials, so never run it on a deployment host.
+#
+# Production deploys use docker-compose.prod.yml via deploy.sh or
+# deploy/redeploy.sh:
+#   docker compose -f docker-compose.prod.yml up -d --wait
+
 services:
   postgres:
     image: postgres:16-alpine
