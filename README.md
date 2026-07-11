@@ -48,22 +48,35 @@ cd web && npm install && npm run dev   # http://localhost:5173, proxies /api
 ```
 
 Enroll a Linux endpoint: create an enrollment token in the dashboard
-(Enrollment page), then on the endpoint:
+(Enrollment page). The simplest install downloads the prebuilt static
+binary from the latest GitHub release — no source checkout, no Go
+toolchain, works on any Linux:
 
 ```sh
-go -C agent build -o rmmagent ./cmd/rmmagent
-sudo ./rmmagent enroll --server http://localhost:8080 --token rmme_...
-sudo ./rmmagent run        # use --state-dir for non-root development
+curl -fsSL https://raw.githubusercontent.com/codex666-cenotaph/rmmagic/main/deploy/install.sh \
+  | sudo bash -s -- --server https://rmm.example.com --token rmme_...
 ```
 
-For a real endpoint, `deploy/install-agent.sh` does this end to end —
-it builds/installs the binary, prompts for the server URL and token, and
-optionally installs a systemd unit so the agent runs at boot:
+`deploy/install.sh` verifies the binary's checksum, installs it, enrolls,
+and starts a hardened systemd service. (Prebuilt binaries come from
+`.github/workflows/release.yml`, which publishes them on a version tag —
+`git tag vX.Y.Z && git push --tags`.)
+
+To build from a source checkout instead, `deploy/install-agent.sh` does
+the same end to end using the local Go toolchain:
 
 ```sh
 sudo deploy/install-agent.sh                       # guided, interactive
 sudo deploy/install-agent.sh \
   --server https://rmm.example.com --token rmme_... --service   # unattended
+```
+
+For local development the raw commands are:
+
+```sh
+go -C agent build -o rmmagent ./cmd/rmmagent
+sudo ./rmmagent enroll --server http://localhost:8080 --token rmme_...
+sudo ./rmmagent run        # use --state-dir for non-root development
 ```
 
 The device appears on the Devices page within seconds (heartbeat) and
