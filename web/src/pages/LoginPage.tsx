@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { login, mfaVerify } from "../api/client";
 import { ErrorText } from "../components/ui";
+import { ZapIcon } from "../components/icons";
 
 export function LoginPage() {
   const [email, setEmail] = useState("");
@@ -53,7 +54,12 @@ export function LoginPage() {
 
   return (
     <main className="login-wrap">
-      <h1>rmmagic</h1>
+      <h1>
+        <span className="brand-mark">
+          <ZapIcon size={16} />
+        </span>{" "}
+        rmmagic
+      </h1>
       {step === "credentials" ? (
         <form onSubmit={onSubmitCredentials}>
           <label>

@@ -22,6 +22,7 @@ import {
   TokensIcon,
   UpdatesIcon,
   UsersIcon,
+  ZapIcon,
 } from "./components/icons";
 
 interface NavItem {
@@ -166,7 +167,10 @@ export function AppShell() {
     <div className={`shell ${navOpen ? "nav-open" : ""}`}>
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">◆</span> rmmagic
+          <span className="brand-mark">
+            <ZapIcon size={15} />
+          </span>{" "}
+          rmmagic
         </div>
         <nav>
           {groups.map((group) => (
@@ -202,9 +206,16 @@ export function AppShell() {
           >
             ☰
           </button>
-          <span className="tenant">{me.tenant.name}</span>
+          <span className="tenant">
+            <span className="tenant-avatar">
+              {me.tenant.name.charAt(0) || "?"}
+            </span>
+            {me.tenant.name}
+          </span>
           <span className="who">
             <ThemeToggle />
+            <span className="who-divider" />
+            <span className="who-avatar">{me.user.email.charAt(0)}</span>
             <span className="who-email">{me.user.email}</span>
             <button type="button" onClick={() => void onLogout()}>
               Log out
