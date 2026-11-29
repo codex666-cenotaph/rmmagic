@@ -16,7 +16,8 @@ Options:
   --help        show this help
 
 On first run this script will:
-  1. Create a .env file with generated secrets (interactive)
+  1. Create a .env file with generated secrets (interactive), including the
+     agent update-signing key used to sign the agents it builds
   2. Build images
   3. Start all services
   4. Run database migrations
@@ -144,13 +145,70 @@ done
 [[ ${#RMM_MASTER_KEY} -ne 64 ]] && \
   die "RMM_MASTER_KEY must be exactly 64 hex characters. Regenerate with: head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'"
 
+# ── agent update-signing key ─────────────────────────────────────────────────
+#
+# The server image compiles the agent too. On startup the server signs those
+# binaries with RMM_UPDATE_SIGNING_KEY and registers them as releases, so the
+# Enrollment page can hand them out and Agent Updates can roll them out.
+# Agents only accept updates signed by the key they were built to trust, so
+# the key is generated once and kept: changing it orphans installed agents.
+
+if [[ -z "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
+  if command -v openssl >/dev/null 2>&1; then
+    RMM_UPDATE_SIGNING_KEY=$(openssl genpkey -algorithm ed25519 -outform DER | base64 | tr -d '\n')
+    printf "RMM_UPDATE_SIGNING_KEY='%s'\n" "$RMM_UPDATE_SIGNING_KEY" >> "$ENV_FILE"
+    export RMM_UPDATE_SIGNING_KEY
+    ok "Generated agent update-signing key (saved to $ENV_FILE — back it up; agents trust only this key)"
+    BUILD=true
+  else
+    info "openssl not found: skipping agent signing key (agents won't be auto-registered)"
+  fi
+fi
+
+# Public half, embedded into the bundled agents at build time.
+update_public_key() {
+  local k="$1"
+  if [[ "$k" == *"-----BEGIN"* ]]; then
+    printf '%b' "$k" | openssl pkey -pubout -outform DER
+  else
+    printf '%s' "$k" | base64 -d | openssl pkey -inform DER -pubout -outform DER
+  fi | tail -c 32 | base64 | tr -d '\n'
+}
+
+if [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]] && command -v openssl >/dev/null 2>&1; then
+  TRUSTED_UPDATE_KEYS=$(update_public_key "$RMM_UPDATE_SIGNING_KEY") \
+    || die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid Ed25519 key"
+  export TRUSTED_UPDATE_KEYS
+fi
+
+# Version stamped into the bundled agents: the git tag/commit of this
+# checkout ("0.1.0-12-gabc1234"); dirty trees get a timestamp so each
+# rebuild registers as a new release instead of colliding.
+agent_version() {
+  local raw
+  raw=$(git describe --tags --always --dirty 2>/dev/null || echo "")
+  raw="${raw#v}"
+  [[ -z "$raw" ]] && raw="dev"
+  [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]] || raw="0.0.0-$raw"
+  [[ "$raw" == *-dirty ]] && raw="${raw}.$(date -u +%Y%m%d%H%M%S)"
+  printf '%s' "$raw"
+}
+
 # ── build or pull ─────────────────────────────────────────────────────────────
 
 if $BUILD; then
-  info "Building images from source..."
+  export AGENT_VERSION AGENT_COMMIT
+  AGENT_VERSION=$(agent_version)
+  AGENT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  info "Building images from source (agent ${AGENT_VERSION})..."
+  [[ -z "${TRUSTED_UPDATE_KEYS:-}" ]] && \
+    info "No update key: bundled agents will refuse updates and won't be auto-registered"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull
 else
   info "Pulling pre-built images from registry..."
+  info "(Pre-built images bundle agents that trust the CI update key; they are only"
+  info " auto-registered if RMM_UPDATE_SIGNING_KEY is that same key. Use --build to"
+  info " build agents that trust this server's key.)"
   docker compose -f "$COMPOSE_FILE" pull
 fi
 
@@ -192,8 +250,9 @@ echo ""
 docker compose -f "$COMPOSE_FILE" ps
 echo ""
 echo "  Dashboard    : http://${HOST}:${PORT}"
-echo "  Agent enroll : create a token on the Enrollment page, then on the endpoint:"
-echo "                 sudo rmmagent enroll --server http://${HOST}:${PORT} --token rmme_..."
+echo "  Agent install: create a token on the Enrollment page and run the install"
+echo "                 command it shows on the device (agents built by this deploy"
+echo "                 are registered automatically — see Agent Updates)."
 echo ""
 if [[ "${RMM_COOKIE_SECURE:-false}" != "true" ]]; then
   echo "  Note: RMM_COOKIE_SECURE=false (plain HTTP). Put this behind TLS and set"

@@ -49,7 +49,7 @@ export function UpdatesPage() {
     <div>
       <PageHeader
         title="Agent Updates"
-        description="Releases are signed binaries agents verify (sha256 + Ed25519) before swapping. Roll one out to a site to upgrade its agents."
+        description="Releases are signed binaries agents verify (sha256 + Ed25519) before swapping. Agents built by your server are registered here automatically on deploy; roll one out to upgrade agents."
         actions={
           canManage && (
             <button type="button" className="primary" onClick={() => setCreating(true)}>

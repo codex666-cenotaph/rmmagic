@@ -53,6 +53,10 @@ services:
       RMM_S3_ACCESS_KEY: "rmm"
       RMM_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
       RMM_S3_USE_SSL: "false"
+      # Signs the agent binaries bundled in the server image and registers
+      # them as releases on startup (see server/Dockerfile). deploy.sh
+      # generates it; must match the key the bundled agents were built to trust.
+      RMM_UPDATE_SIGNING_KEY: ${RMM_UPDATE_SIGNING_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

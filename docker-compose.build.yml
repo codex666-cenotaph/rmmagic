@@ -6,6 +6,13 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
+      # The server image also compiles the agent; deploy.sh sets these so
+      # the bundled agents carry this build's version and trust the update
+      # key the server signs with (RMM_UPDATE_SIGNING_KEY).
+      args:
+        AGENT_VERSION: ${AGENT_VERSION:-0.0.0-dev}
+        AGENT_COMMIT: ${AGENT_COMMIT:-unknown}
+        TRUSTED_UPDATE_KEYS: ${TRUSTED_UPDATE_KEYS:-}
 
   web:
     build:

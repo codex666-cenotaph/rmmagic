@@ -190,6 +190,12 @@ func runServe(log *slog.Logger) {
 			mux.Handle("/agent/v1/releases/", srv.Handler())
 			// Public installer downloads (latest agent binary per os/arch).
 			mux.Handle("/releases/", srv.Handler())
+			// Register the agent binaries compiled into this image (signed
+			// with RMM_UPDATE_SIGNING_KEY) so every deploy ships its agent.
+			srv.RegisterBundledAgentsWithRetry(ctx,
+				envOr("RMM_BUNDLED_AGENTS_DIR", "/app/agents"),
+				os.Getenv("RMM_UPDATE_SIGNING_KEY"),
+				envOr("RMM_BUNDLED_AGENTS_CHANNEL", "stable"))
 		}
 		if enabled["worker"] {
 			// gw is nil when the gateway role runs elsewhere; schedule-fired

@@ -202,6 +202,24 @@ jobs:
             image: ghcr.io/codex666-cenotaph/rmmagic/web
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe for the bundled agent version
+
+      - name: Bundled agent build args
+        id: agent
+        env:
+          RMM_UPDATE_SIGNING_KEY: ${{ secrets.RMM_UPDATE_SIGNING_KEY }}
+        run: |
+          raw=$(git describe --tags --always 2>/dev/null || echo dev); raw="${raw#v}"
+          [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]] || raw="0.0.0-$raw"
+          echo "version=$raw" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          # Public half only; the private key never enters the image build.
+          if [ -n "$RMM_UPDATE_SIGNING_KEY" ]; then
+            printf '%s' "$RMM_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/k.pem"
+            echo "keys=$(openssl pkey -in "$RUNNER_TEMP/k.pem" -pubout -outform DER | tail -c 32 | base64 -w0)" >> "$GITHUB_OUTPUT"
+            rm -f "$RUNNER_TEMP/k.pem"
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -232,5 +250,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AGENT_VERSION=${{ steps.agent.outputs.version }}
+            AGENT_COMMIT=${{ steps.agent.outputs.commit }}
+            TRUSTED_UPDATE_KEYS=${{ steps.agent.outputs.keys }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

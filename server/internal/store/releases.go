@@ -92,6 +92,14 @@ func LatestDownloadableRelease(ctx context.Context, tx pgx.Tx, channel, os, arch
 		ORDER BY created_at DESC LIMIT 1`, channel, os, arch))
 }
 
+// FindRelease returns the release with an exact channel/version/os/arch, or
+// ErrNotFound. Used to keep automatic registration idempotent.
+func FindRelease(ctx context.Context, tx pgx.Tx, channel, version, os, arch string) (AgentRelease, error) {
+	return scanRelease(tx.QueryRow(ctx, releaseSelect+`
+		WHERE channel = $1 AND version = $2 AND os = $3 AND arch = $4
+		ORDER BY created_at DESC LIMIT 1`, channel, version, os, arch))
+}
+
 // CreateRelease registers a release in the catalog. url may be empty for a
 // server-hosted release whose binary is uploaded afterwards (which sets
 // storage_key via SetReleaseStorageKey).

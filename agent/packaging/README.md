@@ -97,7 +97,24 @@ the public key via the `TRUSTED_UPDATE_KEYS` ldflag (comma-separated base64,
 set automatically by `release.yml`; `build.sh` reads it from the env). A
 build with no embedded key refuses all updates (fail closed).
 
-**Releasing a new agent version:**
+**Server-built agents (default for `deploy.sh`):** the server image compiles
+the agent from the same source (linux/amd64, linux/arm64, windows/amd64). On
+startup the server signs those binaries with `RMM_UPDATE_SIGNING_KEY` and
+registers them as **stable** releases — idempotently, never rolling anything
+out by itself. `deploy.sh` generates the key into `.env` on first run (back it
+up: agents only accept updates signed by the key they were built with),
+derives the public key, and passes it plus the git version into the build:
+
+```sh
+./deploy.sh --build      # builds server+agents, server registers the agents
+```
+
+Check the server log for `registered bundled agent release`, then roll out
+from **Agent Updates**. Pre-built GHCR images bundle agents that trust the CI
+key, so they are only auto-registered when `RMM_UPDATE_SIGNING_KEY` is that
+same key; use `--build` to build agents that trust your server's key.
+
+**Releasing via GitHub instead:**
 
 1. `git tag vX.Y.Z && git push --tags` → `.github/workflows/release.yml`
    builds, signs, and publishes binaries to a GitHub Release plus an

@@ -93,7 +93,9 @@ export function AgentInstall({ token }: { token?: string }) {
           can't download the agent.{" "}
           {can("agent.update") ? (
             <>
-              Register one under <Link to="/updates">Agent Updates</Link> first.
+              Deploy with <code>./deploy.sh --build</code> so the server builds and
+              registers its agents, or register one under{" "}
+              <Link to="/updates">Agent Updates</Link>.
             </>
           ) : (
             <>Ask an administrator to register one under Agent Updates.</>
