@@ -20,7 +20,9 @@ services:
     command: ["-js"]
 
   minio:
-    image: minio/minio:latest
+    # MinIO no longer publishes community images (minio/minio is frozen);
+    # pgsty/minio is a maintained community build of the same server.
+    image: pgsty/minio:latest
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
