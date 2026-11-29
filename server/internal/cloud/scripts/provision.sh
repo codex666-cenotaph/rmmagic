@@ -31,9 +31,14 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 step "Writing stack to $P"
+# Data dirs keep normal permissions: the containers' entrypoints chown
+# them to their service users (www-data, mysql, ds). Only secrets, .env
+# and the compose file are root-only.
+mkdir -p "$P"/nextcloud-data "$P"/db-data "$P"/onlyoffice-data "$P"/logs
+chmod 755 "$P" "$P"/nextcloud-data "$P"/db-data "$P"/onlyoffice-data "$P"/logs
 umask 077
-mkdir -p "$P"/nextcloud-data "$P"/db-data "$P"/onlyoffice-data "$P"/logs "$P"/secrets
-chmod 755 "$P"
+mkdir -p "$P"/secrets
+chmod 700 "$P"/secrets
 # Secrets go to files consumed through docker secrets / *_FILE variables,
 # never into the compose file or the process list.
 printf '%s' "$(param SECRET_DB_PASSWORD)" >"$P/secrets/db_password"

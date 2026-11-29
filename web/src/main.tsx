@@ -28,6 +28,11 @@ import { AuditPage } from "./pages/AuditPage";
 import { AlertsPage } from "./pages/AlertsPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
+import { CloudServersPage } from "./pages/cloud/CloudServersPage";
+import { CloudServerDetailPage } from "./pages/cloud/CloudServerDetailPage";
+import { CloudTenantsPage } from "./pages/cloud/CloudTenantsPage";
+import { CloudSettingsPage } from "./pages/cloud/CloudSettingsPage";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -78,6 +83,12 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/alerts" element={<AlertsPage />} />
               <Route path="/policies" element={<PoliciesPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              {/* CloudManager app (top-bar tab) */}
+              <Route path="/cloud" element={<CloudDashboardPage />} />
+              <Route path="/cloud/servers" element={<CloudServersPage />} />
+              <Route path="/cloud/servers/:id" element={<CloudServerDetailPage />} />
+              <Route path="/cloud/tenants" element={<CloudTenantsPage />} />
+              <Route path="/cloud/settings" element={<CloudSettingsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>

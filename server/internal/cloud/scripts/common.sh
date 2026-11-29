@@ -7,7 +7,8 @@ set -u
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
-cm() { printf 'CM:%s=%s\n' "$1" "$2"; }
+# Values are flattened to one line so a stray newline can't forge a result.
+cm() { local v="${2//$'\n'/ }"; printf 'CM:%s=%s\n' "$1" "${v//$'\r'/ }"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 param() { local v="RMM_PARAM_$1"; printf '%s' "${!v:-}"; }
 

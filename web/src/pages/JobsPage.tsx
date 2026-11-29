@@ -26,6 +26,7 @@ export function jobLabel(j: api.Job): string {
     return `${verb} ${pkgs}`;
   }
   if (j.kind === "agent_upgrade") return "Upgrade agent";
+  if (j.kind === "cloud_task") return "CloudManager task";
   return j.script_name ?? "script";
 }
 

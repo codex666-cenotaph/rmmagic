@@ -554,11 +554,24 @@ label:has(> input[type="radio"]:first-child) {
   background: var(--surface-2);
 }
 
-.app-tabs .tab-label {
-  display: none;
+/* App switcher (RMM / CloudManager): labels always shown, the active app
+   underlined like a tab. */
+.app-tabs a {
+  position: relative;
 }
 
-.app-tabs a.active .tab-label {
+.app-tabs a.active::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+.app-tabs .tab-label {
   display: inline;
 }
 
@@ -3562,7 +3575,12 @@ button.tab.active::after {
   .rail-sep {
     width: auto;
   }
-  .app-tabs,
+  .app-tabs a {
+    padding: 0 12px;
+  }
+  .app-tabs .tab-label {
+    display: none;
+  }
   .topbar-brand .tenant-name,
   .topbar-brand .tenant-status {
     display: none;

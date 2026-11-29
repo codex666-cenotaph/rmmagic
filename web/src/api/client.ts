@@ -363,7 +363,12 @@ export type JobStatus =
   | "timed_out"
   | "expired";
 
-export type JobKind = "script" | "package_install" | "package_remove" | "agent_upgrade";
+export type JobKind =
+  | "script"
+  | "package_install"
+  | "package_remove"
+  | "agent_upgrade"
+  | "cloud_task";
 
 export interface Job {
   id: string;
@@ -1031,3 +1036,207 @@ export const listAudit = (params: { limit?: number; before?: string }) => {
     `/audit${qs ? `?${qs}` : ""}`,
   );
 };
+
+// ---- CloudManager ----
+// Nextcloud + Euro-Office tenants hosted on RMM-managed servers. Every
+// host-side operation is a cloud task: a job run by the server's agent.
+
+export type CloudServerStatus = "online" | "offline" | "decommissioned";
+
+export interface CloudServer {
+  id: string;
+  device_id: string;
+  name: string;
+  hostname: string;
+  public_host: string;
+  data_root: string | null;
+  effective_data_root: string;
+  notes: string;
+  tags: string[];
+  cpu_cores: number | null;
+  ram_gb: number | null;
+  disk_gb: number | null;
+  disk_used_gb: number | null;
+  os_info: string | null;
+  kernel: string | null;
+  docker_version: string | null;
+  docker_containers: number | null;
+  probed_at: string | null;
+  last_error: string | null;
+  status: CloudServerStatus;
+  last_seen: string | null;
+  site_name: string;
+  customer_name: string;
+  tenant_count: number;
+  created_at: string;
+}
+
+export interface CloudServerBody {
+  device_id?: string;
+  name: string;
+  public_host: string;
+  data_root: string | null;
+  notes: string;
+  tags: string[];
+}
+
+export type CloudTenantStatus =
+  | "pending"
+  | "provisioning"
+  | "running"
+  | "starting"
+  | "stopping"
+  | "stopped"
+  | "deprovisioning"
+  | "deprovisioned"
+  | "error";
+
+export interface CloudHealthCheck {
+  time: string;
+  nextcloud_reachable: boolean;
+  nextcloud_response_ms: number | null;
+  onlyoffice_reachable: boolean;
+  onlyoffice_response_ms: number | null;
+  db_running: boolean;
+  containers_status: Record<string, string> | null;
+}
+
+export interface CloudTenant {
+  id: string;
+  server_id: string;
+  server_name: string;
+  name: string;
+  display_name: string;
+  admin_email: string;
+  nextcloud_port: number;
+  onlyoffice_port: number;
+  db_port: number;
+  nextcloud_url: string;
+  onlyoffice_url: string;
+  data_path: string;
+  status: CloudTenantStatus;
+  provision_log: string;
+  last_error: string | null;
+  max_users: number;
+  storage_gb: number;
+  active_task_id: string | null;
+  active_task_status: JobStatus | null;
+  health: CloudHealthCheck | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CloudTaskAction =
+  | "probe"
+  | "browse"
+  | "health"
+  | "cleanup"
+  | "provision"
+  | "start"
+  | "stop"
+  | "deprovision";
+
+export interface CloudTask {
+  id: string;
+  server_id: string;
+  cloud_tenant_id: string | null;
+  action: CloudTaskAction;
+  status: JobStatus;
+  applied: boolean;
+  // Parsed result for probe / browse / cleanup.
+  result: Record<string, unknown> | null;
+  output?: string | null;
+  exit_code: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface CloudSettings {
+  tenant_data_root: string;
+  nextcloud_image: string;
+  onlyoffice_image: string;
+  db_image: string;
+  nextcloud_port_base: number;
+  onlyoffice_port_base: number;
+  db_port_base: number;
+  health_interval_s: number;
+  updated_at?: string;
+}
+
+export interface CloudSummary {
+  servers: { total: number; online: number; offline: number; decommissioned: number };
+  tenants: {
+    total: number;
+    running: number;
+    stopped: number;
+    provisioning: number;
+    error: number;
+    healthy: number;
+    unhealthy: number;
+  };
+  server_metrics: {
+    server_id: string;
+    server_name: string;
+    status: CloudServerStatus;
+    cpu_percent: number | null;
+    ram_percent: number | null;
+    disk_percent: number | null;
+    docker_containers: number | null;
+    tenant_count: number;
+  }[];
+}
+
+export const getCloudSummary = () => request<CloudSummary>("GET", "/cloud/summary");
+
+export const listCloudServers = () =>
+  request<{ servers: CloudServer[] }>("GET", "/cloud/servers");
+export const getCloudServer = (id: string) =>
+  request<CloudServer>("GET", `/cloud/servers/${id}`);
+export const createCloudServer = (body: CloudServerBody) =>
+  request<{ id: string }>("POST", "/cloud/servers", body);
+export const updateCloudServer = (id: string, body: CloudServerBody) =>
+  request<{ ok: true }>("PATCH", `/cloud/servers/${id}`, body);
+export const deleteCloudServer = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/servers/${id}`);
+export const probeCloudServer = (id: string) =>
+  request<{ task_id: string }>("POST", `/cloud/servers/${id}/probe`, {});
+export const cleanupCloudServer = (id: string) =>
+  request<{ task_id: string }>("POST", `/cloud/servers/${id}/cleanup`, {});
+export const browseCloudServer = (id: string, path: string) =>
+  request<{ task_id: string }>("POST", `/cloud/servers/${id}/browse`, { path });
+export const listCloudServerTasks = (id: string, includeHealth = false) =>
+  request<{ tasks: CloudTask[] }>(
+    "GET",
+    `/cloud/servers/${id}/tasks${includeHealth ? "?include_health=true" : ""}`,
+  );
+export const getCloudTask = (id: string) => request<CloudTask>("GET", `/cloud/tasks/${id}`);
+
+export const listCloudTenants = (serverId?: string) =>
+  request<{ tenants: CloudTenant[] }>(
+    "GET",
+    `/cloud/tenants${serverId ? `?server_id=${encodeURIComponent(serverId)}` : ""}`,
+  );
+export const getCloudTenant = (id: string) =>
+  request<CloudTenant>("GET", `/cloud/tenants/${id}`);
+export const createCloudTenant = (body: {
+  name: string;
+  display_name: string;
+  admin_email: string;
+  admin_password: string;
+  server_id: string;
+  max_users: number;
+  storage_gb: number;
+}) => request<{ id: string; task_id: string }>("POST", "/cloud/tenants", body);
+export type CloudTenantAction = "start" | "stop" | "redeploy" | "deprovision";
+export const cloudTenantAction = (id: string, action: CloudTenantAction) =>
+  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/action`, { action });
+export const deleteCloudTenant = (id: string, force = false) =>
+  request<{ ok: true }>("DELETE", `/cloud/tenants/${id}${force ? "?force=true" : ""}`);
+export const getCloudTenantHealth = (id: string, hours = 6) =>
+  request<{ checks: CloudHealthCheck[] }>("GET", `/cloud/tenants/${id}/health?hours=${hours}`);
+
+export const getCloudSettings = () =>
+  request<{ settings: CloudSettings; defaults: CloudSettings }>("GET", "/cloud/settings");
+export const updateCloudSettings = (body: CloudSettings) =>
+  request<{ ok: true }>("PUT", "/cloud/settings", body);

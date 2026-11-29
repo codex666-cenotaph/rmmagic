@@ -76,6 +76,24 @@ Integration tests (live RLS tenant-isolation probes, full API flows):
 make test-integration   # resets the dev database schema
 ```
 
+## CloudManager
+
+The top bar switches between the **RMM** and **CloudManager** apps.
+CloudManager hosts Nextcloud + Euro-Office tenants (one Docker Compose
+stack per customer) on your own servers. It used to be a separate
+SSH-driven project; here a cloud server is simply an enrolled Linux
+device, and every operation (probe, provision/redeploy, start/stop,
+remove, orphan cleanup, health checks, folder browsing) runs as a task
+through that server's RMM agent. No SSH keys or inbound access needed.
+
+1. Enroll the server like any endpoint (`deploy/install-agent.sh`).
+2. CloudManager → Servers → **Add server**, pick the device and set the
+   public host users will reach it at.
+3. Tenants → **Provision tenant**. Docker and the compose plugin are
+   installed on first use.
+
+See `docs/API.md` (CloudManager) for the API and security model.
+
 ## Architecture
 
 See `docs/PLAN.md` for the MVP architecture, data model, security

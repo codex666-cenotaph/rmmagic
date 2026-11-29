@@ -783,7 +783,7 @@ function StatsTab({
   );
 }
 
-function MetricCard({
+export function MetricCard({
   title,
   current,
   values,

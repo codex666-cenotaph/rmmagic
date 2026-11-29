@@ -117,6 +117,10 @@ Job statuses: `pending` (queued, device offline) → `sent` → terminal
 `succeeded`/`failed`/`timed_out`/`expired`. The worker sweeps queued
 jobs past `expires_at` to `expired`.
 
+Job kinds: `script`, `package_install`, `package_remove`, `agent_upgrade`,
+`cloud_task` (CloudManager, below). `SECRET_*` parameters of cloud tasks
+are always shown redacted and are deleted from the job once it finishes.
+
 ## App deployment
 
 Install or remove OS packages (apt/dnf, chosen per host) as jobs. Uses the
@@ -261,3 +265,56 @@ Results are read via `GET /devices/{id}/health`.
 | Method/Path | Permission | Response |
 |---|---|---|
 | GET /audit?limit=50&before=RFC3339 | audit.read | `{entries: [{id, actor_type, actor_id, action, target_type, target_id, ip, details, created_at}]}` newest first |
+
+## CloudManager
+
+Nextcloud + Euro-Office (OnlyOffice-compatible) tenant stacks hosted on
+RMM-managed Linux servers. A **cloud server** is an enrolled device; a
+**cloud tenant** is one customer's Docker Compose stack (MariaDB +
+Nextcloud + Euro-Office) on it. Not to be confused with the RMM tenant
+(your MSP account), which owns all of these rows.
+
+Every host-side operation is a **cloud task**: a server-built bash
+script delivered as a `cloud_task` job to the server's agent and run as
+root. Inputs travel only as job parameters (`RMM_PARAM_*`); results come
+back as `CM:key=value` output lines and are applied when the job
+finishes. Endpoints that start work return `202 {task_id}` at once; poll
+`GET /cloud/tasks/{id}` (or the tenant) for the outcome. Tasks for an
+offline server queue like any job.
+
+Authorization is the server's device site scope: `cloud.read` to view,
+`cloud.manage` to change anything or run tasks. Built-in roles: every
+role has `cloud.read`; Owner and Admin have `cloud.manage`.
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /cloud/summary | cloud.read | server/tenant counts, per-server load (CPU/memory from agent stats) |
+| GET /cloud/servers | cloud.read | `{servers: [...]}` scope-filtered |
+| POST /cloud/servers | cloud.manage | `{device_id, name?, public_host?, data_root?, notes?, tags?}`; Linux devices only, one server per device; queues a probe |
+| GET /cloud/servers/{id} | cloud.read | |
+| PATCH /cloud/servers/{id} | cloud.manage | same body as create (without device_id) |
+| DELETE /cloud/servers/{id} | cloud.manage | 409 while tenant records remain; the device stays enrolled |
+| POST /cloud/servers/{id}/probe | cloud.manage | task: CPU/RAM/disk at the data root, OS, kernel, Docker |
+| POST /cloud/servers/{id}/browse | cloud.manage | `{path}` → task whose result is `{path, parent, exists, dirs}` |
+| POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record; result `{removed: [...]}` |
+| GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
+| GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
+| GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
+| POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, admin_password, server_id, max_users?, storage_gb?}` → `201 {id, task_id}`; allocates the next free ports on the server and queues provisioning |
+| GET /cloud/tenants/{id} | cloud.read | includes `provision_log` |
+| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|deprovision}`; 409 while another task for the tenant is in flight |
+| DELETE /cloud/tenants/{id}?force= | cloud.manage | needs `deprovisioned` status unless `force=true` (leftovers: server cleanup) |
+| GET /cloud/tenants/{id}/health?hours= | cloud.read | `{checks: [...]}` (1–72h) |
+| GET /cloud/settings | cloud.read | `{settings, defaults}` |
+| PUT /cloud/settings | cloud.manage (tenant-wide) | data root, images, port bases, `health_interval_s` |
+
+Tenant statuses: `provisioning`/`starting`/`stopping`/`deprovisioning`
+while a task runs, then `running`/`stopped`/`deprovisioned`, or `error`
+with `last_error`. Tenant credentials (admin password, DB password,
+Euro-Office JWT secret) are sealed with the master key and sent to the
+server only inside provision tasks; on the server they live in
+`<data_path>/secrets/` (mode 600) and are consumed through Docker
+secrets. The worker queues one health task per server with running
+tenants every `health_interval_s` (Nextcloud `/status.php`, Euro-Office
+`/healthcheck` and container state, checked on the server itself) and
+keeps 72h of history.

@@ -196,3 +196,43 @@ export function SettingsIcon(p: IconProps) {
     </Svg>
   );
 }
+
+// --- top-level app switcher + CloudManager ---
+
+export function RmmIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+      <path d="m7 11 2.5-2.5L12 11l2.5-2.5L17 11" />
+    </Svg>
+  );
+}
+
+export function CloudIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M17.5 19H8a5 5 0 1 1 .9-9.9A6 6 0 0 1 20 11.5 3.75 3.75 0 0 1 17.5 19z" />
+    </Svg>
+  );
+}
+
+export function ServerIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3" y="3" width="18" height="7" rx="1.5" />
+      <rect x="3" y="14" width="18" height="7" rx="1.5" />
+      <path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" />
+    </Svg>
+  );
+}
+
+export function TenantIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="m12 2 9 5-9 5-9-5 9-5z" />
+      <path d="m3 12 9 5 9-5" />
+      <path d="m3 16.5 9 5 9-5" />
+    </Svg>
+  );
+}
