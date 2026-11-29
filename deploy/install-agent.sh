@@ -330,7 +330,9 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=${STATE_DIR}
+# The install dir must be writable for signed self-updates: the agent stages
+# the new binary next to itself and renames it into place.
+ReadWritePaths=${STATE_DIR} ${INSTALL_DIR}
 
 [Install]
 WantedBy=multi-user.target

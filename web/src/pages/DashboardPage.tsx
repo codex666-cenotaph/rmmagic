@@ -709,7 +709,9 @@ export function DashboardPage() {
                       ? "Install package"
                       : j.kind === "package_remove"
                         ? "Remove package"
-                        : "Script run");
+                        : j.kind === "agent_upgrade"
+                          ? "Upgrade agent"
+                          : "Script run");
                   return (
                     <div className="feed-row" key={j.id}>
                       <span className={`feed-icon ${cls}`}>

@@ -363,7 +363,7 @@ export type JobStatus =
   | "timed_out"
   | "expired";
 
-export type JobKind = "script" | "package_install" | "package_remove";
+export type JobKind = "script" | "package_install" | "package_remove" | "agent_upgrade";
 
 export interface Job {
   id: string;
@@ -944,6 +944,22 @@ export interface DeviceUpdate {
   offered_at: string;
   updated_at: string;
 }
+
+/** The agent refuses signed updates because it was built without trusted keys. */
+export const NO_TRUSTED_KEYS_ERROR = "no trusted update keys embedded";
+
+export interface AgentUpgradeResult {
+  device_id: string;
+  hostname: string;
+  job_id?: string;
+  version?: string;
+  skipped?: string;
+}
+
+// upgradeAgents replaces agents that can't take signed updates with the
+// newest release for their platform, once, through a built-in script job.
+export const upgradeAgents = (body: { device_ids: string[]; confirm_token?: string }) =>
+  request<{ results: AgentUpgradeResult[]; queued: number }>("POST", "/agent-upgrades", body);
 
 export const listReleases = (channel?: ReleaseChannel) =>
   request<{ releases: AgentRelease[] }>(

@@ -416,7 +416,13 @@ func (g *Gateway) touch(ctx context.Context, tenantID, deviceID uuid.UUID, agent
 	}
 	*last = time.Now()
 	return g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
-		return store.TouchDevice(ctx, tx, deviceID, agentVersion)
+		if err := store.TouchDevice(ctx, tx, deviceID, agentVersion); err != nil {
+			return err
+		}
+		if agentVersion == "" {
+			return nil
+		}
+		return store.MarkDeviceUpdateApplied(ctx, tx, deviceID, agentVersion)
 	})
 }
 

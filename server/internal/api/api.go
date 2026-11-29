@@ -154,6 +154,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/agent-releases/{id}/rollout", Perm: auth.PermAgentUpdate, Handler: s.handleRolloutRelease},
 		{Method: "GET", Pattern: "/api/v1/codesign", Perm: auth.PermDevicesRead, Handler: s.handleCodesignStatus},
 		{Method: "GET", Pattern: "/api/v1/device-updates", Perm: auth.PermDevicesRead, Handler: s.handleListDeviceUpdates},
+		{Method: "POST", Pattern: "/api/v1/agent-upgrades", Perm: auth.PermAgentUpdate, Handler: s.handleAgentUpgrade},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/update-channel", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceUpdateChannel},
 
 		{Method: "GET", Pattern: "/api/v1/jobs", Perm: auth.PermScriptsRead, Handler: s.handleListJobs},
