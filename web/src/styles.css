@@ -3872,3 +3872,146 @@ table.data tr.row-detail > td {
 .modal:has(.agent-install) {
   width: 640px;
 }
+
+/* ============================================================
+   Settings → Code signing (read-only)
+   ============================================================ */
+
+.codesign {
+  display: grid;
+  gap: 16px;
+}
+
+.codesign-item {
+  display: grid;
+  gap: 12px;
+}
+
+.codesign-item + .codesign-item {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.codesign-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.codesign-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.codesign-sub {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.codesign .warning,
+.codesign-alert,
+.codesign-note {
+  margin: 0;
+}
+
+.codesign-alert {
+  background: var(--error-bg);
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  color: var(--error-fg);
+  font-size: 13px;
+}
+
+.codesign-note {
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.codesign-grid {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.text-ok,
+.meta-grid dd.text-ok {
+  color: var(--green);
+}
+
+.text-warn,
+.meta-grid dd.text-warn {
+  color: var(--amber);
+}
+
+.text-error,
+.meta-grid dd.text-error {
+  color: var(--red);
+}
+
+.codesign-thumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 8px 8px 12px;
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+}
+
+.codesign-thumb .mono {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.codesign-thumb button {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.codesign-thumb-label,
+.codesign-chain-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.codesign-chain {
+  display: grid;
+  gap: 8px;
+}
+
+.codesign-chain-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.codesign-chain-arrow {
+  color: var(--text-faint);
+  line-height: 1.4;
+}
+
+.codesign-chain-name {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.codesign-chain-meta {
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.codesign-foot {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  color: var(--text-dim);
+}

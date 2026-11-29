@@ -889,6 +889,47 @@ export interface AgentRelease {
   created_at: string;
 }
 
+// ---- Code signing (read-only status of the Windows agent's Authenticode signature) ----
+
+export interface CodesignCert {
+  subject: string;
+  issuer: string;
+  common_name: string;
+  organization?: string;
+  thumbprint: string;
+  serial_number: string;
+  not_before: string;
+  not_after: string;
+  code_signing: boolean;
+}
+
+export interface CodesignInfo {
+  signed: boolean;
+  digest_algorithm?: string;
+  program_name?: string;
+  integrity_ok: boolean;
+  integrity_error?: string;
+  signer?: CodesignCert;
+  chain?: CodesignCert[];
+  timestamp?: { time: string; kind: string; authority?: string; matches: boolean };
+}
+
+export interface CodesignRelease {
+  release_id: string;
+  version: string;
+  channel: ReleaseChannel;
+  os: string;
+  arch: string;
+  created_at: string;
+  sha256: string;
+  status: "signed" | "unsigned" | "invalid" | "external" | "error";
+  error?: string;
+  authenticode?: CodesignInfo;
+}
+
+export const getCodesignStatus = () =>
+  request<{ releases: CodesignRelease[] }>("GET", "/codesign");
+
 export interface DeviceUpdate {
   device_id: string;
   version: string;

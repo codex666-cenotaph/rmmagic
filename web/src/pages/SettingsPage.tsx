@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader } from "../components/ui";
+import { CodesignStatus } from "../components/CodesignStatus";
 
 export function SettingsPage() {
   const { me, can } = useAuth();
@@ -26,6 +27,14 @@ export function SettingsPage() {
       </SettingsSection>
       <MfaSection />
       {can("tenant.manage") && <AssistantSection />}
+      {can("devices.read") && (
+        <SettingsSection
+          title="Code signing"
+          description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
+        >
+          <CodesignStatus />
+        </SettingsSection>
+      )}
     </div>
   );
 }
