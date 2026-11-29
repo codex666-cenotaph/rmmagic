@@ -190,6 +190,10 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/agent/v1/stats", Public: true, Handler: s.handleAgentStats},
 		{Method: "POST", Pattern: "/agent/v1/inventory", Public: true, Handler: s.handleAgentInventory},
 		{Method: "GET", Pattern: "/agent/v1/releases/{id}/download", Public: true, Handler: s.handleAgentReleaseDownload},
+
+		// Installer download: the latest agent binary for an os/arch, fetched
+		// before a device has any identity (see handlePublicReleaseDownload).
+		{Method: "GET", Pattern: "/releases/latest/{file}", Public: true, Handler: s.handlePublicReleaseDownload},
 	}
 }
 

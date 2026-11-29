@@ -2,7 +2,8 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText, PageHeader, fmtTime, Modal } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader, SectionHeader, fmtTime, Modal } from "../components/ui";
+import { AgentInstall } from "../components/AgentInstall";
 import { SiteSelect } from "../components/SiteSelect";
 
 function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
@@ -50,8 +51,6 @@ export function EnrollPage() {
     );
 
   const list = tokens.data?.tokens ?? [];
-  const installCommand = (token: string) =>
-    `rmmagent enroll --server ${window.location.origin} --token ${token} && rmmagent run`;
 
   return (
     <div>
@@ -116,6 +115,17 @@ export function EnrollPage() {
         </tbody>
       </table>
       <ErrorText error={revokeMut.error} />
+
+      <section className="page-section">
+        <SectionHeader
+          title="Install the agent"
+          description="Run one command on the device: it downloads the latest agent from this server, verifies its checksum, enrolls the device and installs the service."
+        />
+        <div className="card">
+          <AgentInstall />
+        </div>
+      </section>
+
       {showCreate && (
         <CreateEnrollmentTokenDialog
           onClose={() => setShowCreate(false)}
@@ -136,13 +146,10 @@ export function EnrollPage() {
           <div className="row-actions">
             <CopyButton text={newToken} label="Copy token" />
           </div>
-          <p style={{ marginBottom: 4 }}>
-            Run this on the device to enroll it:
-          </p>
-          <div className="secret-box">{installCommand(newToken)}</div>
-          <div className="row-actions">
-            <CopyButton text={installCommand(newToken)} label="Copy command" />
-            <button type="button" onClick={() => setNewToken(null)}>
+          <p className="modal-step">Install and enroll a device with it:</p>
+          <AgentInstall token={newToken} />
+          <div className="form-actions modal-foot">
+            <button type="button" className="primary" onClick={() => setNewToken(null)}>
               Done
             </button>
           </div>

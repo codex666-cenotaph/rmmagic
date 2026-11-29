@@ -23,6 +23,11 @@ func TestEveryRouteDeclaresAuthorization(t *testing.T) {
 		// Device-authenticated in-handler: Ed25519 signature over the
 		// request path (see handleAgentReleaseDownload).
 		"GET /agent/v1/releases/{id}/download": true,
+		// Unauthenticated by design: installers fetch the agent before the
+		// device has an identity. Serves only signed release binaries (no
+		// secrets; the agent embeds a public key) for a fixed os/arch
+		// allowlist. Enrollment still requires a single-use token.
+		"GET /releases/latest/{file}": true,
 	}
 	seen := map[string]bool{}
 	known := map[auth.Permission]bool{PermSelf: true}

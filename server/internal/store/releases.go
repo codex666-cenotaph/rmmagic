@@ -81,6 +81,17 @@ func LatestRelease(ctx context.Context, tx pgx.Tx, channel, os, arch string) (Ag
 		ORDER BY created_at DESC LIMIT 1`, channel, os, arch))
 }
 
+// LatestDownloadableRelease is LatestRelease restricted to releases that can
+// actually be fetched: a server-hosted binary has been uploaded, or the
+// release points at an external URL. Metadata-only rows (registered but not
+// yet uploaded) are skipped so installers never get a dead link.
+func LatestDownloadableRelease(ctx context.Context, tx pgx.Tx, channel, os, arch string) (AgentRelease, error) {
+	return scanRelease(tx.QueryRow(ctx, releaseSelect+`
+		WHERE channel = $1 AND os = $2 AND arch = $3
+		  AND (storage_key IS NOT NULL OR url IS NOT NULL)
+		ORDER BY created_at DESC LIMIT 1`, channel, os, arch))
+}
+
 // CreateRelease registers a release in the catalog. url may be empty for a
 // server-hosted release whose binary is uploaded afterwards (which sets
 // storage_key via SetReleaseStorageKey).

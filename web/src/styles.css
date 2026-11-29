@@ -3755,3 +3755,120 @@ table.data tr.row-detail > td {
 .site-select-head label {
   display: block;
 }
+
+/* ============================================================
+   Agent install (Enrollment page + token dialog)
+   ============================================================ */
+
+.agent-install {
+  display: grid;
+  gap: 14px;
+}
+
+.agent-install-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.agent-install-note {
+  font-size: 12.5px;
+}
+
+.agent-install .warning {
+  margin: 0;
+}
+
+.cmd-block {
+  position: relative;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--inset);
+}
+
+.cmd-block pre {
+  margin: 0;
+  padding: 12px 84px 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.cmd-block > button {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.agent-install .hint {
+  margin: -6px 0 0;
+}
+
+.dl-list {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.dl-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.dl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dl-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dl-file {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dl-meta {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modal-step {
+  margin: 16px 0 10px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.modal-foot {
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.modal:has(.agent-install) {
+  width: 640px;
+}

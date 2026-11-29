@@ -188,6 +188,8 @@ func runServe(log *slog.Logger) {
 			mux.Handle("/agent/v1/inventory", srv.Handler())
 			// Subtree mount so the {id} download route reaches the API mux.
 			mux.Handle("/agent/v1/releases/", srv.Handler())
+			// Public installer downloads (latest agent binary per os/arch).
+			mux.Handle("/releases/", srv.Handler())
 		}
 		if enabled["worker"] {
 			// gw is nil when the gateway role runs elsewhere; schedule-fired

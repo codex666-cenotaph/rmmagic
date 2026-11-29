@@ -36,7 +36,29 @@ Authenticode signing) lands in later phases of the Windows agent plan.
 The version defaults to `git describe` (leading `v` stripped); untagged
 builds become a `0.0.0-<commit>` semver prerelease so nfpm is happy.
 
-## Install / lifecycle
+## Install on a device (from your server)
+
+Register a release under **Agent Updates** (see below), then on the device:
+
+```sh
+# Linux — downloads the latest release from your server, verifies its sha256,
+# enrolls, and installs a systemd unit.
+curl -fsSL https://YOUR_SERVER/install/install-agent.sh \
+  | sudo RMM_ENROLL_TOKEN=rmme_... bash -s -- --server https://YOUR_SERVER --service --yes
+```
+
+```powershell
+# Windows (PowerShell as Administrator)
+irm https://YOUR_SERVER/install/install-agent.ps1 -OutFile install-agent.ps1
+$env:RMM_ENROLL_TOKEN = "rmme_..."
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 -Server https://YOUR_SERVER -Service -Yes
+```
+
+The raw binaries are at `https://YOUR_SERVER/releases/latest/rmmagent-<os>-<arch>[.exe]`.
+The dashboard's **Enrollment** page shows these commands with your server and a
+fresh token filled in.
+
+## Install / lifecycle (deb/rpm)
 
 ```sh
 sudo apt install ./rmmagent_<version>_amd64.deb     # or: dnf install ./rmmagent-<version>.x86_64.rpm

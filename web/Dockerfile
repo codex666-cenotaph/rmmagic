@@ -12,6 +12,8 @@ FROM nginx:alpine
 
 COPY --from=builder /web/dist /usr/share/nginx/html
 COPY web/nginx.conf /etc/nginx/conf.d/default.conf
+# Agent install scripts, published at /install/ for one-command installs.
+COPY deploy/install-agent.sh deploy/install-agent.ps1 /usr/share/nginx/html/install/
 
 EXPOSE 80
 

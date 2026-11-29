@@ -4,7 +4,8 @@
 #
 # Walks through the full agent setup, prompting for anything it isn't
 # given on the command line (or in the environment):
-#   1. binary    build from source, or use a prebuilt binary, and install it
+#   1. binary    download the latest release from your server (default),
+#                build from source (--build), or use a prebuilt binary
 #   2. enroll    ask for the server URL + enrollment token, register the device
 #   3. service   optionally install a systemd unit so the agent runs at boot
 #
@@ -17,7 +18,9 @@
 #     --server URL        server base URL (e.g. https://rmm.example.com)
 #     --token TOKEN       enrollment token (rmme_...)
 #     --state-dir DIR     device identity directory   (default: /var/lib/rmmagent)
-#     --bin PATH          prebuilt rmmagent binary (skip building from source)
+#     --bin PATH          prebuilt rmmagent binary (skip download/build)
+#     --build             build from this source checkout instead of downloading
+#     --channel NAME      release channel to download: stable|beta (default: stable)
 #     --install-dir DIR   where to install the binary  (default: /usr/local/bin)
 #     --service           install and start a systemd service (no prompt)
 #     --no-service        do not install a service (no prompt)
@@ -27,19 +30,31 @@
 #     --yes               assume "yes" for prompts; never go interactive
 #     -h, --help          show this help
 #
+# One-command install on a fresh host (the server publishes this script):
+#   curl -fsSL https://rmm.example.com/install/install-agent.sh \
+#     | sudo RMM_ENROLL_TOKEN=rmme_... bash -s -- --server https://rmm.example.com --service --yes
+#
 # Secrets: the enrollment token is single-use and short-lived. Prefer
 # passing it via the RMM_ENROLL_TOKEN env var (or the interactive prompt,
 # which does not echo) over --token, so it stays out of your shell history.
 
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# When piped into bash (curl ... | bash) there is no script file: BASH_SOURCE
+# is empty, there is no checkout to build from, and we can't re-exec.
+SELF="${BASH_SOURCE[0]:-}"
+[[ -n "$SELF" && -f "$SELF" ]] || SELF=""
+REPO_ROOT=""
+[[ -n "$SELF" ]] && REPO_ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+ORIG_ARGS=("$@")
 
 # --- defaults --------------------------------------------------------------
 SERVER="${RMM_SERVER:-}"
 TOKEN="${RMM_ENROLL_TOKEN:-}"
 STATE_DIR="${RMM_STATE_DIR:-/var/lib/rmmagent}"
 PREBUILT_BIN="${RMM_AGENT_BIN:-}"
+CHANNEL="${RMM_CHANNEL:-stable}"
+FORCE_BUILD=0
 INSTALL_DIR="${RMM_INSTALL_DIR:-/usr/local/bin}"
 SERVICE_NAME="${RMM_SERVICE_NAME:-rmmagent}"
 RUN_USER="${RMM_RUN_USER:-root}"
@@ -113,6 +128,8 @@ while [[ $# -gt 0 ]]; do
     --token)        TOKEN="$2"; shift 2 ;;
     --state-dir)    STATE_DIR="$2"; shift 2 ;;
     --bin)          PREBUILT_BIN="$2"; shift 2 ;;
+    --build)        FORCE_BUILD=1; shift ;;
+    --channel)      CHANNEL="$2"; shift 2 ;;
     --install-dir)  INSTALL_DIR="$2"; shift 2 ;;
     --service)      WANT_SERVICE="yes"; shift ;;
     --no-service)   WANT_SERVICE="no"; shift ;;
@@ -120,7 +137,10 @@ while [[ $# -gt 0 ]]; do
     --run-user)     RUN_USER="$2"; shift 2 ;;
     --skip-enroll)  SKIP_ENROLL=1; shift ;;
     --yes|-y)       ASSUME_YES=1; shift ;;
-    -h|--help)      sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)
+      if [[ -n "$SELF" ]]; then sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//'
+      else echo "usage: install-agent.sh [--server URL] [--token T] [--service] [--yes] [--channel stable|beta] ..."; fi
+      exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -132,7 +152,8 @@ done
 if [[ "$(id -u)" != 0 ]]; then
   if have sudo; then
     warn "Not running as root — re-executing under sudo"
-    exec sudo -E "$BASH" "${BASH_SOURCE[0]}" "$@"
+    [[ -n "$SELF" ]] || die "must run as root — pipe the script into 'sudo bash' instead of 'bash'"
+    exec sudo -E "$BASH" "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
   else
     warn "Not running as root and sudo not found; install may fail on system paths"
   fi
@@ -141,11 +162,72 @@ fi
 # --- 1. binary -------------------------------------------------------------
 INSTALLED_BIN="$INSTALL_DIR/rmmagent"
 
+# Map `uname -m` to the release arch names.
+agent_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)   echo amd64 ;;
+    aarch64|arm64)  echo arm64 ;;
+    *) return 1 ;;
+  esac
+}
+
+# download_agent DEST -> fetch the latest release for this host from
+# $SERVER and verify it against the sha256 the server advertises.
+download_agent() {
+  local dest="$1" arch url hdrs expected actual version
+  arch="$(agent_arch)" || { warn "unsupported architecture: $(uname -m)"; return 1; }
+  url="${SERVER%/}/releases/latest/rmmagent-linux-${arch}?channel=${CHANNEL}"
+  hdrs="$(mktemp)"
+  log "Downloading agent: $url"
+  if have curl; then
+    curl -fsSL --proto '=https,http' -D "$hdrs" -o "$dest" "$url" || { rm -f "$hdrs"; return 1; }
+  elif have wget; then
+    wget -q -S -O "$dest" "$url" 2>"$hdrs" || { rm -f "$hdrs"; return 1; }
+  else
+    rm -f "$hdrs"; warn "neither curl nor wget is installed"; return 1
+  fi
+  expected="$(grep -i '^ *x-rmm-agent-sha256:' "$hdrs" | tail -1 | awk '{print $2}' | tr -d '\r' | tr 'A-F' 'a-f')"
+  version="$(grep -i '^ *x-rmm-agent-version:' "$hdrs" | tail -1 | awk '{print $2}' | tr -d '\r')"
+  rm -f "$hdrs"
+  if [[ -n "$expected" ]]; then
+    have sha256sum || die "sha256sum not found; cannot verify the download"
+    actual="$(sha256sum "$dest" | awk '{print $1}')"
+    [[ "$actual" == "$expected" ]] || { rm -f "$dest"; die "checksum mismatch: expected $expected, got $actual"; }
+    log "Verified sha256 of agent ${version:-?}"
+  else
+    warn "server sent no checksum (external release URL); skipping verification"
+  fi
+}
+
+in_checkout() { [[ -n "$REPO_ROOT" && -f "$REPO_ROOT/agent/go.mod" ]]; }
+
 if [[ -n "$PREBUILT_BIN" ]]; then
   [[ -f "$PREBUILT_BIN" ]] || die "prebuilt binary not found: $PREBUILT_BIN"
   log "Installing prebuilt binary from $PREBUILT_BIN"
   install -D -m 0755 "$PREBUILT_BIN" "$INSTALLED_BIN"
+  BIN_DONE=1
+elif [[ "$FORCE_BUILD" == 0 ]]; then
+  [[ -n "$SERVER" ]] || SERVER="$(ask "Server base URL (e.g. https://rmm.example.com)")"
+  BIN_DONE=0
+  if [[ -n "$SERVER" ]]; then
+    tmpdl="$(mktemp)"
+    if download_agent "$tmpdl"; then
+      install -D -m 0755 "$tmpdl" "$INSTALLED_BIN"
+      BIN_DONE=1
+      log "Installed downloaded agent -> $INSTALLED_BIN"
+    fi
+    rm -f "$tmpdl"
+  fi
+  if [[ "$BIN_DONE" == 0 ]]; then
+    in_checkout || die "could not download the agent from ${SERVER:-<no server>}. Register a linux/$(agent_arch || uname -m) release under Agent Updates in the dashboard, or pass --bin PATH."
+    warn "download failed; falling back to building from this source checkout"
+  fi
 else
+  BIN_DONE=0
+fi
+
+if [[ "${BIN_DONE:-0}" == 0 ]]; then
+  in_checkout || die "--build needs a source checkout of rmmagic (agent/go.mod not found under $REPO_ROOT)"
   GO="$(find_go)" || die "go toolchain not found. (sudo resets PATH, so a go under /usr/local/go or your home may be hidden — try: sudo env \"PATH=\$PATH\" ./install-agent.sh). Install Go 1.24+, or pass --bin PATH to use a prebuilt binary."
   log "Building rmmagent from source (go: $GO)"
 
