@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, fmtTime } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtTime } from "../components/ui";
 
 export function CustomersPage() {
   const { can } = useAuth();
@@ -11,11 +11,13 @@ export function CustomersPage() {
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.listCustomers });
   const [expanded, setExpanded] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
 
   const createMut = useMutation({
     mutationFn: (name: string) => api.createCustomer(name),
     onSuccess: () => {
       setNewName("");
+      setCreating(false);
       void qc.invalidateQueries({ queryKey: ["customers"] });
     },
   });
@@ -46,23 +48,41 @@ export function CustomersPage() {
 
   return (
     <div>
-      <h1>Customers</h1>
-      {canManage && (
-        <form className="inline-form card" onSubmit={onCreate}>
-          <label>
-            New customer name
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Acme Corp"
-              required
-            />
-          </label>
-          <button type="submit" className="primary" disabled={createMut.isPending}>
-            Create customer
-          </button>
-          <ErrorText error={createMut.error} />
-        </form>
+      <PageHeader
+        title="Customers"
+        description="The organisations you manage. Each customer has one or more sites that devices enroll into."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              New customer
+            </button>
+          )
+        }
+      />
+      {creating && (
+        <Modal title="New customer" onClose={() => setCreating(false)}>
+          <form className="form" onSubmit={onCreate}>
+            <label>
+              Customer name
+              <input
+                value={newName}
+                autoFocus
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Acme Corp"
+                required
+              />
+            </label>
+            <ErrorText error={createMut.error} />
+            <div className="form-actions">
+              <button type="button" onClick={() => setCreating(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="primary" disabled={createMut.isPending}>
+                Create customer
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
       {list.length === 0 && <p className="muted">No customers yet.</p>}
       <table className="data">

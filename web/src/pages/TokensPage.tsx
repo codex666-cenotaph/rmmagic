@@ -2,7 +2,7 @@ import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText, fmtTime, Modal } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader, fmtTime, Modal } from "../components/ui";
 
 export function TokensPage() {
   const { can } = useAuth();
@@ -27,14 +27,17 @@ export function TokensPage() {
 
   return (
     <div>
-      <h1>API Tokens</h1>
-      {canManage && (
-        <p>
-          <button type="button" className="primary" onClick={() => setShowCreate(true)}>
-            Create token
-          </button>
-        </p>
-      )}
+      <PageHeader
+        title="API Tokens"
+        description="Scoped tokens for integrations such as your PSA or scripts that call the rmmagic API."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setShowCreate(true)}>
+              Create token
+            </button>
+          )
+        }
+      />
       {list.length === 0 && <p className="muted">No API tokens.</p>}
       <table className="data">
         <thead>

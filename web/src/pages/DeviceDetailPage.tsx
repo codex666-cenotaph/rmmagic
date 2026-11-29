@@ -83,7 +83,9 @@ export function DeviceDetailPage() {
   return (
     <div className="device-page">
       <div className="hero-breadcrumb">
-        <Link to="/devices">&larr; All devices</Link>
+        <Link to="/devices">Devices</Link>
+        <span aria-hidden="true">/</span>
+        <span>{d.hostname}</span>
       </div>
 
       <div className="device-hero card">
@@ -106,8 +108,8 @@ export function DeviceDetailPage() {
         </div>
         {canManage && !decommissioned && (
           <div className="hero-actions">
-            <label>
-              Update channel
+            <label className="inline-label">
+              Channel
               <select
                 value={d.update_channel}
                 disabled={channelMut.isPending}
@@ -141,11 +143,13 @@ export function DeviceDetailPage() {
 
       <TagsEditor device={d} canManage={canManage} />
 
-      <div className="tabs">
+      <div className="tabs" role="tablist">
         {(["stats", "inventory", "health", "alerts"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
+            role="tab"
+            aria-selected={tab === t}
             className={tab === t ? "tab active" : "tab"}
             onClick={() => setTab(t)}
           >
@@ -277,7 +281,7 @@ function TagsEditor({
         {canManage && (
           <button
             type="button"
-            className={isServer ? "" : "primary"}
+            className="btn-sm"
             disabled={mut.isPending}
             title="Servers run 24/7; tag them so an offline policy can alert when they drop off."
             onClick={() =>

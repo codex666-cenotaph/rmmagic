@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, fmtRelative } from "../components/ui";
+import { ErrorText, PageHeader, fmtRelative } from "../components/ui";
 
 export function AlertsPage() {
   const { can } = useAuth();
@@ -26,10 +26,10 @@ export function AlertsPage() {
 
   return (
     <div>
-      <h1>Alerts</h1>
+      <PageHeader title="Alerts" description="Threshold, offline and service alerts raised by your monitoring policies." />
 
       <div className="toolbar">
-        <div className="tabs">
+        <div className="tabs segmented">
           {(["", "firing", "resolved"] as const).map((s) => (
             <button
               key={s || "all"}

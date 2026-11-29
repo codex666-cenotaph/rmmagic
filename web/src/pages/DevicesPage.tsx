@@ -9,6 +9,8 @@ import {
   ErrorText,
   fmtRelative,
   HealthBadge,
+  EmptyState,
+  PageHeader,
 } from "../components/ui";
 import { CHART, Donut, StatCard } from "../components/charts";
 
@@ -77,10 +79,31 @@ export function DevicesPage() {
 
   return (
     <div>
-      <h1>Devices</h1>
+      <PageHeader
+        title="Devices"
+        description="Every endpoint across your customers, with live status, health and agent version."
+        actions={
+          can("devices.enroll") && (
+            <Link to="/enroll" className="btn primary">
+              Enroll device
+            </Link>
+          )
+        }
+      />
 
       {list.length === 0 ? (
-        <p className="muted">No devices enrolled yet.</p>
+        <EmptyState
+          title="No devices enrolled yet"
+          action={
+            can("devices.enroll") && (
+              <Link to="/enroll" className="btn primary">
+                Create an enrollment token
+              </Link>
+            )
+          }
+        >
+          Install the agent with an enrollment token and your devices will appear here within a minute.
+        </EmptyState>
       ) : (
         <>
           <div className="summary-row">
@@ -139,12 +162,14 @@ export function DevicesPage() {
 
           <div className="toolbar">
             <input
+              type="search"
               className="filter-input"
-              placeholder="Filter by hostname, customer, OS…"
+              placeholder="Search hostname, customer, OS, tag…"
+              aria-label="Filter devices"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
-            <span className="muted">
+            <span className="muted toolbar-count">
               {filtered.length === list.length
                 ? `${list.length} devices`
                 : `${filtered.length} of ${list.length}`}

@@ -2,7 +2,7 @@ import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, fmtBytes, fmtRelative } from "../components/ui";
+import { ErrorText, Modal, PageHeader, SectionHeader, fmtBytes, fmtRelative } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
 
 const PHASE_CLASS: Record<api.DeviceUpdate["phase"], string> = {
@@ -47,20 +47,19 @@ export function UpdatesPage() {
 
   return (
     <div>
-      <h1>Agent Updates</h1>
-      <p className="muted">
-        Releases are signed binaries agents verify (sha256 + Ed25519) before
-        swapping. Roll one out to a site to upgrade its agents.
-      </p>
-      {canManage && (
-        <p>
-          <button type="button" className="primary" onClick={() => setCreating(true)}>
-            Register release
-          </button>
-        </p>
-      )}
+      <PageHeader
+        title="Agent Updates"
+        description="Releases are signed binaries agents verify (sha256 + Ed25519) before swapping. Roll one out to a site to upgrade its agents."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              Register release
+            </button>
+          )
+        }
+      />
 
-      <h2>Release catalog</h2>
+      <SectionHeader title="Release catalog" description="Signed agent builds available to roll out." />
       {list.length === 0 && <p className="muted">No releases registered yet.</p>}
       {list.length > 0 && (
         <table className="data">
@@ -114,7 +113,7 @@ export function UpdatesPage() {
         </table>
       )}
 
-      <h2 style={{ marginTop: 24 }}>Rollout status</h2>
+      <SectionHeader title="Rollout status" description="Devices currently being offered an update." />
       {updateList.length === 0 && <p className="muted">No rollouts in progress.</p>}
       {updateList.length > 0 && (
         <table className="data">

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText } from "../components/ui";
+import { ErrorText, PageHeader, SectionHeader } from "../components/ui";
 
 export function PoliciesPage() {
   const { can } = useAuth();
@@ -38,17 +38,19 @@ export function PoliciesPage() {
 
   return (
     <div>
-      <h1>Monitoring Policies</h1>
-
-      <section>
-        <div className="toolbar">
-          <h2>Policies</h2>
-          {canManage && (
-            <button type="button" onClick={() => setShowNewPolicy(true)}>
+      <PageHeader
+        title="Policies"
+        description="Alert thresholds scoped to customers, sites, devices or tags — and where notifications go."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setShowNewPolicy(true)}>
               New policy
             </button>
-          )}
-        </div>
+          )
+        }
+      />
+
+      <section className="page-section">
         <ErrorText error={policies.error} />
         {policies.isLoading && <p>Loading…</p>}
         {(showNewPolicy || editingPolicy) && (
@@ -84,15 +86,18 @@ export function PoliciesPage() {
         ))}
       </section>
 
-      <section style={{ marginTop: "2rem" }}>
-        <div className="toolbar">
-          <h2>Notification Channels</h2>
-          {canManage && (
-            <button type="button" onClick={() => setShowNewChannel(true)}>
-              New channel
-            </button>
-          )}
-        </div>
+      <section className="page-section">
+        <SectionHeader
+          title="Notification channels"
+          description="Email recipients and webhooks that policies can notify."
+          actions={
+            canManage && (
+              <button type="button" onClick={() => setShowNewChannel(true)}>
+                New channel
+              </button>
+            )
+          }
+        />
         <ErrorText error={channels.error} />
         {channels.isLoading && <p>Loading…</p>}
         {(showNewChannel || editingChannel) && (
@@ -112,7 +117,7 @@ export function PoliciesPage() {
         {(channels.data?.channels ?? []).length === 0 && !channels.isLoading && (
           <p className="muted">No notification channels yet.</p>
         )}
-        <div className="card">
+        <div>
           <table className="data-table">
             <thead>
               <tr>
@@ -240,11 +245,9 @@ function PolicyCard({
             ))}
           </ul>
         )}
-        {chNames && (
-          <p className="muted">
-            Notify: <span>{chNames}</span>
-          </p>
-        )}
+        <p className="card-foot">
+          {chNames ? <>Notifies {chNames}</> : "No notification channels — alerts show in the console only"}
+        </p>
       </div>
     </div>
   );

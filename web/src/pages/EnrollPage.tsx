@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText, fmtTime, Modal } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader, fmtTime, Modal } from "../components/ui";
 
 function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
   if (t.revoked_at) return "revoked";
@@ -54,12 +54,15 @@ export function EnrollPage() {
 
   return (
     <div>
-      <h1>Enrollment Tokens</h1>
-      <p>
-        <button type="button" className="primary" onClick={() => setShowCreate(true)}>
-          New token
-        </button>
-      </p>
+      <PageHeader
+        title="Enrollment"
+        description="Create a token for a site, then install the agent with it to enroll new devices."
+        actions={
+          <button type="button" className="primary" onClick={() => setShowCreate(true)}>
+            New token
+          </button>
+        }
+      />
       {list.length === 0 && <p className="muted">No enrollment tokens.</p>}
       <table className="data">
         <thead>

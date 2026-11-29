@@ -15,8 +15,13 @@ interface Turn extends AssistantMessage {
 const GREETING =
   "Hi — I'm the rmmagic assistant. Ask me about your devices, alerts, jobs, or scripts, and I can run safe actions on your behalf.";
 
-export function Assistant() {
-  const [open, setOpen] = useState(false);
+export function Assistant({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
   const [disabled, setDisabled] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([
     { role: "assistant", content: GREETING },
@@ -84,30 +89,20 @@ export function Assistant() {
     }
   }
 
-  if (!open) {
-    return (
-      <button
-        type="button"
-        className="assistant-fab"
-        onClick={() => setOpen(true)}
-        title="Ask the AI assistant"
-        aria-label="Open AI assistant"
-      >
-        ✦ Ask AI
-      </button>
-    );
-  }
+  if (!open) return null;
 
   return (
     <div className="assistant-panel" role="dialog" aria-label="AI assistant">
       <div className="assistant-header">
-        <span>✦ Assistant</span>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          aria-label="Close assistant"
-        >
-          ✕
+        <span className="assistant-title">
+          <span className="assistant-spark" aria-hidden="true">✦</span>
+          Assistant
+          <span className="assistant-sub">reads your fleet · acts with your permissions</span>
+        </span>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close assistant">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
         </button>
       </div>
       <div className="assistant-body" ref={bodyRef}>
@@ -134,6 +129,7 @@ export function Assistant() {
       <div className="assistant-input">
         <textarea
           rows={2}
+          autoFocus
           value={input}
           disabled={disabled || busy}
           placeholder={

@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, fmtRelative, fmtTime } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtRelative, fmtTime } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
 
 const CRON_PRESETS = [
@@ -105,19 +105,21 @@ function ScheduleManager({ healthcheck }: { healthcheck: boolean }) {
 
   return (
     <div>
-      <h1>{healthcheck ? "Health Checks" : "Schedules"}</h1>
-      <p className="muted">
-        {healthcheck
-          ? "Scripts run on a schedule whose result sets each device's health. Cron times are evaluated in UTC."
-          : "Cron times are evaluated in UTC."}
-      </p>
-      {canExecute && (
-        <p>
-          <button type="button" className="primary" onClick={() => setShowCreate(true)}>
-            New {noun}
-          </button>
-        </p>
-      )}
+      <PageHeader
+        title={healthcheck ? "Health Checks" : "Schedules"}
+        description={
+          healthcheck
+            ? "Scripts run on a schedule whose result sets each device's health. Cron times are evaluated in UTC."
+            : "Run scripts on a recurring schedule. Cron times are evaluated in UTC."
+        }
+        actions={
+          canExecute && (
+            <button type="button" className="primary" onClick={() => setShowCreate(true)}>
+              New {noun}
+            </button>
+          )
+        }
+      />
       {list.length === 0 && <p className="muted">No {noun}s.</p>}
       <table className="data">
         <thead>
