@@ -5,6 +5,7 @@ COMPOSE_FILE="docker-compose.prod.yml"
 ENV_FILE=".env"
 BUILD=false
 BOOTSTRAP=false
+SETUP_CODESIGN=false
 
 usage() {
   cat <<EOF
@@ -13,6 +14,10 @@ Usage: $0 [OPTIONS]
 Options:
   --build       rebuild Docker images from source before deploying
   --bootstrap   re-run tenant bootstrap (use when database was wiped)
+  --setup-codesign
+                configure Authenticode signing of the Windows agent with a
+                code-signing certificate in Azure Key Vault (same values as
+                ScreenConnect's "Configure Azure Certificate"); implies --build
   --help        show this help
 
 On first run this script will:
@@ -33,6 +38,7 @@ for arg in "$@"; do
   case "$arg" in
     --build)     BUILD=true ;;
     --bootstrap) BOOTSTRAP=true ;;
+    --setup-codesign) SETUP_CODESIGN=true; BUILD=true ;;
     --help|-h)   usage ;;
     *) echo "Unknown argument: $arg"; usage ;;
   esac
@@ -145,6 +151,52 @@ done
 [[ ${#RMM_MASTER_KEY} -ne 64 ]] && \
   die "RMM_MASTER_KEY must be exactly 64 hex characters. Regenerate with: head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'"
 
+# ── Windows code signing (Azure Key Vault) ───────────────────────────────────
+#
+# Optional. The server image build Authenticode-signs the Windows agent with
+# a certificate in Azure Key Vault via agent/packaging/sign-windows.sh. The
+# app registration needs certificate "get" + key "sign" on the vault.
+
+set_env_var() {  # set_env_var NAME VALUE — replace or append in .env
+  local name="$1" value="$2" tmp
+  tmp=$(mktemp)
+  grep -v "^${name}=" "$ENV_FILE" >"$tmp" || true
+  printf "%s='%s'\n" "$name" "$value" >>"$tmp"
+  cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+  printf -v "$name" '%s' "$value"; export "${name?}"
+}
+
+if $SETUP_CODESIGN; then
+  info "Windows agent code signing (Azure Key Vault)"
+  echo "  Use the values from ScreenConnect's \"Configure Azure Certificate\"."
+  prompt CS_VAULT  "Key Vault name or URL" "${CODESIGN_AZURE_VAULT:-}"
+  prompt CS_CERT   "Certificate name in the vault" "${CODESIGN_AZURE_CERT:-}"
+  prompt CS_TENANT "Tenant (directory) ID" "${CODESIGN_AZURE_TENANT_ID:-}"
+  prompt CS_CLIENT "Application (client) ID" "${CODESIGN_AZURE_CLIENT_ID:-}"
+  prompt CS_SECRET "Client secret" "" "true"
+  set_env_var CODESIGN_AZURE_VAULT "$CS_VAULT"
+  set_env_var CODESIGN_AZURE_CERT "$CS_CERT"
+  set_env_var CODESIGN_AZURE_TENANT_ID "$CS_TENANT"
+  set_env_var CODESIGN_AZURE_CLIENT_ID "$CS_CLIENT"
+  set_env_var CODESIGN_AZURE_CLIENT_SECRET "$CS_SECRET"
+  chmod 600 "$ENV_FILE"
+  ok "Code signing configured in $ENV_FILE"
+fi
+
+if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then
+  for var in CODESIGN_AZURE_CERT CODESIGN_AZURE_TENANT_ID CODESIGN_AZURE_CLIENT_ID CODESIGN_AZURE_CLIENT_SECRET; do
+    [[ -n "${!var:-}" ]] || die "CODESIGN_AZURE_VAULT is set but $var is missing in $ENV_FILE (run --setup-codesign)"
+  done
+  export CODESIGN_AZURE_VAULT CODESIGN_AZURE_CERT CODESIGN_AZURE_TENANT_ID CODESIGN_AZURE_CLIENT_ID
+  export CODESIGN_TSA_URL="${CODESIGN_TSA_URL:-}" CODESIGN_URL="${CODESIGN_URL:-}"
+  # Hand the secret to the build as a BuildKit secret via a private file.
+  CODESIGN_SECRET_FILE=$(mktemp)
+  chmod 600 "$CODESIGN_SECRET_FILE"
+  trap 'rm -f "$CODESIGN_SECRET_FILE"' EXIT
+  printf '%s' "$CODESIGN_AZURE_CLIENT_SECRET" >"$CODESIGN_SECRET_FILE"
+  export CODESIGN_SECRET_FILE
+fi
+
 # ── agent update-signing key ─────────────────────────────────────────────────
 #
 # The server image compiles the agent too. On startup the server signs those
@@ -201,6 +253,11 @@ if $BUILD; then
   AGENT_VERSION=$(agent_version)
   AGENT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
   info "Building images from source (agent ${AGENT_VERSION})..."
+  if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then
+    info "Windows agent will be Authenticode-signed with '${CODESIGN_AZURE_CERT}' from ${CODESIGN_AZURE_VAULT}"
+  else
+    info "Windows agent code signing not configured (./deploy.sh --setup-codesign); it will be unsigned"
+  fi
   [[ -z "${TRUSTED_UPDATE_KEYS:-}" ]] && \
     info "No update key: bundled agents will refuse updates and won't be auto-registered"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull

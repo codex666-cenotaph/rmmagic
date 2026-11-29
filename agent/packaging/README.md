@@ -30,8 +30,38 @@ VERSION=0.4.0 agent/packaging/build.sh --targets "linux/amd64 linux/arm64 window
 ```
 
 Windows targets produce a bare `rmmagent-windows-<arch>.exe` (static,
-cross-compiled): deploy/packaging for Windows (service wrapper, MSI,
-Authenticode signing) lands in later phases of the Windows agent plan.
+cross-compiled). It can be Authenticode-signed with a certificate in Azure
+Key Vault — see below.
+
+## Windows code signing (Azure Key Vault)
+
+`sign-windows.sh` Authenticode-signs the Windows agent with a code-signing
+certificate held in Azure Key Vault, using [jsign](https://ebourg.github.io/jsign/).
+Signing happens inside the vault (only the file digest is sent), so HSM-held,
+non-exportable keys — as GlobalSign and other CAs require — work. It uses the
+same app registration + certificate as ScreenConnect's **Configure Azure
+Certificate**; the app needs certificate *get* and key *sign* on the vault
+(RBAC: *Key Vault Certificate User* + *Key Vault Crypto User*).
+
+Signatures are RFC 3161-timestamped (GlobalSign's TSA by default; override
+with `CODESIGN_TSA_URL`), so they stay valid after the certificate expires.
+Signing always runs **before** the Ed25519 update signature, because it changes
+the `.exe` bytes.
+
+- **Self-built deploys:** `./deploy.sh --setup-codesign` asks for the vault,
+  certificate name, tenant ID, client ID and client secret, stores them in
+  `.env` (mode 600) and rebuilds. The server image build signs the bundled
+  Windows agent; the client secret reaches the build as a BuildKit secret and
+  is never written to an image layer.
+- **GitHub releases / CI images:** set repository *variables*
+  `CODESIGN_AZURE_VAULT`, `CODESIGN_AZURE_CERT`, `CODESIGN_AZURE_TENANT_ID`,
+  `CODESIGN_AZURE_CLIENT_ID` and the *secret* `CODESIGN_AZURE_CLIENT_SECRET`.
+- **By hand:** `JSIGN_JAR=jsign-7.6.jar CODESIGN_AZURE_VAULT=… CODESIGN_AZURE_CERT=…
+  CODESIGN_AZURE_TENANT_ID=… CODESIGN_AZURE_CLIENT_ID=… CODESIGN_AZURE_CLIENT_SECRET=…
+  sh agent/packaging/sign-windows.sh dist/*.exe`
+
+Without `CODESIGN_AZURE_VAULT` set, signing is skipped and the `.exe` ships
+unsigned (Windows SmartScreen will warn).
 
 The version defaults to `git describe` (leading `v` stripped); untagged
 builds become a `0.0.0-<commit>` semver prerelease so nfpm is happy.

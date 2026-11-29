@@ -254,5 +254,14 @@ jobs:
             AGENT_VERSION=${{ steps.agent.outputs.version }}
             AGENT_COMMIT=${{ steps.agent.outputs.commit }}
             TRUSTED_UPDATE_KEYS=${{ steps.agent.outputs.keys }}
+            CODESIGN_AZURE_VAULT=${{ github.event_name != 'pull_request' && vars.CODESIGN_AZURE_VAULT || '' }}
+            CODESIGN_AZURE_CERT=${{ vars.CODESIGN_AZURE_CERT }}
+            CODESIGN_AZURE_TENANT_ID=${{ vars.CODESIGN_AZURE_TENANT_ID }}
+            CODESIGN_AZURE_CLIENT_ID=${{ vars.CODESIGN_AZURE_CLIENT_ID }}
+            CODESIGN_TSA_URL=${{ vars.CODESIGN_TSA_URL }}
+          # Azure client secret for Authenticode-signing the bundled Windows
+          # agent (BuildKit secret; never stored in a layer).
+          secrets: |
+            codesign_client_secret=${{ secrets.CODESIGN_AZURE_CLIENT_SECRET }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

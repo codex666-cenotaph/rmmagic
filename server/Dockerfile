@@ -42,6 +42,37 @@ RUN set -eu; mkdir -p /app/agents; \
       "$AGENT_VERSION" "$AGENT_COMMIT" "$TRUSTED_UPDATE_KEYS" "$files" > /app/agents/manifest.json; \
     cat /app/agents/manifest.json
 
+# Optional Authenticode signing of the Windows agent with a code-signing
+# certificate in Azure Key Vault (agent/packaging/sign-windows.sh). Must run
+# before the server computes the update hash/signature at startup, since it
+# changes the .exe bytes. Identifiers are build args (they also key the layer
+# cache, so turning signing on rebuilds this step); the client secret is a
+# BuildKit secret and never lands in an image layer. Java/jsign are only
+# installed when signing is configured.
+ARG CODESIGN_AZURE_VAULT=
+ARG CODESIGN_AZURE_CERT=
+ARG CODESIGN_AZURE_TENANT_ID=
+ARG CODESIGN_AZURE_CLIENT_ID=
+ARG CODESIGN_TSA_URL=
+ARG CODESIGN_URL=
+ARG JSIGN_VERSION=7.6
+ARG JSIGN_SHA256=6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
+RUN --mount=type=secret,id=codesign_client_secret,required=false \
+    set -eu; \
+    if [ -n "$CODESIGN_AZURE_VAULT" ]; then \
+      apk add --no-cache curl >/dev/null; \
+      apk add --no-cache openjdk21-jre-headless >/dev/null 2>&1 \
+        || apk add --no-cache openjdk17-jre-headless >/dev/null; \
+      curl -fsSL -o /tmp/jsign.jar "https://repo1.maven.org/maven2/net/jsign/jsign/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"; \
+      echo "${JSIGN_SHA256}  /tmp/jsign.jar" | sha256sum -c -; \
+      JSIGN_JAR=/tmp/jsign.jar \
+      CODESIGN_AZURE_CLIENT_SECRET_FILE=/run/secrets/codesign_client_secret \
+        sh agent/packaging/sign-windows.sh /app/agents/*.exe; \
+      rm -f /tmp/jsign.jar; \
+    else \
+      echo "Windows code signing not configured; agent left unsigned"; \
+    fi
+
 # Install golang-migrate for the entrypoint
 RUN apk add --no-cache curl && \
     ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
