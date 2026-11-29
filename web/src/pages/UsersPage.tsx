@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal } from "../components/ui";
+import { ErrorText, Modal, PageHeader } from "../components/ui";
 
 export function UsersPage() {
   const { can } = useAuth();
@@ -13,6 +13,7 @@ export function UsersPage() {
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["users"] });
 
+  const [creating, setCreating] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const createMut = useMutation({
@@ -20,6 +21,7 @@ export function UsersPage() {
     onSuccess: () => {
       setEmail("");
       setPassword("");
+      setCreating(false);
       invalidate();
     },
   });
@@ -48,32 +50,51 @@ export function UsersPage() {
 
   return (
     <div>
-      <h1>Users</h1>
-      {canManage && (
-        <form className="inline-form card" onSubmit={onCreate}>
-          <label>
-            Email
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Initial password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </label>
-          <button type="submit" className="primary" disabled={createMut.isPending}>
-            Create user
-          </button>
-          <ErrorText error={createMut.error} />
-        </form>
+      <PageHeader
+        title="Users"
+        description="People who can sign in to this tenant, and the roles they hold."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              New user
+            </button>
+          )
+        }
+      />
+      {creating && (
+        <Modal title="New user" onClose={() => setCreating(false)}>
+          <form className="form" onSubmit={onCreate}>
+            <label>
+              Email
+              <input
+                type="email"
+                value={email}
+                autoFocus
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Initial password
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              <span className="hint">They can change it after signing in.</span>
+            </label>
+            <ErrorText error={createMut.error} />
+            <div className="form-actions">
+              <button type="button" onClick={() => setCreating(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="primary" disabled={createMut.isPending}>
+                Create user
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
       <table className="data">
         <thead>

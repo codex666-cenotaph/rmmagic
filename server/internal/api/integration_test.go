@@ -94,6 +94,7 @@ func TestAPIIntegration(t *testing.T) {
 	mux.Handle("/agent/v1/enroll", srv.Handler())
 	mux.Handle("/agent/v1/stats", srv.Handler())
 	mux.Handle("/agent/v1/releases/", srv.Handler())
+	mux.Handle("/releases/", srv.Handler())
 	mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
@@ -455,6 +456,39 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	uresp.Body.Close()
 	if uresp.StatusCode != 401 {
 		t.Fatalf("unauthenticated download should be 401, got %d", uresp.StatusCode)
+	}
+
+	// Installer download: the same binary is publicly fetchable by os/arch
+	// (no device identity yet), with version + checksum headers.
+	presp, err := http.Get(baseURL + "/releases/latest/rmmagent-linux-amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbody, _ := io.ReadAll(presp.Body)
+	presp.Body.Close()
+	if presp.StatusCode != 200 || !bytes.Equal(pbody, binary) {
+		t.Fatalf("public latest download failed: status=%d bytes=%q", presp.StatusCode, pbody)
+	}
+	if presp.Header.Get("X-Rmm-Agent-Sha256") != shaHex || presp.Header.Get("X-Rmm-Agent-Version") != "9.9.9" {
+		t.Fatalf("public download headers: %v", presp.Header)
+	}
+	if cd := presp.Header.Get("Content-Disposition"); !strings.Contains(cd, `filename="rmmagent-linux-amd64"`) {
+		t.Fatalf("content-disposition = %q", cd)
+	}
+	for path, want := range map[string]int{
+		"/releases/latest/rmmagent-linux-arm64":              404, // nothing registered
+		"/releases/latest/rmmagent-linux-amd64?channel=beta": 404, // nothing on beta
+		"/releases/latest/rmmagent-linux-amd64?channel=nope": 400,
+		"/releases/latest/evil.sh":                           404, // not an agent file name
+	} {
+		r, err := http.Get(baseURL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != want {
+			t.Fatalf("GET %s = %d, want %d", path, r.StatusCode, want)
+		}
 	}
 
 	// Agent reports the update applied; server advances the device version.

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
-import { ErrorText, Modal, fmtRelative } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtRelative } from "../components/ui";
 
 const STATUS_CLASS: Record<api.JobStatus, string> = {
   pending: "",
@@ -44,7 +44,7 @@ export function JobsPage() {
 
   return (
     <div>
-      <h1>Jobs</h1>
+      <PageHeader title="Jobs" description="Script runs and package operations dispatched to your devices." />
       {list.length === 0 && <p className="muted">No jobs have been dispatched yet.</p>}
       <table className="data">
         <thead>

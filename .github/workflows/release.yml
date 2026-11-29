@@ -52,6 +52,29 @@ jobs:
           export VERSION="${VERSION#v}"
           agent/packaging/build.sh --targets "linux/amd64 linux/arm64 windows/amd64"
 
+      # Authenticode-sign the Windows agent with the code-signing certificate
+      # in Azure Key Vault. Must precede the Ed25519 update signature and the
+      # checksums below, since it changes the .exe bytes. Configure repository
+      # variables CODESIGN_AZURE_VAULT / _CERT / _TENANT_ID / _CLIENT_ID and the
+      # secret CODESIGN_AZURE_CLIENT_SECRET; skipped (unsigned) when unset.
+      - name: Authenticode-sign Windows agent (Azure Key Vault)
+        if: ${{ vars.CODESIGN_AZURE_VAULT != '' }}
+        env:
+          CODESIGN_AZURE_VAULT: ${{ vars.CODESIGN_AZURE_VAULT }}
+          CODESIGN_AZURE_CERT: ${{ vars.CODESIGN_AZURE_CERT }}
+          CODESIGN_AZURE_TENANT_ID: ${{ vars.CODESIGN_AZURE_TENANT_ID }}
+          CODESIGN_AZURE_CLIENT_ID: ${{ vars.CODESIGN_AZURE_CLIENT_ID }}
+          CODESIGN_AZURE_CLIENT_SECRET: ${{ secrets.CODESIGN_AZURE_CLIENT_SECRET }}
+          CODESIGN_TSA_URL: ${{ vars.CODESIGN_TSA_URL }}
+          JSIGN_VERSION: "7.6"
+          JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" \
+            "https://repo1.maven.org/maven2/net/jsign/jsign/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
+          echo "${JSIGN_SHA256}  $RUNNER_TEMP/jsign.jar" | sha256sum -c -
+          JSIGN_JAR="$RUNNER_TEMP/jsign.jar" sh agent/packaging/sign-windows.sh agent/packaging/dist/*.exe
+
       - name: Sign binaries and build registration manifest
         run: |
           set -euo pipefail

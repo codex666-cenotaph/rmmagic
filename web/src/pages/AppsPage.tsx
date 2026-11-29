@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import * as api from "../api/client";
-import { ErrorText } from "../components/ui";
+import { ErrorText, PageHeader } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
 
 // AppsPage deploys OS packages (apt/dnf) across a target, reusing the same
@@ -50,11 +50,10 @@ export function AppsPage() {
 
   return (
     <div>
-      <h1>App Deployment</h1>
-      <p className="muted">
-        Install or remove OS packages on Linux endpoints (apt or dnf, chosen
-        per host). Runs as a job you can track on the Jobs page.
-      </p>
+      <PageHeader
+        title="Quick Deploy"
+        description="Install or remove OS packages on Linux endpoints (apt or dnf, chosen per host). Runs as a job you can track on the Jobs page."
+      />
       <form style={{ display: "grid", gap: 12, maxWidth: 560 }} onSubmit={onSubmit}>
         <label>
           Operation

@@ -152,6 +152,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/agent-releases", Perm: auth.PermAgentUpdate, Handler: s.handleCreateRelease},
 		{Method: "POST", Pattern: "/api/v1/agent-releases/{id}/binary", Perm: auth.PermAgentUpdate, Handler: s.handleUploadReleaseBinary},
 		{Method: "POST", Pattern: "/api/v1/agent-releases/{id}/rollout", Perm: auth.PermAgentUpdate, Handler: s.handleRolloutRelease},
+		{Method: "GET", Pattern: "/api/v1/codesign", Perm: auth.PermDevicesRead, Handler: s.handleCodesignStatus},
 		{Method: "GET", Pattern: "/api/v1/device-updates", Perm: auth.PermDevicesRead, Handler: s.handleListDeviceUpdates},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/update-channel", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceUpdateChannel},
 
@@ -190,6 +191,10 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/agent/v1/stats", Public: true, Handler: s.handleAgentStats},
 		{Method: "POST", Pattern: "/agent/v1/inventory", Public: true, Handler: s.handleAgentInventory},
 		{Method: "GET", Pattern: "/agent/v1/releases/{id}/download", Public: true, Handler: s.handleAgentReleaseDownload},
+
+		// Installer download: the latest agent binary for an os/arch, fetched
+		// before a device has any identity (see handlePublicReleaseDownload).
+		{Method: "GET", Pattern: "/releases/latest/{file}", Public: true, Handler: s.handlePublicReleaseDownload},
 	}
 }
 

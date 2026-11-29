@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -383,4 +385,86 @@ func (s *Server) handleSetDeviceUpdateChannel(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// publicAgentFile matches the installer-facing file names served by
+// handlePublicReleaseDownload: rmmagent-<os>-<arch>, with an optional .exe.
+var publicAgentFile = regexp.MustCompile(`^rmmagent-(linux|windows|darwin)-(amd64|arm64)(\.exe)?$`)
+
+// handlePublicReleaseDownload serves the newest downloadable release for an
+// os/arch so installers (and admins) can fetch the agent before a device is
+// enrolled: GET /releases/latest/rmmagent-linux-amd64,
+// /releases/latest/rmmagent-windows-amd64.exe, optional ?channel=beta.
+//
+// Deliberately unauthenticated: a device has no identity until it enrolls,
+// and the binary holds no secrets (only the embedded update *public* key).
+// Enrollment itself still requires a single-use token. Server-hosted
+// binaries are streamed; releases registered with an external URL redirect.
+func (s *Server) handlePublicReleaseDownload(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	m := publicAgentFile.FindStringSubmatch(file)
+	if m == nil {
+		writeError(w, http.StatusNotFound, "unknown agent file; expected rmmagent-<linux|windows|darwin>-<amd64|arm64>[.exe]")
+		return
+	}
+	goos, arch := m[1], m[2]
+	channel := r.URL.Query().Get("channel")
+	if channel == "" {
+		channel = "stable"
+	}
+	if !validChannels[channel] {
+		writeError(w, http.StatusBadRequest, "invalid channel")
+		return
+	}
+
+	var rel store.AgentRelease
+	err := s.Store.System(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		rel, err = store.LatestDownloadableRelease(r.Context(), tx, channel, goos, arch)
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound,
+			"no "+channel+" agent release registered for "+goos+"/"+arch+" — register one under Agent Updates")
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	w.Header().Set("X-Rmm-Agent-Version", rel.Version)
+	w.Header().Set("X-Rmm-Agent-Sha256", rel.SHA256)
+
+	if rel.StorageKey == "" {
+		// External artifact host (e.g. a public GitHub release).
+		http.Redirect(w, r, rel.URL, http.StatusFound)
+		return
+	}
+	if s.Blobs == nil {
+		writeError(w, http.StatusServiceUnavailable, "release storage not configured")
+		return
+	}
+	rc, size, err := s.Blobs.Get(r.Context(), rel.StorageKey)
+	if err != nil {
+		s.Log.Error("release blob read failed", "release_id", rel.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	defer rc.Close()
+
+	name := "rmmagent-" + goos + "-" + arch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	if size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.Copy(w, rc)
 }

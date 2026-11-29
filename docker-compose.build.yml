@@ -6,8 +6,32 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
+      # The server image also compiles the agent; deploy.sh sets these so
+      # the bundled agents carry this build's version and trust the update
+      # key the server signs with (RMM_UPDATE_SIGNING_KEY).
+      args:
+        AGENT_VERSION: ${AGENT_VERSION:-0.0.0-dev}
+        AGENT_COMMIT: ${AGENT_COMMIT:-unknown}
+        TRUSTED_UPDATE_KEYS: ${TRUSTED_UPDATE_KEYS:-}
+        # Optional Authenticode signing of the Windows agent with a
+        # certificate in Azure Key Vault (./deploy.sh --setup-codesign).
+        CODESIGN_AZURE_VAULT: ${CODESIGN_AZURE_VAULT:-}
+        CODESIGN_AZURE_CERT: ${CODESIGN_AZURE_CERT:-}
+        CODESIGN_AZURE_TENANT_ID: ${CODESIGN_AZURE_TENANT_ID:-}
+        CODESIGN_AZURE_CLIENT_ID: ${CODESIGN_AZURE_CLIENT_ID:-}
+        CODESIGN_TSA_URL: ${CODESIGN_TSA_URL:-}
+        CODESIGN_URL: ${CODESIGN_URL:-}
+      # The client secret is passed as a BuildKit secret (never a layer).
+      secrets:
+        - codesign_client_secret
 
   web:
     build:
       context: .
       dockerfile: web/Dockerfile
+
+secrets:
+  # deploy.sh writes the Azure client secret to a private temp file and
+  # points this at it; /dev/null (no signing) otherwise.
+  codesign_client_secret:
+    file: ${CODESIGN_SECRET_FILE:-/dev/null}

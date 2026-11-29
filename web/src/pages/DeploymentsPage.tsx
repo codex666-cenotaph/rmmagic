@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText } from "../components/ui";
+import { ErrorText, PageHeader, SectionHeader, fmtTime } from "../components/ui";
+import { SiteSelect } from "../components/SiteSelect";
 
 // DeploymentsPage is the central, rule-based app deployment surface:
 // reusable App Packages (what to install + how to detect it) and
@@ -43,22 +44,23 @@ export function DeploymentsPage() {
 
   return (
     <div>
-      <h1>App Deployment</h1>
-      <p className="muted">
-        Manage app packages centrally and connect them to devices with
-        deployment rules. Rules reconcile hourly: each in-scope device that
-        doesn’t already have the app gets an install job automatically.
-      </p>
+      <PageHeader
+        title="App Deployment"
+        description="Manage app packages centrally and connect them to devices with deployment rules. Rules reconcile hourly: each in-scope device without the app gets an install job automatically."
+      />
 
-      <section>
-        <div className="toolbar">
-          <h2>Packages</h2>
-          {canManage && (
-            <button type="button" onClick={() => setShowNewPkg(true)}>
-              New package
-            </button>
-          )}
-        </div>
+      <section className="page-section">
+        <SectionHeader
+          title="Packages"
+          description="What to install, and how to detect it's already there."
+          actions={
+            canManage && (
+              <button type="button" onClick={() => setShowNewPkg(true)}>
+                New package
+              </button>
+            )
+          }
+        />
         <ErrorText error={packages.error} />
         {packages.isLoading && <p>Loading…</p>}
         {(showNewPkg || editingPkg) && (
@@ -92,20 +94,23 @@ export function DeploymentsPage() {
         ))}
       </section>
 
-      <section style={{ marginTop: "2rem" }}>
-        <div className="toolbar">
-          <h2>Deployment Rules</h2>
-          {canManage && (
-            <button
-              type="button"
-              disabled={pkgList.length === 0}
-              title={pkgList.length === 0 ? "Create a package first" : ""}
-              onClick={() => setShowNewRule(true)}
-            >
-              New rule
-            </button>
-          )}
-        </div>
+      <section className="page-section">
+        <SectionHeader
+          title="Deployment rules"
+          description="Which devices should have each package."
+          actions={
+            canManage && (
+              <button
+                type="button"
+                disabled={pkgList.length === 0}
+                title={pkgList.length === 0 ? "Create a package first" : ""}
+                onClick={() => setShowNewRule(true)}
+              >
+                New rule
+              </button>
+            )
+          }
+        />
         <ErrorText error={rules.error} />
         {rules.isLoading && <p>Loading…</p>}
         {(showNewRule || editingRule) && (
@@ -160,7 +165,7 @@ function PackageCard({
     <div className="card">
       <div className="card-header">
         <strong>{pkg.name}</strong>
-        <span className="muted">{pkg.os}</span>
+        <span className="badge">{pkg.os}</span>
         {canManage && (
           <>
             <button type="button" onClick={onEdit}>
@@ -173,12 +178,23 @@ function PackageCard({
         )}
       </div>
       <div className="card-body">
-        {pkg.description && <p>{pkg.description}</p>}
-        <p className="muted">Installs: {installPkgs.join(", ") || "—"}</p>
-        <p className="muted">
-          Detect by:{" "}
-          {detectNames.length > 0 ? detectNames.join(", ") : "install packages"}
-        </p>
+        {pkg.description && <p className="card-desc">{pkg.description}</p>}
+        <dl className="meta-grid">
+          <div>
+            <dt>Installs</dt>
+            <dd className="mono">{installPkgs.join(", ") || "—"}</dd>
+          </div>
+          <div>
+            <dt>Detected by</dt>
+            <dd className="mono">
+              {detectNames.length > 0 ? detectNames.join(", ") : "install packages"}
+            </dd>
+          </div>
+          <div>
+            <dt>Timeout</dt>
+            <dd>{Math.round(pkg.timeout_s / 60)} min</dd>
+          </div>
+        </dl>
       </div>
     </div>
   );
@@ -230,13 +246,15 @@ function RuleCard({
             ))}
           </ul>
         ) : (
-          <p className="muted">All {rule.package_os} devices in scope.</p>
+          <ul className="rule-list">
+            <li>All {rule.package_os} devices in scope</li>
+          </ul>
         )}
-        {rule.last_run_at && (
-          <p className="muted">
-            Last reconciled {new Date(rule.last_run_at).toLocaleString()}
-          </p>
-        )}
+        <p className="card-foot">
+          {rule.last_run_at
+            ? `Last reconciled ${fmtTime(rule.last_run_at)}`
+            : "Not reconciled yet"}
+        </p>
       </div>
     </div>
   );
@@ -418,11 +436,6 @@ function RuleForm({
     queryFn: api.listCustomers,
     enabled: scopeType === "customer" || scopeType === "site",
   });
-  const sites = useQuery({
-    queryKey: ["sites", scopeCustomerId],
-    queryFn: () => api.listSites(scopeCustomerId),
-    enabled: scopeType === "site" && scopeCustomerId !== "",
-  });
   const devices = useQuery({
     queryKey: ["devices"],
     queryFn: api.listDevices,
@@ -552,24 +565,11 @@ function RuleForm({
       )}
 
       {scopeType === "site" && (
-        <label>
-          Site
-          <select
-            value={scopeSiteId}
-            onChange={(e) => setScopeSiteId(e.target.value)}
-            disabled={!scopeCustomerId}
-            required
-          >
-            <option value="">
-              {scopeCustomerId ? "Select…" : "Pick a customer first"}
-            </option>
-            {(sites.data?.sites ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SiteSelect
+          customerId={scopeCustomerId}
+          value={scopeSiteId}
+          onChange={setScopeSiteId}
+        />
       )}
 
       {scopeType === "device" && (

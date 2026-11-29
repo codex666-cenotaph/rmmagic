@@ -5,6 +5,7 @@ COMPOSE_FILE="docker-compose.prod.yml"
 ENV_FILE=".env"
 BUILD=false
 BOOTSTRAP=false
+SETUP_CODESIGN=false
 
 usage() {
   cat <<EOF
@@ -13,10 +14,15 @@ Usage: $0 [OPTIONS]
 Options:
   --build       rebuild Docker images from source before deploying
   --bootstrap   re-run tenant bootstrap (use when database was wiped)
+  --setup-codesign
+                configure Authenticode signing of the Windows agent with a
+                code-signing certificate in Azure Key Vault (same values as
+                ScreenConnect's "Configure Azure Certificate"); implies --build
   --help        show this help
 
 On first run this script will:
-  1. Create a .env file with generated secrets (interactive)
+  1. Create a .env file with generated secrets (interactive), including the
+     agent update-signing key used to sign the agents it builds
   2. Build images
   3. Start all services
   4. Run database migrations
@@ -32,6 +38,7 @@ for arg in "$@"; do
   case "$arg" in
     --build)     BUILD=true ;;
     --bootstrap) BOOTSTRAP=true ;;
+    --setup-codesign) SETUP_CODESIGN=true; BUILD=true ;;
     --help|-h)   usage ;;
     *) echo "Unknown argument: $arg"; usage ;;
   esac
@@ -144,13 +151,121 @@ done
 [[ ${#RMM_MASTER_KEY} -ne 64 ]] && \
   die "RMM_MASTER_KEY must be exactly 64 hex characters. Regenerate with: head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'"
 
+# ── Windows code signing (Azure Key Vault) ───────────────────────────────────
+#
+# Optional. The server image build Authenticode-signs the Windows agent with
+# a certificate in Azure Key Vault via agent/packaging/sign-windows.sh. The
+# app registration needs certificate "get" + key "sign" on the vault.
+
+set_env_var() {  # set_env_var NAME VALUE — replace or append in .env
+  local name="$1" value="$2" tmp
+  tmp=$(mktemp)
+  grep -v "^${name}=" "$ENV_FILE" >"$tmp" || true
+  printf "%s='%s'\n" "$name" "$value" >>"$tmp"
+  cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
+  printf -v "$name" '%s' "$value"; export "${name?}"
+}
+
+if $SETUP_CODESIGN; then
+  info "Windows agent code signing (Azure Key Vault)"
+  echo "  Use the values from ScreenConnect's \"Configure Azure Certificate\"."
+  prompt CS_VAULT  "Key Vault name or URL" "${CODESIGN_AZURE_VAULT:-}"
+  prompt CS_CERT   "Certificate name in the vault" "${CODESIGN_AZURE_CERT:-}"
+  prompt CS_TENANT "Tenant (directory) ID" "${CODESIGN_AZURE_TENANT_ID:-}"
+  prompt CS_CLIENT "Application (client) ID" "${CODESIGN_AZURE_CLIENT_ID:-}"
+  prompt CS_SECRET "Client secret" "" "true"
+  set_env_var CODESIGN_AZURE_VAULT "$CS_VAULT"
+  set_env_var CODESIGN_AZURE_CERT "$CS_CERT"
+  set_env_var CODESIGN_AZURE_TENANT_ID "$CS_TENANT"
+  set_env_var CODESIGN_AZURE_CLIENT_ID "$CS_CLIENT"
+  set_env_var CODESIGN_AZURE_CLIENT_SECRET "$CS_SECRET"
+  chmod 600 "$ENV_FILE"
+  ok "Code signing configured in $ENV_FILE"
+fi
+
+if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then
+  for var in CODESIGN_AZURE_CERT CODESIGN_AZURE_TENANT_ID CODESIGN_AZURE_CLIENT_ID CODESIGN_AZURE_CLIENT_SECRET; do
+    [[ -n "${!var:-}" ]] || die "CODESIGN_AZURE_VAULT is set but $var is missing in $ENV_FILE (run --setup-codesign)"
+  done
+  export CODESIGN_AZURE_VAULT CODESIGN_AZURE_CERT CODESIGN_AZURE_TENANT_ID CODESIGN_AZURE_CLIENT_ID
+  export CODESIGN_TSA_URL="${CODESIGN_TSA_URL:-}" CODESIGN_URL="${CODESIGN_URL:-}"
+  # Hand the secret to the build as a BuildKit secret via a private file.
+  CODESIGN_SECRET_FILE=$(mktemp)
+  chmod 600 "$CODESIGN_SECRET_FILE"
+  trap 'rm -f "$CODESIGN_SECRET_FILE"' EXIT
+  printf '%s' "$CODESIGN_AZURE_CLIENT_SECRET" >"$CODESIGN_SECRET_FILE"
+  export CODESIGN_SECRET_FILE
+fi
+
+# ── agent update-signing key ─────────────────────────────────────────────────
+#
+# The server image compiles the agent too. On startup the server signs those
+# binaries with RMM_UPDATE_SIGNING_KEY and registers them as releases, so the
+# Enrollment page can hand them out and Agent Updates can roll them out.
+# Agents only accept updates signed by the key they were built to trust, so
+# the key is generated once and kept: changing it orphans installed agents.
+
+if [[ -z "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
+  if command -v openssl >/dev/null 2>&1; then
+    RMM_UPDATE_SIGNING_KEY=$(openssl genpkey -algorithm ed25519 -outform DER | base64 | tr -d '\n')
+    printf "RMM_UPDATE_SIGNING_KEY='%s'\n" "$RMM_UPDATE_SIGNING_KEY" >> "$ENV_FILE"
+    export RMM_UPDATE_SIGNING_KEY
+    ok "Generated agent update-signing key (saved to $ENV_FILE — back it up; agents trust only this key)"
+    BUILD=true
+  else
+    info "openssl not found: skipping agent signing key (agents won't be auto-registered)"
+  fi
+fi
+
+# Public half, embedded into the bundled agents at build time.
+update_public_key() {
+  local k="$1"
+  if [[ "$k" == *"-----BEGIN"* ]]; then
+    printf '%b' "$k" | openssl pkey -pubout -outform DER
+  else
+    printf '%s' "$k" | base64 -d | openssl pkey -inform DER -pubout -outform DER
+  fi | tail -c 32 | base64 | tr -d '\n'
+}
+
+if [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]] && command -v openssl >/dev/null 2>&1; then
+  TRUSTED_UPDATE_KEYS=$(update_public_key "$RMM_UPDATE_SIGNING_KEY") \
+    || die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid Ed25519 key"
+  export TRUSTED_UPDATE_KEYS
+fi
+
+# Version stamped into the bundled agents: the git tag/commit of this
+# checkout ("0.1.0-12-gabc1234"); dirty trees get a timestamp so each
+# rebuild registers as a new release instead of colliding.
+agent_version() {
+  local raw
+  raw=$(git describe --tags --always --dirty 2>/dev/null || echo "")
+  raw="${raw#v}"
+  [[ -z "$raw" ]] && raw="dev"
+  [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]] || raw="0.0.0-$raw"
+  [[ "$raw" == *-dirty ]] && raw="${raw}.$(date -u +%Y%m%d%H%M%S)"
+  printf '%s' "$raw"
+}
+
 # ── build or pull ─────────────────────────────────────────────────────────────
 
 if $BUILD; then
-  info "Building images from source..."
+  export AGENT_VERSION AGENT_COMMIT
+  AGENT_VERSION=$(agent_version)
+  AGENT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  info "Building images from source (agent ${AGENT_VERSION})..."
+  if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then
+    info "Windows agent will be Authenticode-signed with '${CODESIGN_AZURE_CERT}' from ${CODESIGN_AZURE_VAULT}"
+  else
+    info "Windows agent code signing not configured (./deploy.sh --setup-codesign); it will be unsigned"
+  fi
+  [[ -z "${TRUSTED_UPDATE_KEYS:-}" ]] && \
+    info "No update key: bundled agents will refuse updates and won't be auto-registered"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull
 else
   info "Pulling pre-built images from registry..."
+  info "(Pre-built images bundle agents that trust the CI update key; they are only"
+  info " auto-registered if RMM_UPDATE_SIGNING_KEY is that same key. Use --build to"
+  info " build agents that trust this server's key.)"
   docker compose -f "$COMPOSE_FILE" pull
 fi
 
@@ -192,8 +307,9 @@ echo ""
 docker compose -f "$COMPOSE_FILE" ps
 echo ""
 echo "  Dashboard    : http://${HOST}:${PORT}"
-echo "  Agent enroll : create a token on the Enrollment page, then on the endpoint:"
-echo "                 sudo rmmagent enroll --server http://${HOST}:${PORT} --token rmme_..."
+echo "  Agent install: create a token on the Enrollment page and run the install"
+echo "                 command it shows on the device (agents built by this deploy"
+echo "                 are registered automatically — see Agent Updates)."
 echo ""
 if [[ "${RMM_COOKIE_SECURE:-false}" != "true" ]]; then
   echo "  Note: RMM_COOKIE_SECURE=false (plain HTTP). Put this behind TLS and set"

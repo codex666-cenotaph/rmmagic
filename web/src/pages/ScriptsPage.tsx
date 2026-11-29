@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, fmtTime } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtTime } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
 
 export function ScriptsPage() {
@@ -31,14 +31,17 @@ export function ScriptsPage() {
 
   return (
     <div>
-      <h1>Scripts</h1>
-      {canManage && (
-        <p>
-          <button type="button" className="primary" onClick={() => setEditing("new")}>
-            New script
-          </button>
-        </p>
-      )}
+      <PageHeader
+        title="Scripts"
+        description="Your library of reusable scripts — run them ad hoc, on a schedule, or as health checks."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setEditing("new")}>
+              New script
+            </button>
+          )
+        }
+      />
       {list.length === 0 && <p className="muted">No scripts in the library yet.</p>}
       <table className="data">
         <thead>

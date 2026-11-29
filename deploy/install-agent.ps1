@@ -95,10 +95,32 @@ if ($Bin) {
         Write-Error "Provide -Server or set RMM_SERVER to download the binary."
         exit 1
     }
-    $downloadUrl = $Server.TrimEnd('/') + '/releases/latest/rmmagent-windows-amd64.exe'
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $downloadUrl = $Server.TrimEnd('/') + "/releases/latest/rmmagent-windows-$arch.exe"
     $tmpBin = Join-Path $env:TEMP 'rmmagent.exe'
     Write-Ok "Downloading $downloadUrl"
-    Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpBin -UseBasicParsing
+    try {
+        $resp = Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpBin -UseBasicParsing -PassThru
+    } catch {
+        Write-Error ("Download failed: $($_.Exception.Message). " +
+            "Register a windows/$arch release under Agent Updates in the dashboard, " +
+            "or pass -Bin with a binary you downloaded yourself.")
+        exit 1
+    }
+    # The server sends the release's sha256; verify the bytes we got match.
+    $expected = @($resp.Headers['X-Rmm-Agent-Sha256'])[0]
+    if ($expected) {
+        $actual = (Get-FileHash -Path $tmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected.ToLowerInvariant()) {
+            Remove-Item $tmpBin -Force -ErrorAction SilentlyContinue
+            Write-Error "Checksum mismatch: expected $expected, got $actual. Aborting."
+            exit 1
+        }
+        $ver = @($resp.Headers['X-Rmm-Agent-Version'])[0]
+        Write-Ok "Verified sha256 of agent $ver"
+    } else {
+        Write-Warn "Server sent no checksum (external release URL); skipping verification."
+    }
     $Bin = $tmpBin
 }
 

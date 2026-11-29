@@ -30,13 +30,65 @@ VERSION=0.4.0 agent/packaging/build.sh --targets "linux/amd64 linux/arm64 window
 ```
 
 Windows targets produce a bare `rmmagent-windows-<arch>.exe` (static,
-cross-compiled): deploy/packaging for Windows (service wrapper, MSI,
-Authenticode signing) lands in later phases of the Windows agent plan.
+cross-compiled). It can be Authenticode-signed with a certificate in Azure
+Key Vault — see below.
+
+## Windows code signing (Azure Key Vault)
+
+`sign-windows.sh` Authenticode-signs the Windows agent with a code-signing
+certificate held in Azure Key Vault, using [jsign](https://ebourg.github.io/jsign/).
+Signing happens inside the vault (only the file digest is sent), so HSM-held,
+non-exportable keys — as GlobalSign and other CAs require — work. It uses the
+same app registration + certificate as ScreenConnect's **Configure Azure
+Certificate**; the app needs certificate *get* and key *sign* on the vault
+(RBAC: *Key Vault Certificate User* + *Key Vault Crypto User*).
+
+Signatures are RFC 3161-timestamped (GlobalSign's TSA by default; override
+with `CODESIGN_TSA_URL`), so they stay valid after the certificate expires.
+Signing always runs **before** the Ed25519 update signature, because it changes
+the `.exe` bytes.
+
+- **Self-built deploys:** `./deploy.sh --setup-codesign` asks for the vault,
+  certificate name, tenant ID, client ID and client secret, stores them in
+  `.env` (mode 600) and rebuilds. The server image build signs the bundled
+  Windows agent; the client secret reaches the build as a BuildKit secret and
+  is never written to an image layer.
+- **GitHub releases / CI images:** set repository *variables*
+  `CODESIGN_AZURE_VAULT`, `CODESIGN_AZURE_CERT`, `CODESIGN_AZURE_TENANT_ID`,
+  `CODESIGN_AZURE_CLIENT_ID` and the *secret* `CODESIGN_AZURE_CLIENT_SECRET`.
+- **By hand:** `JSIGN_JAR=jsign-7.6.jar CODESIGN_AZURE_VAULT=… CODESIGN_AZURE_CERT=…
+  CODESIGN_AZURE_TENANT_ID=… CODESIGN_AZURE_CLIENT_ID=… CODESIGN_AZURE_CLIENT_SECRET=…
+  sh agent/packaging/sign-windows.sh dist/*.exe`
+
+Without `CODESIGN_AZURE_VAULT` set, signing is skipped and the `.exe` ships
+unsigned (Windows SmartScreen will warn).
 
 The version defaults to `git describe` (leading `v` stripped); untagged
 builds become a `0.0.0-<commit>` semver prerelease so nfpm is happy.
 
-## Install / lifecycle
+## Install on a device (from your server)
+
+Register a release under **Agent Updates** (see below), then on the device:
+
+```sh
+# Linux — downloads the latest release from your server, verifies its sha256,
+# enrolls, and installs a systemd unit.
+curl -fsSL https://YOUR_SERVER/install/install-agent.sh \
+  | sudo RMM_ENROLL_TOKEN=rmme_... bash -s -- --server https://YOUR_SERVER --service --yes
+```
+
+```powershell
+# Windows (PowerShell as Administrator)
+irm https://YOUR_SERVER/install/install-agent.ps1 -OutFile install-agent.ps1
+$env:RMM_ENROLL_TOKEN = "rmme_..."
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 -Server https://YOUR_SERVER -Service -Yes
+```
+
+The raw binaries are at `https://YOUR_SERVER/releases/latest/rmmagent-<os>-<arch>[.exe]`.
+The dashboard's **Enrollment** page shows these commands with your server and a
+fresh token filled in.
+
+## Install / lifecycle (deb/rpm)
 
 ```sh
 sudo apt install ./rmmagent_<version>_amd64.deb     # or: dnf install ./rmmagent-<version>.x86_64.rpm
@@ -75,7 +127,24 @@ the public key via the `TRUSTED_UPDATE_KEYS` ldflag (comma-separated base64,
 set automatically by `release.yml`; `build.sh` reads it from the env). A
 build with no embedded key refuses all updates (fail closed).
 
-**Releasing a new agent version:**
+**Server-built agents (default for `deploy.sh`):** the server image compiles
+the agent from the same source (linux/amd64, linux/arm64, windows/amd64). On
+startup the server signs those binaries with `RMM_UPDATE_SIGNING_KEY` and
+registers them as **stable** releases — idempotently, never rolling anything
+out by itself. `deploy.sh` generates the key into `.env` on first run (back it
+up: agents only accept updates signed by the key they were built with),
+derives the public key, and passes it plus the git version into the build:
+
+```sh
+./deploy.sh --build      # builds server+agents, server registers the agents
+```
+
+Check the server log for `registered bundled agent release`, then roll out
+from **Agent Updates**. Pre-built GHCR images bundle agents that trust the CI
+key, so they are only auto-registered when `RMM_UPDATE_SIGNING_KEY` is that
+same key; use `--build` to build agents that trust your server's key.
+
+**Releasing via GitHub instead:**
 
 1. `git tag vX.Y.Z && git push --tags` → `.github/workflows/release.yml`
    builds, signs, and publishes binaries to a GitHub Release plus an

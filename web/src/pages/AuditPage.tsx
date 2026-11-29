@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
-import { fmtTime } from "../components/ui";
+import { PageHeader, fmtTime } from "../components/ui";
 
 const PAGE_SIZE = 50;
 
@@ -32,7 +32,7 @@ export function AuditPage() {
 
   return (
     <div>
-      <h1>Audit Log</h1>
+      <PageHeader title="Audit log" description="Every change made by users and API tokens in this tenant." />
       {entries.length === 0 && <p className="muted">No audit entries.</p>}
       <table className="data">
         <thead>

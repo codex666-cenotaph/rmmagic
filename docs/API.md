@@ -199,6 +199,27 @@ The `UpdateOffer.url` is this relative path for server-hosted releases (the
 agent resolves it against its server URL and signs the request) or an
 absolute URL for externally-hosted releases (fetched unauthenticated).
 
+**Server-built releases:** the server image bundles agent binaries built from
+the same source. With `RMM_UPDATE_SIGNING_KEY` set (base64 PKCS#8 DER, PEM, or
+base64 seed), the server signs them on startup and registers one stable,
+server-hosted release per os/arch (skipped if that version is already
+registered, or if the binaries were not built to trust that key). See
+`agent/packaging/README.md`.
+
+**Installer downloads (first install):** a device has no identity before it
+enrolls, so installers fetch the agent from a public endpoint that serves the
+newest *downloadable* release (binary uploaded, or external URL) per os/arch:
+
+| Method/Path | Auth | Response |
+|---|---|---|
+| GET /releases/latest/rmmagent-{os}-{arch}[.exe] | none (`os`: linux/windows/darwin, `arch`: amd64/arm64; optional `?channel=beta`) | server-hosted: the binary, with `X-Rmm-Agent-Version`, `X-Rmm-Agent-Sha256` and `Content-Disposition`; external: `302` to the release URL; `404` if none registered |
+
+Only signed release binaries are exposed (they embed the update *public* key,
+no secrets); enrolling still requires a single-use enrollment token. The web
+container also publishes the install scripts at `/install/install-agent.sh` and
+`/install/install-agent.ps1`; both download from this endpoint and verify the
+`X-Rmm-Agent-Sha256` checksum. The Enrollment page shows ready-to-copy commands.
+
 ## Schedules
 
 Cron-style recurring dispatch, evaluated in UTC by the worker role.

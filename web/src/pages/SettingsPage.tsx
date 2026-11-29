@@ -1,25 +1,61 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader } from "../components/ui";
+import { CodesignStatus } from "../components/CodesignStatus";
 
 export function SettingsPage() {
   const { me, can } = useAuth();
 
   return (
     <div>
-      <h1>Settings</h1>
-      <div className="card">
-        <h2 style={{ marginTop: 0, fontSize: 17 }}>Account</h2>
-        <p>
-          Signed in as <strong>{me.user.email}</strong> in tenant{" "}
-          <strong>{me.tenant.name}</strong> <span className="muted">({me.tenant.slug})</span>
-        </p>
-      </div>
+      <PageHeader title="Settings" description="Your account security and tenant-wide configuration." />
+      <SettingsSection title="Account" description="The identity you're signed in with.">
+        <dl className="meta-grid">
+          <div>
+            <dt>Email</dt>
+            <dd>{me.user.email}</dd>
+          </div>
+          <div>
+            <dt>Tenant</dt>
+            <dd>
+              {me.tenant.name} <span className="muted mono">{me.tenant.slug}</span>
+            </dd>
+          </div>
+        </dl>
+      </SettingsSection>
       <MfaSection />
       {can("tenant.manage") && <AssistantSection />}
+      {can("devices.read") && (
+        <SettingsSection
+          title="Code signing"
+          description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
+        >
+          <CodesignStatus />
+        </SettingsSection>
+      )}
     </div>
+  );
+}
+
+function SettingsSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="settings-section">
+      <div className="settings-section-text">
+        <h2>{title}</h2>
+        {description && <p>{description}</p>}
+      </div>
+      <div className="card settings-section-body">{children}</div>
+    </section>
   );
 }
 
@@ -76,18 +112,21 @@ function AssistantSection() {
   const keySet = data?.key_set ?? false;
 
   return (
-    <div className="card">
-      <h2 style={{ marginTop: 0, fontSize: 17 }}>AI assistant</h2>
-      <p className="muted" style={{ marginTop: 0 }}>
-        Configure the "Ask AI" assistant. The model can read your fleet and run
-        the same actions you can — its tools run with each user's own
-        permissions. The API key is stored encrypted and never shown again.
-      </p>
+    <SettingsSection
+      title="AI assistant"
+      description={
+        <>
+          Configure “Ask AI”. The model can read your fleet and run the same
+          actions you can — its tools run with each user's own permissions. The
+          API key is stored encrypted and never shown again.
+        </>
+      }
+    >
       {isLoading ? (
         <p className="muted">Loading…</p>
       ) : (
-        <form className="inline-form" onSubmit={onSave} style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <form className="form" onSubmit={onSave}>
+          <label className="check-label">
             <input
               type="checkbox"
               checked={enabled}
@@ -131,9 +170,9 @@ function AssistantSection() {
             />
           </label>
 
-          <div className="row-actions">
+          <div className="form-actions">
             <button type="submit" className="primary" disabled={saveMut.isPending}>
-              {saveMut.isPending ? "Saving…" : "Save"}
+              {saveMut.isPending ? "Saving…" : "Save changes"}
             </button>
             {saved && !saveMut.isPending && (
               <span className="badge on">saved</span>
@@ -142,7 +181,7 @@ function AssistantSection() {
           <ErrorText error={saveMut.error} />
         </form>
       )}
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -173,8 +212,10 @@ function MfaSection() {
   }
 
   return (
-    <div className="card">
-      <h2 style={{ marginTop: 0, fontSize: 17 }}>Two-factor authentication</h2>
+    <SettingsSection
+      title="Two-factor authentication"
+      description="Require a code from an authenticator app when you sign in."
+    >
       {recoveryCodes ? (
         <div>
           <div className="warning">
@@ -257,6 +298,6 @@ function MfaSection() {
           <ErrorText error={enableMut.error} />
         </div>
       )}
-    </div>
+    </SettingsSection>
   );
 }
