@@ -15,9 +15,12 @@ export function CustomersPage() {
 
   const createMut = useMutation({
     mutationFn: (name: string) => api.createCustomer(name),
-    onSuccess: () => {
+    onSuccess: (created) => {
       setNewName("");
       setCreating(false);
+      // Open the new customer straight onto its sites so the next step
+      // (adding a site) is right there.
+      if (created?.id) setExpanded(created.id);
       void qc.invalidateQueries({ queryKey: ["customers"] });
     },
   });
@@ -85,10 +88,9 @@ export function CustomersPage() {
         </Modal>
       )}
       {list.length === 0 && <p className="muted">No customers yet.</p>}
-      <table className="data">
+      <table className="data customers-table">
         <thead>
           <tr>
-            <th style={{ width: 30 }} />
             <th>Name</th>
             <th>Created</th>
             <th>Actions</th>
@@ -133,17 +135,28 @@ function CustomerRow({
 }) {
   return (
     <>
-      <tr>
+      <tr className={expanded ? "row-expanded" : undefined}>
         <td>
-          <button type="button" className="link" onClick={onToggle}>
-            {expanded ? "▾" : "▸"}
+          <button
+            type="button"
+            className="disclosure"
+            aria-expanded={expanded}
+            onClick={onToggle}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+            {customer.name}
           </button>
         </td>
-        <td>{customer.name}</td>
         <td>{fmtTime(customer.created_at)}</td>
         <td>
+          <span className="row-actions">
+            <button type="button" className={expanded ? "" : "primary"} onClick={onToggle}>
+              {expanded ? "Hide sites" : canManage ? "Sites" : "View sites"}
+            </button>
           {canManage && (
-            <span className="row-actions">
+            <>
               <button
                 type="button"
                 onClick={() => {
@@ -157,13 +170,13 @@ function CustomerRow({
               <button type="button" className="danger" onClick={onDelete}>
                 Delete
               </button>
-            </span>
+            </>
           )}
+          </span>
         </td>
       </tr>
       {expanded && (
-        <tr>
-          <td />
+        <tr className="row-detail">
           <td colSpan={3}>
             <SitesPanel customerId={customer.id} canManage={canManage} />
           </td>
@@ -218,12 +231,17 @@ function SitesPanel({
   const list = sites.data?.sites ?? [];
 
   return (
-    <div>
-      <strong>Sites</strong>
+    <div className="sites-panel">
+      <div className="sites-panel-head">
+        <strong>Sites</strong>
+        <span className="muted">
+          Devices enroll into a site. Enrollment tokens and site-scoped rules need one.
+        </span>
+      </div>
       {list.length === 0 ? (
-        <p className="muted">No sites.</p>
+        <p className="sites-empty">No sites yet{canManage ? " — add the first one below." : "."}</p>
       ) : (
-        <table className="data" style={{ margin: "8px 0" }}>
+        <table className="data">
           <thead>
             <tr>
               <th>Name</th>
@@ -269,7 +287,7 @@ function SitesPanel({
       )}
       {canManage && (
         <form
-          className="inline-form"
+          className="inline-form sites-add"
           onSubmit={(e) => {
             e.preventDefault();
             if (name.trim()) createMut.mutate();
@@ -277,18 +295,24 @@ function SitesPanel({
         >
           <label>
             Site name
-            <input value={name} onChange={(e) => setName(e.target.value)} required />
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Head office"
+              autoFocus={list.length === 0}
+              required
+            />
           </label>
           <label>
             Timezone (optional)
             <input
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
-              placeholder="America/New_York"
+              placeholder="Europe/Amsterdam"
             />
           </label>
-          <button type="submit" disabled={createMut.isPending}>
-            Add site
+          <button type="submit" className="primary" disabled={createMut.isPending}>
+            {createMut.isPending ? "Adding…" : "Add site"}
           </button>
         </form>
       )}

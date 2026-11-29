@@ -3615,3 +3615,143 @@ td > button.danger,
 .card > h4:first-child {
   margin-top: 0;
 }
+
+/* ============================================================
+   Customers → sites
+   ============================================================ */
+
+button.disclosure {
+  min-height: 0;
+  padding: 2px 6px 2px 2px;
+  margin-left: -4px;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  font-weight: 500;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+button.disclosure:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent-text);
+}
+
+button.disclosure svg {
+  color: var(--text-faint);
+  transition: transform 0.15s var(--ease);
+}
+
+button.disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+table.data tr.row-expanded td {
+  border-bottom-color: transparent;
+  background: var(--surface-2);
+}
+
+table.data tr.row-detail:hover {
+  background: transparent;
+}
+
+table.data tr.row-detail > td {
+  padding: 0 16px 16px;
+  background: var(--surface-2);
+}
+
+.sites-panel {
+  padding: 14px 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface);
+  white-space: normal;
+}
+
+.sites-panel-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 12px;
+}
+
+.sites-panel-head .muted {
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.sites-panel table.data {
+  box-shadow: none;
+  margin-bottom: 14px;
+}
+
+.sites-empty {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.sites-add {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+/* Inline site picker + creator used in forms. */
+.site-select {
+  display: grid;
+  gap: 8px;
+}
+
+.site-select-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.site-select-head button.link {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.site-create {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+
+.site-create-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.site-create-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.site-create-actions {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .site-create-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.site-select {
+  gap: 6px;
+}
+
+.site-select-head label {
+  display: block;
+}

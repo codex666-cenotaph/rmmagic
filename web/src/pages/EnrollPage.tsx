@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader, fmtTime, Modal } from "../components/ui";
+import { SiteSelect } from "../components/SiteSelect";
 
 function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
   if (t.revoked_at) return "revoked";
@@ -164,12 +165,6 @@ function CreateEnrollmentTokenDialog({
   const [expiresAt, setExpiresAt] = useState(defaultExpiry());
   const [maxUses, setMaxUses] = useState(1);
 
-  const sites = useQuery({
-    queryKey: ["sites", customerId],
-    queryFn: () => api.listSites(customerId),
-    enabled: customerId !== "",
-  });
-
   const createMut = useMutation({
     mutationFn: () => {
       const body: Parameters<typeof api.createEnrollmentToken>[0] = {
@@ -200,7 +195,11 @@ function CreateEnrollmentTokenDialog({
             }}
             required
           >
-            <option value="">Select a customer…</option>
+            <option value="">
+              {customers.data?.customers.length === 0
+                ? "No customers yet — create one first"
+                : "Select a customer…"}
+            </option>
             {(customers.data?.customers ?? []).map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -209,19 +208,7 @@ function CreateEnrollmentTokenDialog({
           </select>
         </label>
         {customerId && (
-          <label>
-            Site
-            <select value={siteId} onChange={(e) => setSiteId(e.target.value)} required>
-              <option value="">
-                {sites.isLoading ? "Loading sites…" : "Select a site…"}
-              </option>
-              {(sites.data?.sites ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SiteSelect customerId={customerId} value={siteId} onChange={setSiteId} />
         )}
         <label>
           Expiry
@@ -241,7 +228,6 @@ function CreateEnrollmentTokenDialog({
           />
         </label>
         <ErrorText error={customers.error} />
-        <ErrorText error={sites.error} />
         <ErrorText error={createMut.error} />
         <div className="row-actions">
           <button

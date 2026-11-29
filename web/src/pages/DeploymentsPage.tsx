@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, PageHeader, SectionHeader, fmtTime } from "../components/ui";
+import { SiteSelect } from "../components/SiteSelect";
 
 // DeploymentsPage is the central, rule-based app deployment surface:
 // reusable App Packages (what to install + how to detect it) and
@@ -435,11 +436,6 @@ function RuleForm({
     queryFn: api.listCustomers,
     enabled: scopeType === "customer" || scopeType === "site",
   });
-  const sites = useQuery({
-    queryKey: ["sites", scopeCustomerId],
-    queryFn: () => api.listSites(scopeCustomerId),
-    enabled: scopeType === "site" && scopeCustomerId !== "",
-  });
   const devices = useQuery({
     queryKey: ["devices"],
     queryFn: api.listDevices,
@@ -569,24 +565,11 @@ function RuleForm({
       )}
 
       {scopeType === "site" && (
-        <label>
-          Site
-          <select
-            value={scopeSiteId}
-            onChange={(e) => setScopeSiteId(e.target.value)}
-            disabled={!scopeCustomerId}
-            required
-          >
-            <option value="">
-              {scopeCustomerId ? "Select…" : "Pick a customer first"}
-            </option>
-            {(sites.data?.sites ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SiteSelect
+          customerId={scopeCustomerId}
+          value={scopeSiteId}
+          onChange={setScopeSiteId}
+        />
       )}
 
       {scopeType === "device" && (
