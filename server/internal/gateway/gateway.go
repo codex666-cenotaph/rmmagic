@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
@@ -233,7 +234,12 @@ func (g *Gateway) handleCommandResult(ctx context.Context, tenantID uuid.UUID, r
 		}
 		// If this job came from a health-check schedule, map its result to
 		// the device's health state. No-op for ordinary jobs.
-		return store.RecordJobHealth(ctx, tx, res.CommandId, exitCode, output)
+		if err := store.RecordJobHealth(ctx, tx, res.CommandId, exitCode, output); err != nil {
+			return err
+		}
+		// CloudManager tasks: apply the outcome (tenant status, server
+		// facts, health history). No-op for other jobs.
+		return cloud.ApplyResult(ctx, tx, tenantID, res.CommandId)
 	}); err != nil {
 		g.Log.Error("complete job failed", "command_id", res.CommandId, "error", err)
 	}

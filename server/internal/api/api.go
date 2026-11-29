@@ -186,6 +186,28 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/channels/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdateChannel},
 		{Method: "DELETE", Pattern: "/api/v1/channels/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeleteChannel},
 
+		// CloudManager: Nextcloud/Euro-Office tenants on RMM-managed servers.
+		// Host-side work runs as cloud tasks through the device's agent.
+		{Method: "GET", Pattern: "/api/v1/cloud/summary", Perm: auth.PermCloudRead, Handler: s.handleCloudSummary},
+		{Method: "GET", Pattern: "/api/v1/cloud/servers", Perm: auth.PermCloudRead, Handler: s.handleListCloudServers},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudServer},
+		{Method: "GET", Pattern: "/api/v1/cloud/servers/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudServer},
+		{Method: "PATCH", Pattern: "/api/v1/cloud/servers/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudServer},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/servers/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudServer},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/probe", Perm: auth.PermCloudManage, Handler: s.handleCloudServerProbe},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/cleanup", Perm: auth.PermCloudManage, Handler: s.handleCloudServerCleanup},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/browse", Perm: auth.PermCloudManage, Handler: s.handleCloudServerBrowse},
+		{Method: "GET", Pattern: "/api/v1/cloud/servers/{id}/tasks", Perm: auth.PermCloudRead, Handler: s.handleListCloudServerTasks},
+		{Method: "GET", Pattern: "/api/v1/cloud/tasks/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudTask},
+		{Method: "GET", Pattern: "/api/v1/cloud/tenants", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenants},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudTenant},
+		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudTenant},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/action", Perm: auth.PermCloudManage, Handler: s.handleCloudTenantAction},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/tenants/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTenant},
+		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/health", Perm: auth.PermCloudRead, Handler: s.handleCloudTenantHealth},
+		{Method: "GET", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudRead, Handler: s.handleGetCloudSettings},
+		{Method: "PUT", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudSettings},
+
 		// Agent-facing: no user session; each handler authenticates the
 		// device itself (enrollment token / Ed25519 request signature).
 		{Method: "POST", Pattern: "/agent/v1/enroll", Public: true, Handler: s.handleAgentEnroll},

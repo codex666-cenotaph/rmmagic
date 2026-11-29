@@ -1,0 +1,205 @@
+package cloud
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParseOutput(t *testing.T) {
+	out := "noise\nCM:cpu_cores=8\nCM:dir=a=b\nCM:=bad\nCM:dir=c\nERROR: x\n"
+	kvs := ParseOutput(out)
+	if v, _ := firstValue(kvs, "cpu_cores"); v != "8" {
+		t.Fatalf("cpu_cores = %q", v)
+	}
+	dirs := allValues(kvs, "dir")
+	if len(dirs) != 2 || dirs[0] != "a=b" || dirs[1] != "c" {
+		t.Fatalf("dirs = %v", dirs)
+	}
+}
+
+func TestParseHTTPCheck(t *testing.T) {
+	ok, ms := parseHTTPCheck("200 0.0123")
+	if !ok || ms == nil || *ms != 12.3 {
+		t.Fatalf("got %v %v", ok, ms)
+	}
+	if ok, ms := parseHTTPCheck("000 0"); ok || ms != nil {
+		t.Fatalf("unreachable parsed as %v %v", ok, ms)
+	}
+	if ok, _ := parseHTTPCheck("503 0.2"); ok {
+		t.Fatal("503 must not be reachable-healthy")
+	}
+}
+
+func TestValidDataRoot(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/opt/cloudmanager/tenants": true,
+		"/srv":                      true,
+		"/":                         false,
+		"relative":                  false,
+		"/opt/../etc":               false,
+		"/opt/x y":                  false,
+		"/opt/$(id)":                false,
+		"/opt/a:b":                  false,
+	} {
+		if got := ValidDataRoot(p); got != want {
+			t.Errorf("ValidDataRoot(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+func TestRedactParams(t *testing.T) {
+	raw := json.RawMessage(`{"NAME":"acme","SECRET_DB_PASSWORD":"hunter2"}`)
+	got := string(RedactParams(raw))
+	if strings.Contains(got, "hunter2") || !strings.Contains(got, "acme") {
+		t.Fatalf("redacted = %s", got)
+	}
+}
+
+func TestScriptsAssemble(t *testing.T) {
+	for action := range actions {
+		body, err := Script(action)
+		if err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if !strings.Contains(body, "safe_tenant_path()") {
+			t.Fatalf("%s: prelude missing", action)
+		}
+		cmd := exec.Command("bash", "-n")
+		cmd.Stdin = strings.NewReader(body)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: syntax: %v\n%s", action, err, out)
+		}
+	}
+}
+
+// runScript runs an action's script with the given RMM_PARAM_* values,
+// the way the agent does.
+func runScript(t *testing.T, action string, params map[string]string) (string, error) {
+	t.Helper()
+	body, err := Script(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "task.sh")
+	if err := os.WriteFile(f, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", f)
+	cmd.Env = os.Environ()
+	for k, v := range params {
+		cmd.Env = append(cmd.Env, "RMM_PARAM_"+k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestBrowseScript(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"b", "a", "c d"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runScript(t, ActionBrowse, map[string]string{"PATH": dir})
+	if err != nil {
+		t.Fatalf("browse: %v\n%s", err, out)
+	}
+	kvs := ParseOutput(out)
+	dirs := allValues(kvs, "dir")
+	if strings.Join(dirs, ",") != "a,b,c d" {
+		t.Fatalf("dirs = %v\n%s", dirs, out)
+	}
+	if v, _ := firstValue(kvs, "exists"); v != "1" {
+		t.Fatalf("exists = %q", v)
+	}
+}
+
+func TestProbeScript(t *testing.T) {
+	out, err := runScript(t, ActionProbe, map[string]string{"DATA_ROOT": "/nonexistent/cloud/tenants"})
+	if err != nil {
+		t.Fatalf("probe: %v\n%s", err, out)
+	}
+	kvs := ParseOutput(out)
+	for _, k := range []string{"cpu_cores", "ram_kb", "disk_total_kb", "kernel"} {
+		if v, ok := firstValue(kvs, k); !ok || v == "" {
+			t.Errorf("probe missing %s\n%s", k, out)
+		}
+	}
+}
+
+func TestDeprovisionRefusesUnsafePaths(t *testing.T) {
+	victim := t.TempDir()
+	keep := filepath.Join(victim, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path string }{
+		{"acme", "/"},
+		{"acme", victim},              // basename mismatch
+		{"acme", victim + "/../acme"}, // traversal
+		{"tmp", "/tmp"},               // too shallow
+	} {
+		out, err := runScript(t, ActionDeprovision, map[string]string{"NAME": tc.name, "DATA_PATH": tc.path})
+		if err == nil || strings.Contains(out, "DEPROVISIONED_OK") {
+			t.Fatalf("deprovision of %q/%q was not refused:\n%s", tc.name, tc.path, out)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("unsafe deprovision deleted files: %v", err)
+	}
+
+	// The real thing: a tenant dir under a data root is removed.
+	td := filepath.Join(victim, "acme")
+	if err := os.MkdirAll(filepath.Join(td, "db-data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runScript(t, ActionDeprovision, map[string]string{"NAME": "acme", "DATA_PATH": td})
+	if err != nil || !strings.Contains(out, "DEPROVISIONED_OK") {
+		t.Fatalf("deprovision failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(td); !os.IsNotExist(err) {
+		t.Fatalf("tenant dir still present: %v", err)
+	}
+}
+
+func TestCleanupKeepsLiveStacks(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "tenants")
+	for _, n := range []string{"live", "orphan"} {
+		if err := os.MkdirAll(filepath.Join(root, n), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, n, "docker-compose.yml"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Not one of our stacks: no compose file, never touched.
+	if err := os.MkdirAll(filepath.Join(root, "foreign"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake docker so the test doesn't need a daemon.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := runScript(t, ActionCleanup, map[string]string{"DATA_ROOT": root, "KEEP": "live"})
+	if err != nil {
+		t.Fatalf("cleanup: %v\n%s", err, out)
+	}
+	if got := allValues(ParseOutput(out), "removed"); len(got) != 1 || got[0] != "orphan" {
+		t.Fatalf("removed = %v\n%s", got, out)
+	}
+	for n, want := range map[string]bool{"live": true, "orphan": false, "foreign": true} {
+		_, err := os.Stat(filepath.Join(root, n))
+		if (err == nil) != want {
+			t.Errorf("%s exists=%v, want %v", n, err == nil, want)
+		}
+	}
+}

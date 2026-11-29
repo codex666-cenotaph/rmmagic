@@ -228,6 +228,7 @@ func TestAPIIntegration(t *testing.T) {
 	testTargetsAndSchedulesFlow(t, ts.URL, alpha, beta, siteID, srv, appStore, priv)
 	testAppsAndUpdatesFlow(t, ts.URL, alpha, beta, siteID)
 	testPolicyJSONShape(t, alpha)
+	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 }
 
 // testPolicyJSONShape guards the wire contract of the policy endpoints: the

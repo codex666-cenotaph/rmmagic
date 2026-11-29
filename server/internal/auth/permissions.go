@@ -28,6 +28,10 @@ const (
 	PermShellConnect   Permission = "shell.connect"
 	PermAuditRead      Permission = "audit.read"
 	PermTokensManage   Permission = "tokens.manage"
+	// CloudManager: cloud.read views servers/tenants; cloud.manage runs
+	// root provisioning tasks on cloud servers through their agents.
+	PermCloudRead   Permission = "cloud.read"
+	PermCloudManage Permission = "cloud.manage"
 )
 
 // All enumerates every known permission; used for validation and for
@@ -42,6 +46,7 @@ func All() []Permission {
 		PermPoliciesRead, PermPoliciesManage,
 		PermAlertsRead, PermAlertsManage,
 		PermShellConnect, PermAuditRead, PermTokensManage,
+		PermCloudRead, PermCloudManage,
 	}
 }
 
@@ -59,6 +64,7 @@ func BuiltinRolePermissions() map[string][]Permission {
 	readOnly := []Permission{
 		PermUsersRead, PermOrgRead, PermDevicesRead,
 		PermScriptsRead, PermPoliciesRead, PermAlertsRead, PermAppsRead,
+		PermCloudRead,
 	}
 	technician := append([]Permission{
 		PermScriptsExecute, PermAppsDeploy, PermShellConnect,
@@ -67,6 +73,7 @@ func BuiltinRolePermissions() map[string][]Permission {
 	admin := append([]Permission{
 		PermUsersManage, PermOrgManage, PermScriptsManage,
 		PermPoliciesManage, PermAuditRead, PermAgentUpdate, PermAppsManage,
+		PermCloudManage,
 	}, technician...)
 	owner := append([]Permission{PermTenantManage, PermTokensManage}, admin...)
 	return map[string][]Permission{

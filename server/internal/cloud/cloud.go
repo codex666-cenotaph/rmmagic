@@ -1,0 +1,265 @@
+// Package cloud is the CloudManager integration: Nextcloud + Euro-Office
+// tenant stacks hosted on RMM-managed servers.
+//
+// The standalone CloudManager drove its servers over SSH. Here every
+// host-side operation is a "cloud task": a server-built bash script
+// delivered as a job (kind 'cloud_task') through the normal agent
+// pipeline — offline queueing, idempotent redelivery, output capture —
+// and run by the device's RMM agent as root. Inputs travel only as job
+// parameters (RMM_PARAM_* environment variables), never spliced into the
+// script text. Results come back as "CM:key=value" lines in the job
+// output and are applied by ApplyResult when the job completes.
+package cloud
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+)
+
+//go:embed scripts/*.sh
+var scriptFS embed.FS
+
+// Actions a cloud task can perform.
+const (
+	ActionProbe       = "probe"
+	ActionBrowse      = "browse"
+	ActionHealth      = "health"
+	ActionCleanup     = "cleanup"
+	ActionProvision   = "provision"
+	ActionStart       = "start"
+	ActionStop        = "stop"
+	ActionDeprovision = "deprovision"
+)
+
+type actionSpec struct {
+	file     string
+	timeoutS int
+	expiry   time.Duration
+}
+
+var actions = map[string]actionSpec{
+	ActionProbe:       {"probe.sh", 60, time.Hour},
+	ActionBrowse:      {"browse.sh", 30, 5 * time.Minute},
+	ActionHealth:      {"health.sh", 180, 10 * time.Minute},
+	ActionCleanup:     {"cleanup.sh", 900, 24 * time.Hour},
+	ActionProvision:   {"provision.sh", 2400, 24 * time.Hour},
+	ActionStart:       {"lifecycle.sh", 300, 24 * time.Hour},
+	ActionStop:        {"lifecycle.sh", 300, 24 * time.Hour},
+	ActionDeprovision: {"deprovision.sh", 900, 24 * time.Hour},
+}
+
+// Script returns the full script body for an action: the shared prelude
+// followed by the action's script.
+func Script(action string) (string, error) {
+	spec, ok := actions[action]
+	if !ok {
+		return "", fmt.Errorf("unknown cloud action %q", action)
+	}
+	common, err := scriptFS.ReadFile("scripts/common.sh")
+	if err != nil {
+		return "", err
+	}
+	body, err := scriptFS.ReadFile("scripts/" + spec.file)
+	if err != nil {
+		return "", err
+	}
+	return "#!/usr/bin/env bash\n" + string(common) + "\n" + string(body), nil
+}
+
+// Task is a created cloud task, ready for delivery.
+type Task struct {
+	JobID     uuid.UUID
+	DeviceID  uuid.UUID
+	CommandID string
+}
+
+var (
+	ErrServerUnavailable = errors.New("the server's device is decommissioned")
+	ErrUnsupportedOS     = errors.New("cloud servers must run Linux")
+)
+
+// CreateTask creates the job + cloud_tasks row for one operation on a
+// server. expiry overrides the action's default queue window when > 0.
+func CreateTask(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, srv store.CloudServer,
+	cloudTenantID *uuid.UUID, action string, params map[string]string,
+	createdBy *uuid.UUID, expiry time.Duration) (Task, error) {
+	if srv.DeviceStatus != "active" {
+		return Task{}, ErrServerUnavailable
+	}
+	if srv.DeviceOS != "linux" {
+		return Task{}, ErrUnsupportedOS
+	}
+	spec, ok := actions[action]
+	if !ok {
+		return Task{}, fmt.Errorf("unknown cloud action %q", action)
+	}
+	body, err := Script(action)
+	if err != nil {
+		return Task{}, err
+	}
+	if params == nil {
+		params = map[string]string{}
+	}
+	switch action {
+	case ActionStart, ActionStop:
+		params["OP"] = action
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return Task{}, err
+	}
+	if expiry <= 0 {
+		expiry = spec.expiry
+	}
+	jobID, commandID, err := store.CreateCloudTaskJob(ctx, tx, tenantID, srv.DeviceID, createdBy,
+		spec.timeoutS, time.Now().Add(expiry), raw, body)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := store.InsertCloudTask(ctx, tx, tenantID, jobID, srv.ID, cloudTenantID, action); err != nil {
+		return Task{}, err
+	}
+	return Task{JobID: jobID, DeviceID: srv.DeviceID, CommandID: commandID}, nil
+}
+
+// --- validation ---
+
+var (
+	SlugRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,40}$`)
+	PathRe   = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)
+	HostRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)
+	ImageRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./:@_-]{0,254}$`)
+	EmailRe  = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$`)
+	BrowseRe = regexp.MustCompile(`^/[^\x00-\x1f]*$`)
+)
+
+// ValidDataRoot accepts absolute paths below / with safe characters and
+// no "..": the data root ends up in rm -rf on the server.
+func ValidDataRoot(p string) bool {
+	if !PathRe.MatchString(p) || strings.Contains(p, "..") {
+		return false
+	}
+	p = strings.TrimRight(p, "/")
+	return strings.Count(p, "/") >= 1 && p != ""
+}
+
+// CleanPath trims a trailing slash (but keeps "/").
+func CleanPath(p string) string {
+	if len(p) > 1 {
+		return strings.TrimRight(p, "/")
+	}
+	return p
+}
+
+// --- secrets ---
+
+// Secrets are the per-tenant credentials, sealed at rest with the server
+// master key and sent to the agent only inside the provision task.
+type Secrets struct {
+	DBPassword    string `json:"db_password"`
+	AdminPassword string `json:"admin_password"`
+	JWTSecret     string `json:"jwt_secret"`
+}
+
+func secretsAD(tenantID, cloudTenantID uuid.UUID) []byte {
+	return []byte("cloud-tenant-secrets:" + tenantID.String() + ":" + cloudTenantID.String())
+}
+
+func SealSecrets(box *secrets.Box, tenantID, cloudTenantID uuid.UUID, s Secrets) ([]byte, error) {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return box.Seal(raw, secretsAD(tenantID, cloudTenantID))
+}
+
+func OpenSecrets(box *secrets.Box, tenantID, cloudTenantID uuid.UUID, sealed []byte) (Secrets, error) {
+	var s Secrets
+	raw, err := box.Open(sealed, secretsAD(tenantID, cloudTenantID))
+	if err != nil {
+		return s, err
+	}
+	err = json.Unmarshal(raw, &s)
+	return s, err
+}
+
+const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+// RandomPassword returns an alphanumeric secret from crypto/rand.
+func RandomPassword(n int) (string, error) {
+	b := make([]byte, n)
+	max := big.NewInt(int64(len(alnum)))
+	for i := range b {
+		v, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
+		}
+		b[i] = alnum[v.Int64()]
+	}
+	return string(b), nil
+}
+
+// ProvisionParams builds the provision task's parameters. SECRET_* keys
+// are redacted from the jobs API and scrubbed once the task is applied.
+func ProvisionParams(t store.CloudTenant, srv store.CloudServer, set store.CloudSettings, sec Secrets) map[string]string {
+	return map[string]string{
+		"NAME":                  t.Name,
+		"DATA_PATH":             t.DataPath,
+		"PUBLIC_HOST":           srv.PublicHost,
+		"NC_PORT":               fmt.Sprint(t.NextcloudPort),
+		"OO_PORT":               fmt.Sprint(t.OnlyofficePort),
+		"DB_PORT":               fmt.Sprint(t.DBPort),
+		"NC_IMAGE":              set.NextcloudImage,
+		"OO_IMAGE":              set.OnlyofficeImage,
+		"DB_IMAGE":              set.DBImage,
+		"ADMIN_EMAIL":           t.AdminEmail,
+		"SECRET_DB_PASSWORD":    sec.DBPassword,
+		"SECRET_ADMIN_PASSWORD": sec.AdminPassword,
+		"SECRET_JWT_SECRET":     sec.JWTSecret,
+	}
+}
+
+// DataRootFor resolves a server's effective tenant data root.
+func DataRootFor(srv store.CloudServer, set store.CloudSettings) string {
+	if srv.DataRoot != nil && *srv.DataRoot != "" {
+		return CleanPath(*srv.DataRoot)
+	}
+	return CleanPath(set.TenantDataRoot)
+}
+
+// RedactParams hides SECRET_* values for API output.
+func RedactParams(raw json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return raw
+	}
+	changed := false
+	for k := range m {
+		if strings.HasPrefix(k, "SECRET_") {
+			m[k] = "••••••"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return out
+}

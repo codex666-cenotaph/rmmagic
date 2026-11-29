@@ -135,6 +135,11 @@ func (w *Worker) tickTenant(ctx context.Context, tenantID uuid.UUID) {
 		w.Log.Error("worker: deployment reconciliation failed", "tenant_id", tenantID, "error", err)
 	}
 
+	// CloudManager: apply stray task results, queue tenant health sweeps.
+	if err := w.reconcileCloud(ctx, tenantID); err != nil {
+		w.Log.Error("worker: cloud reconciliation failed", "tenant_id", tenantID, "error", err)
+	}
+
 	// Evaluate monitoring policies and fan out alert notifications.
 	if err := w.evaluateAlerts(ctx, tenantID); err != nil {
 		w.Log.Error("worker: alert evaluation failed", "tenant_id", tenantID, "error", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -39,6 +40,10 @@ func toJobJSON(j store.Job) jobJSON {
 	params := j.Parameters
 	if params == nil {
 		params = json.RawMessage("{}")
+	}
+	if j.Kind == "cloud_task" {
+		// Provision tasks carry tenant credentials until applied.
+		params = cloud.RedactParams(params)
 	}
 	var spec json.RawMessage
 	if len(j.Spec) > 0 && string(j.Spec) != "null" {
