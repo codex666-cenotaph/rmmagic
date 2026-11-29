@@ -394,7 +394,8 @@ var publicAgentFile = regexp.MustCompile(`^rmmagent-(linux|windows|darwin)-(amd6
 // handlePublicReleaseDownload serves the newest downloadable release for an
 // os/arch so installers (and admins) can fetch the agent before a device is
 // enrolled: GET /releases/latest/rmmagent-linux-amd64,
-// /releases/latest/rmmagent-windows-amd64.exe, optional ?channel=beta.
+// /releases/latest/rmmagent-windows-amd64.exe, optional ?channel=beta and
+// ?version=X for one exact release.
 //
 // Deliberately unauthenticated: a device has no identity until it enrolls,
 // and the binary holds no secrets (only the embedded update *public* key).
@@ -417,15 +418,30 @@ func (s *Server) handlePublicReleaseDownload(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// ?version= pins an exact release (used by one-time agent upgrade jobs,
+	// whose expected sha256 belongs to one specific build).
+	version := r.URL.Query().Get("version")
+
 	var rel store.AgentRelease
 	err := s.Store.System(r.Context(), func(tx pgx.Tx) error {
 		var err error
+		if version != "" {
+			rel, err = store.FindRelease(r.Context(), tx, channel, version, goos, arch)
+			if err == nil && rel.StorageKey == "" && rel.URL == "" {
+				err = store.ErrNotFound
+			}
+			return err
+		}
 		rel, err = store.LatestDownloadableRelease(r.Context(), tx, channel, goos, arch)
 		return err
 	})
 	if errors.Is(err, store.ErrNotFound) {
+		what := "no " + channel + " agent release"
+		if version != "" {
+			what += " " + version
+		}
 		writeError(w, http.StatusNotFound,
-			"no "+channel+" agent release registered for "+goos+"/"+arch+" — register one under Agent Updates")
+			what+" registered for "+goos+"/"+arch+" — register one under Agent Updates")
 		return
 	}
 	if err != nil {

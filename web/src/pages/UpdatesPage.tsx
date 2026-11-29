@@ -1,5 +1,6 @@
 import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, Modal, PageHeader, SectionHeader, fmtBytes, fmtRelative } from "../components/ui";
@@ -28,9 +29,17 @@ export function UpdatesPage() {
     refetchInterval: 5_000,
   });
   const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices });
+  // Upgrade jobs still in flight, so a device isn't upgraded twice.
+  const jobs = useQuery({
+    queryKey: ["jobs"],
+    queryFn: () => api.listJobs(),
+    enabled: canManage && can("scripts.read"),
+    refetchInterval: 5_000,
+  });
 
   const [creating, setCreating] = useState(false);
   const [rolling, setRolling] = useState<api.AgentRelease | null>(null);
+  const [upgrading, setUpgrading] = useState<api.Device[] | null>(null);
 
   const hostByID = useMemo(() => {
     const m = new Map<string, api.Device>();
@@ -38,12 +47,30 @@ export function UpdatesPage() {
     return m;
   }, [devices.data]);
 
+  const upgradeInFlight = useMemo(() => {
+    const s = new Set<string>();
+    for (const j of jobs.data?.jobs ?? []) {
+      if (j.kind === "agent_upgrade" && ["pending", "sent", "running"].includes(j.status)) {
+        s.add(j.device_id);
+      }
+    }
+    return s;
+  }, [jobs.data]);
+
   if (releases.isLoading) return <p>Loading releases…</p>;
   if (releases.error)
     return <p className="error">Failed to load releases: {(releases.error as Error).message}</p>;
 
   const list = releases.data?.releases ?? [];
   const updateList = updates.data?.updates ?? [];
+  // Agents built before update signing was set up refuse every offer; they
+  // need replacing once before signed updates work.
+  const needsUpgrade = (u: api.DeviceUpdate) =>
+    u.phase === "failed" && !!u.error?.includes(api.NO_TRUSTED_KEYS_ERROR);
+  const stuck = updateList
+    .filter((u) => needsUpgrade(u) && !upgradeInFlight.has(u.device_id))
+    .map((u) => hostByID.get(u.device_id))
+    .filter((d): d is api.Device => !!d);
 
   return (
     <div>
@@ -114,6 +141,23 @@ export function UpdatesPage() {
       )}
 
       <SectionHeader title="Rollout status" description="Devices currently being offered an update." />
+      {canManage && stuck.length > 0 && (
+        <div className="upgrade-banner">
+          <div>
+            <strong>
+              {stuck.length === 1
+                ? "1 agent can't take signed updates."
+                : `${stuck.length} agents can't take signed updates.`}
+            </strong>{" "}
+            {stuck.length === 1 ? "It was" : "They were"} installed before update signing was
+            set up, so {stuck.length === 1 ? "it refuses" : "they refuse"} every update. Upgrade
+            once to the latest release; after that, updates work normally.
+          </div>
+          <button type="button" className="primary" onClick={() => setUpgrading(stuck)}>
+            {stuck.length === 1 ? "Upgrade agent" : `Upgrade ${stuck.length} agents`}
+          </button>
+        </div>
+      )}
       {updateList.length === 0 && <p className="muted">No rollouts in progress.</p>}
       {updateList.length > 0 && (
         <table className="data">
@@ -123,22 +167,52 @@ export function UpdatesPage() {
               <th>Version</th>
               <th>Phase</th>
               <th>Updated</th>
+              {canManage && <th>Actions</th>}
             </tr>
           </thead>
           <tbody>
-            {updateList.map((u) => (
-              <tr key={u.device_id}>
-                <td>{hostByID.get(u.device_id)?.hostname ?? u.device_id}</td>
-                <td>{u.version}</td>
-                <td>
-                  <span className={`badge ${PHASE_CLASS[u.phase] ?? ""}`}>
-                    {u.phase.replace("_", " ")}
-                  </span>
-                  {u.error && <div className="error">{u.error}</div>}
-                </td>
-                <td>{fmtRelative(u.updated_at)}</td>
-              </tr>
-            ))}
+            {updateList.map((u) => {
+              const dev = hostByID.get(u.device_id);
+              const inFlight = upgradeInFlight.has(u.device_id);
+              return (
+                <tr key={u.device_id}>
+                  <td>{dev?.hostname ?? u.device_id}</td>
+                  <td>{u.version}</td>
+                  <td>
+                    <span className={`badge ${PHASE_CLASS[u.phase] ?? ""}`}>
+                      {u.phase.replace("_", " ")}
+                    </span>
+                    {u.error && (
+                      <div className="error">
+                        {needsUpgrade(u)
+                          ? "Installed before update signing — needs a one-time upgrade"
+                          : u.error}
+                      </div>
+                    )}
+                  </td>
+                  <td>{fmtRelative(u.updated_at)}</td>
+                  {canManage && (
+                    <td>
+                      {needsUpgrade(u) &&
+                        dev &&
+                        (inFlight ? (
+                          <span className="badge">upgrading…</span>
+                        ) : (
+                          <div className="row-actions">
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() => setUpgrading([dev])}
+                            >
+                              Upgrade once
+                            </button>
+                          </div>
+                        ))}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -153,6 +227,7 @@ export function UpdatesPage() {
         />
       )}
       {rolling && <RolloutDialog release={rolling} onClose={() => setRolling(null)} />}
+      {upgrading && <UpgradeDialog devices={upgrading} onClose={() => setUpgrading(null)} />}
     </div>
   );
 }
@@ -374,6 +449,121 @@ function RolloutDialog({
           </div>
         </form>
       )}
+    </Modal>
+  );
+}
+
+function UpgradeDialog({ devices, onClose }: { devices: api.Device[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [confirmation, setConfirmation] = useState<api.DispatchConfirmation | null>(null);
+  const [results, setResults] = useState<api.AgentUpgradeResult[] | null>(null);
+
+  const mut = useMutation({
+    mutationFn: (confirmToken?: string) =>
+      api.upgradeAgents({ device_ids: devices.map((d) => d.id), confirm_token: confirmToken }),
+    onSuccess: (res) => {
+      setResults(res.results);
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    },
+    onError: (err) => {
+      const c = api.confirmationFrom(err);
+      if (c) setConfirmation(c);
+    },
+  });
+
+  const n = devices.length;
+  const title = n === 1 ? `Upgrade ${devices[0].hostname}` : `Upgrade ${n} agents`;
+
+  if (results) {
+    const queued = results.filter((r) => r.job_id);
+    const skipped = results.filter((r) => r.skipped);
+    return (
+      <Modal title={title} onClose={onClose}>
+        <div style={{ display: "grid", gap: 12 }}>
+          <p>
+            {queued.length === 0
+              ? "No upgrades were queued."
+              : `Upgrade queued for ${queued.length} device${queued.length === 1 ? "" : "s"}.`}{" "}
+            {queued.length > 0 &&
+              "Each device downloads and verifies the new agent, then restarts on it within a minute; offline devices upgrade when they reconnect."}
+          </p>
+          {skipped.length > 0 && (
+            <div className="warning">
+              <strong>Skipped:</strong>
+              <ul className="upgrade-list">
+                {skipped.map((r) => (
+                  <li key={r.device_id}>
+                    {r.hostname}: {r.skipped}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p className="muted">
+            Follow the upgrade jobs on the <Link to="/jobs">Jobs</Link> page. A device whose job
+            fails can be reinstalled with the install command on the{" "}
+            <Link to="/enroll">Enrollment</Link> page; it keeps its identity.
+          </p>
+          <div className="row-actions">
+            <button type="button" className="primary" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div style={{ display: "grid", gap: 12 }}>
+        <p>
+          The server sends {n === 1 ? "this device" : "each device"} a one-time job that
+          downloads the newest agent release for its platform, checks its sha256 against the
+          release catalog, swaps the binary and restarts the service. If the new agent doesn't
+          come up, the previous one is restored.
+        </p>
+        <ul className="upgrade-list">
+          {devices.map((d) => (
+            <li key={d.id}>
+              <strong>{d.hostname}</strong>{" "}
+              <span className="muted">
+                {d.os}/{d.arch} · v{d.agent_version || "unknown"}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <p className="muted">
+          Linux agents must run as root under systemd; others are reported as failed jobs and
+          need reinstalling.
+        </p>
+        {confirmation ? (
+          <div className="warning">
+            This targets <strong>{confirmation.device_count} devices</strong>. Confirm to proceed.
+          </div>
+        ) : (
+          <ErrorText error={mut.error} />
+        )}
+        <div className="row-actions">
+          <button
+            type="button"
+            className={confirmation ? "danger" : "primary"}
+            disabled={mut.isPending}
+            onClick={() => mut.mutate(confirmation?.confirm_token)}
+          >
+            {mut.isPending
+              ? "Queuing…"
+              : confirmation
+                ? `Upgrade ${confirmation.device_count} devices`
+                : n === 1
+                  ? "Upgrade agent"
+                  : `Upgrade ${n} agents`}
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

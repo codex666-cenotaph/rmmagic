@@ -163,6 +163,17 @@ func SetDeviceUpdatePhase(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, ve
 	return err
 }
 
+// MarkDeviceUpdateApplied records that a device now runs the version it was
+// offered. A device reports its version when it connects, which covers
+// upgrades that didn't go through the update channel (a one-time upgrade
+// job, a manual reinstall) and agents that restarted before reporting.
+func MarkDeviceUpdateApplied(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, version string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE device_updates SET phase='applied', error='', updated_at=now()
+		WHERE device_id=$1 AND version=$2 AND phase <> 'applied'`, deviceID, version)
+	return err
+}
+
 // ListDeviceUpdates returns rollout state for all devices in the tenant.
 func ListDeviceUpdates(ctx context.Context, tx pgx.Tx) ([]DeviceUpdate, error) {
 	rows, err := tx.Query(ctx, `

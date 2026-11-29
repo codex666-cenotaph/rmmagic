@@ -13,7 +13,7 @@ import (
 
 type Job struct {
 	ID         uuid.UUID
-	Kind       string     // script | package_install | package_remove
+	Kind       string     // script | package_install | package_remove | agent_upgrade
 	ScriptID   *uuid.UUID // nil for package jobs
 	ScriptName string     // "" for package jobs
 	DeviceID   uuid.UUID
@@ -225,6 +225,25 @@ func CreateJob(ctx context.Context, tx pgx.Tx,
 		RETURNING id, command_id`,
 		tenantID, scriptID, deviceID, timeoutS, expiresAt,
 		params, scriptBody, language, createdBy, scheduleID).
+		Scan(&id, &commandID)
+	return id, commandID, err
+}
+
+// CreateAgentUpgradeJob inserts a one-time agent upgrade job: a
+// server-provided script snapshot (no library script) that the agent runs
+// like any script job.
+func CreateAgentUpgradeJob(ctx context.Context, tx pgx.Tx,
+	tenantID, deviceID uuid.UUID, createdBy *uuid.UUID,
+	timeoutS int, expiresAt time.Time, params json.RawMessage,
+	scriptBody, language string) (uuid.UUID, string, error) {
+	var id uuid.UUID
+	var commandID string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO jobs (tenant_id, device_id, kind, timeout_s, expires_at,
+		                  parameters, script_body, language, created_by)
+		VALUES ($1,$2,'agent_upgrade',$3,$4,$5,$6,$7,$8)
+		RETURNING id, command_id`,
+		tenantID, deviceID, timeoutS, expiresAt, params, scriptBody, language, createdBy).
 		Scan(&id, &commandID)
 	return id, commandID, err
 }

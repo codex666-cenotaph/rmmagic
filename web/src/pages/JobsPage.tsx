@@ -25,6 +25,7 @@ export function jobLabel(j: api.Job): string {
     const pkgs = j.spec?.packages?.join(", ") ?? "";
     return `${verb} ${pkgs}`;
   }
+  if (j.kind === "agent_upgrade") return "Upgrade agent";
   return j.script_name ?? "script";
 }
 

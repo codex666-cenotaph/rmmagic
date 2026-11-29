@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
@@ -103,6 +104,12 @@ func Install(exePath, stateDir string) error {
 	if err != nil {
 		return fmt.Errorf("install-service: create service: %w", err)
 	}
+	// A self-update ends with the process exiting so the new binary starts;
+	// without recovery actions the SCM would leave the service stopped.
+	if err := setRecovery(s); err != nil {
+		s.Close()
+		return fmt.Errorf("install-service: %w", err)
+	}
 	s.Close()
 
 	// mgr.CreateService stores only the exe path; patch ImagePath directly in
@@ -117,6 +124,20 @@ func Install(exePath, stateDir string) error {
 	defer key.Close()
 	if err := key.SetStringValue("ImagePath", imagePath); err != nil {
 		return fmt.Errorf("install-service: patch ImagePath: %w", err)
+	}
+	return nil
+}
+
+// setRecovery makes the SCM restart the service whenever its process ends
+// without being asked to stop — a crash, or the deliberate exit after a
+// self-update — including exits that report a non-crash failure.
+func setRecovery(s *mgr.Service) error {
+	restart := mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: 5 * time.Second}
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{restart, restart, restart}, 86400); err != nil {
+		return fmt.Errorf("set recovery actions: %w", err)
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return fmt.Errorf("set recovery on non-crash failures: %w", err)
 	}
 	return nil
 }
