@@ -1,5 +1,5 @@
-import { ComponentType, useEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { ComponentType, Fragment, useEffect, useRef, useState } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { logout } from "./api/client";
 import { useAuth } from "./auth";
@@ -216,6 +216,8 @@ export function AppShell() {
   const { me, can } = useAuth();
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const isDashboard = pathname === "/dashboard";
   const qc = useQueryClient();
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -271,56 +273,52 @@ export function AppShell() {
     { id: "logout", label: "Log out", hint: "Account", run: () => void onLogout() },
   ];
 
+  // UniFi-style quick tabs in the top bar: the most-used sections.
+  const TAB_PATHS = ["/dashboard", "/devices", "/scripts", "/alerts"];
+  const allItems = groups.flatMap((g) => g.items);
+  const tabs = TAB_PATHS.map((p) => allItems.find((i) => i.to === p)).filter(
+    (i): i is NavItem => !!i,
+  );
+  const bottomPaths = new Set(["/settings"]);
+
   return (
     <div className={`shell ${navOpen ? "nav-open" : ""}`}>
-      <aside className="sidebar">
-        <div className="brand">
+      <header className="topbar">
+        <Link to="/dashboard" className="topbar-brand" aria-label={`rmmagic — ${me.tenant.name}`}>
           <span className="brand-mark">
             <ZapIcon size={15} />
           </span>
-          rmmagic
-        </div>
-        <nav aria-label="Main">
-          {groups.map((group) => (
-            <div className="nav-group" key={group.title}>
-              <div className="nav-group-title">{group.title}</div>
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    onClick={() => setNavOpen(false)}
-                    className={({ isActive }) => (isActive ? "active" : "")}
-                  >
-                    <span className="nav-icon">
-                      <Icon />
-                    </span>
-                    {item.label}
-                  </NavLink>
-                );
-              })}
-            </div>
-          ))}
+          <span className="tenant-status" aria-hidden="true" />
+          <span className="tenant-name">{me.tenant.name}</span>
+        </Link>
+        <button
+          type="button"
+          className="nav-burger icon-btn"
+          onClick={() => setNavOpen((o) => !o)}
+          aria-label="Toggle navigation"
+          aria-expanded={navOpen}
+          style={{ alignSelf: "center", marginLeft: 4 }}
+        >
+          <MenuIcon />
+        </button>
+        <nav className="app-tabs" aria-label="Quick sections">
+          {tabs.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                aria-label={item.label}
+                title={item.label}
+                className={({ isActive }) => (isActive ? "active" : "")}
+              >
+                <Icon />
+                <span className="tab-label">{item.label}</span>
+              </NavLink>
+            );
+          })}
         </nav>
-        <div className="sidebar-foot">
-          <span className="tenant-avatar">{me.tenant.name.charAt(0) || "?"}</span>
-          <div className="sidebar-foot-text">
-            <div className="sidebar-foot-name">{me.tenant.name}</div>
-            <div className="sidebar-foot-sub">{me.tenant.slug}</div>
-          </div>
-        </div>
-      </aside>
-      <div className="shell-main">
-        <header className="topbar">
-          <button
-            type="button"
-            className="nav-burger icon-btn"
-            onClick={() => setNavOpen((o) => !o)}
-            aria-label="Toggle navigation"
-          >
-            <MenuIcon />
-          </button>
+        <div className="topbar-center">
           <button
             type="button"
             className="search-trigger"
@@ -331,32 +329,67 @@ export function AppShell() {
             <span className="search-trigger-text">Search pages, devices, actions…</span>
             <kbd>{isMac ? "⌘" : "Ctrl"} K</kbd>
           </button>
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className={`ask-ai${assistantOpen ? " active" : ""}`}
-              onClick={() => setAssistantOpen((o) => !o)}
-              aria-pressed={assistantOpen}
-            >
-              <span aria-hidden="true">✦</span>
-              <span className="ask-ai-text">Ask AI</span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={toggle}
-              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-              aria-label="Toggle color theme"
-            >
-              {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-            </button>
-            <span className="who-divider" />
-            <UserMenu email={me.user.email} tenant={me.tenant.name} onLogout={() => void onLogout()} />
-          </div>
-        </header>
-        <main className="content">
-          <Outlet />
-        </main>
+        </div>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className={`ask-ai${assistantOpen ? " active" : ""}`}
+            onClick={() => setAssistantOpen((o) => !o)}
+            aria-pressed={assistantOpen}
+          >
+            <span aria-hidden="true">✦</span>
+            <span className="ask-ai-text">Ask AI</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={toggle}
+            title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            aria-label="Toggle color theme"
+          >
+            {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+          </button>
+          <span className="who-divider" />
+          <UserMenu email={me.user.email} tenant={me.tenant.name} onLogout={() => void onLogout()} />
+        </div>
+      </header>
+      <div className="shell-body">
+        <aside className="rail">
+          <nav aria-label="Main">
+            {groups.map((group, gi) => (
+              <Fragment key={group.title}>
+                {gi > 0 && group.items.some((i) => !bottomPaths.has(i.to)) && (
+                  <div className="rail-sep" role="presentation" />
+                )}
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      aria-label={item.label}
+                      data-label={item.label}
+                      onClick={() => setNavOpen(false)}
+                      className={({ isActive }) =>
+                        [isActive ? "active" : "", bottomPaths.has(item.to) ? "rail-bottom" : ""]
+                          .filter(Boolean)
+                          .join(" ")
+                      }
+                    >
+                      <Icon />
+                      <span className="rail-label">{item.label}</span>
+                    </NavLink>
+                  );
+                })}
+              </Fragment>
+            ))}
+          </nav>
+        </aside>
+        <div className="shell-main">
+          <main className={`content${isDashboard ? " content-wide" : ""}`}>
+            <Outlet />
+          </main>
+        </div>
       </div>
       {navOpen && (
         <div className="nav-scrim" onClick={() => setNavOpen(false)} />

@@ -155,24 +155,24 @@ export function BarRows({
   );
 }
 
-// Shared chart palette — built around the themed brand orange
-// (var(--accent)): its teal/blue complement plus purple, pink and mint
-// give categorical charts distinct, harmonious colors in both themes.
+// Shared chart palette — built around the themed accent blue
+// (var(--accent)) and the orange brand colour, plus teal, purple, pink
+// and mint so categorical charts stay distinct in both themes.
 export const CHART = {
-  online: "var(--accent)", // brand orange — active/healthy
-  offline: "var(--blue)", // cool blue complement — idle
+  online: "var(--green)", // reporting
+  offline: "var(--red)", // not reporting
   decommissioned: "var(--text-faint)", // neutral — retired
   warning: "var(--warn)",
   critical: "var(--error)",
   accent: "var(--accent)",
   series: [
-    "var(--accent)", // orange (base)
-    "#2EC4B6", // teal (complement)
-    "var(--blue)", // blue
+    "var(--accent)", // blue (base)
+    "var(--brand)", // orange
+    "#2EC4B6", // teal
     "#9B5DE5", // purple
     "#F15BB5", // pink
     "#06D6A0", // mint
     "var(--amber)", // amber
-    "#3A86FF", // azure
+    "#8D99AE", // slate
   ],
 };
