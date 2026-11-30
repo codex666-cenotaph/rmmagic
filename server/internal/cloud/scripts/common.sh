@@ -31,7 +31,9 @@ if [ -z "${CM_UNSANDBOXED:-}" ]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+# System dirs are appended (not prepended): agents already have them, and
+# tests can put fakes first.
+export PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Values are flattened to one line so a stray newline can't forge a result.
 cm() { local v="${2//$'\n'/ }"; printf 'CM:%s=%s\n' "$1" "${v//$'\r'/ }"; }

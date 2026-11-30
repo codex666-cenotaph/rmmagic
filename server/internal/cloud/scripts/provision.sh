@@ -166,8 +166,21 @@ fi
 
 step "Configuring Nextcloud"
 fail=0
-$NC config:system:set trusted_domains 0 --value=localhost || fail=1
-$NC config:system:set trusted_domains 1 --value="$PUBLIC_HOST" || fail=1
+# Trusted domains: every address users may reach this server by - the
+# configured public host, the server's own host names and its IPv4
+# addresses - so opening Nextcloud by IP or short name doesn't hit
+# "Access through untrusted domain". Rewritten on every (re)deploy.
+domains="localhost $PUBLIC_HOST $(hostname 2>/dev/null) $(hostname -f 2>/dev/null)"
+for ip in $(hostname -I 2>/dev/null); do
+	case "$ip" in *:*) ;; *) domains="$domains $ip" ;; esac  # IPv4 only
+done
+$NC config:system:delete trusted_domains >/dev/null 2>&1 || true
+i=0
+for d in $(printf '%s\n' $domains | awk 'NF && !seen[$0]++'); do
+	$NC config:system:set trusted_domains "$i" --value="$d" >/dev/null || fail=1
+	i=$((i + 1))
+done
+echo "Trusted domains: $(printf '%s\n' $domains | awk 'NF && !seen[$0]++' | paste -sd' ')"
 $NC config:system:set overwrite.cli.url --value="http://$PUBLIC_HOST:$NC_PORT" || fail=1
 $NC user:setting admin settings email "$(param ADMIN_EMAIL)" || true
 if $NC app:enable onlyoffice 2>/dev/null; then

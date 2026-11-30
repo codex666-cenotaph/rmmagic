@@ -246,3 +246,49 @@ exec env -i PATH="$PATH" "$@"
 		t.Fatalf("failure not propagated: %v\n%s", err, out)
 	}
 }
+
+// TestProvisionTrustedDomains runs provision.sh against a fake docker and
+// checks Nextcloud trusts the public host and the server's own addresses.
+func TestProvisionTrustedDomains(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "docker.log")
+	fake := `#!/bin/bash
+echo "$*" >> "` + log + `"
+case "$*" in
+  *"occ status --output=json"*) echo '{"installed":true}' ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("CM_RW_PROBE", filepath.Join(t.TempDir(), "probe")) // not sandboxed
+
+	path := filepath.Join(t.TempDir(), "acme")
+	out, err := runScript(t, ActionProvision, map[string]string{
+		"NAME": "acme", "DATA_PATH": path, "PUBLIC_HOST": "cloud01.example.nl",
+		"NC_PORT": "8100", "OO_PORT": "8200", "DB_PORT": "13306",
+		"NC_IMAGE": "nextcloud:28-apache", "OO_IMAGE": "oo", "DB_IMAGE": "mariadb:10.11",
+		"ADMIN_EMAIL": "a@b.nl", "SECRET_DB_PASSWORD": "dbpw", "SECRET_ADMIN_PASSWORD": "adminpw",
+		"SECRET_JWT_SECRET": "jwt",
+	})
+	if err != nil || !strings.Contains(out, "POST_INSTALL_OK") || !strings.Contains(out, "CM:post_install=ok") {
+		t.Fatalf("provision: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(log)
+	host, _ := os.Hostname()
+	for _, want := range []string{
+		"config:system:delete trusted_domains",
+		"trusted_domains 0 --value=localhost",
+		"trusted_domains 1 --value=cloud01.example.nl",
+		"--value=" + host,
+	} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("missing occ call %q\n%s", want, calls)
+		}
+	}
+	if strings.Contains(string(calls), "adminpw") {
+		t.Error("admin password reached a docker command line")
+	}
+}
