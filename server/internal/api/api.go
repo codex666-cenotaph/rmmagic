@@ -46,6 +46,9 @@ type Server struct {
 	// Blobs stores/serves large artifacts (agent release binaries). When
 	// nil, server-hosted release upload/download is unavailable.
 	Blobs storage.Store
+	// DiscoveryInterval is how often agents re-run software discovery
+	// (returned in the discovery response). Zero = the default (6h).
+	DiscoveryInterval time.Duration
 
 	loginLimiter *rateLimiter
 
@@ -173,6 +176,8 @@ func (s *Server) Routes() []Route {
 
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/inventory", Perm: auth.PermDevicesRead, Handler: s.handleGetInventory},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/inventory/refresh", Perm: auth.PermDevicesManage, Handler: s.handleRefreshInventory},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/software", Perm: auth.PermDevicesRead, Handler: s.handleDeviceSoftware},
+		{Method: "GET", Pattern: "/api/v1/software", Perm: auth.PermDevicesRead, Handler: s.handleListSoftware},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/effective-policy", Perm: auth.PermPoliciesRead, Handler: s.handleEffectivePolicy},
 
 		{Method: "GET", Pattern: "/api/v1/policies", Perm: auth.PermPoliciesRead, Handler: s.handleListPolicies},
@@ -217,6 +222,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/agent/v1/enroll", Public: true, Handler: s.handleAgentEnroll},
 		{Method: "POST", Pattern: "/agent/v1/stats", Public: true, Handler: s.handleAgentStats},
 		{Method: "POST", Pattern: "/agent/v1/inventory", Public: true, Handler: s.handleAgentInventory},
+		{Method: "POST", Pattern: "/agent/v1/discovery", Public: true, Handler: s.handleAgentDiscovery},
+		{Method: "POST", Pattern: "/agent/v1/monitors", Public: true, Handler: s.handleAgentMonitors},
 		{Method: "GET", Pattern: "/agent/v1/releases/{id}/download", Public: true, Handler: s.handleAgentReleaseDownload},
 
 		// Installer download: the latest agent binary for an os/arch, fetched

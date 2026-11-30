@@ -62,6 +62,34 @@ Requested permissions must be a subset of the caller's own.
 | GET /devices/{id}/health | devices.read | `{health, checks: [{schedule_id, name, status, message, job_id, checked_at}]}` — latest result of each health check, worst first |
 | POST /devices/{id}/decommission | devices.manage | 200 `{}` — revokes the device identity and disconnects a live agent |
 
+## Software discovery
+
+Agents detect installed software (Docker, Kubernetes, ...) at start and
+every discovery interval, and monitor active software every minute. See
+`docs/DISCOVERY.md`.
+
+| Method/Path | Permission | Body / Response |
+|---|---|---|
+| GET /devices/{id}/software | devices.read | `{discovered_at\|null, rules: [name], interval_s, software: [{name, display_name, category, active, version, variants, evidence, monitor, first_seen_at, updated_at}], monitors: {name: {status: "ok"\|"error", error?, data, collected_at}}}` |
+| GET /software?name= | devices.read | `{software: [{...software row, device_id, hostname, site_id, customer_id, monitor_status, monitor_error, monitor_collected_at}]}` across active devices (scope-filtered); `name` optional |
+| POST /devices/{id}/inventory/refresh | devices.manage | also re-runs discovery on a connected agent |
+
+Policy rules (in `rules` of a policy), applied only to devices where the
+software was discovered:
+
+- `docker: {containers?: [glob], ignore?: [glob], severity?}`
+- `kubernetes: {namespaces?: [glob], ignore_namespaces?: [glob], restart_threshold?: int, severity?}`
+
+Alerts carry `rule_type` `docker` / `kubernetes`.
+
+Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
+unknown fields are ignored for forward compatibility):
+
+| Method/Path | Body | Response |
+|---|---|---|
+| POST /agent/v1/discovery | `{ran_at, rules: [name], detections: [{name, display_name, category, installed, active, version, variants, evidence, monitor}]}` — installed software only; software of an evaluated rule that is not reported is removed | 202 `{interval_s}` — when to run the next pass (`RMM_DISCOVERY_INTERVAL`, default 6h) |
+| POST /agent/v1/monitors | `{collected_at, monitors: {name: {status, error?, data}}}` | 202 `{}` |
+
 ## Remote access (ScreenConnect)
 
 | Method/Path | Permission | Notes |

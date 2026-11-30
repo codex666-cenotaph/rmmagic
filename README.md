@@ -76,6 +76,18 @@ Integration tests (live RLS tenant-isolation probes, full API flows):
 make test-integration   # resets the dev database schema
 ```
 
+## Docker & Kubernetes monitoring
+
+Agents discover installed software at start and every 6 hours
+(`RMM_DISCOVERY_INTERVAL` on the server). Hosts running Docker or
+Kubernetes are monitored automatically — containers, daemon health,
+kubelet, nodes and failing pods show on the device's **Software** tab and
+the fleet-wide **Software** page. To alert, add a `docker` / `kubernetes`
+rule to a policy; a tenant-wide rule covers every discovered host,
+including new ones. Detection is rule-based, so other software can be
+added with a few lines (or a JSON file on the endpoint). See
+`docs/DISCOVERY.md`.
+
 ## CloudManager
 
 The top bar switches between the **RMM** and **CloudManager** apps.

@@ -82,6 +82,22 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			return r.do(ctx, "GET", "/api/v1/devices/"+id+"/inventory", nil, nil)
 		})
+	r.read("rmm_get_device_software", "Get software the agent discovered on a device (Docker, Kubernetes, ...) with the latest monitor snapshots: Docker containers and their health, Kubernetes nodes and failing pods.",
+		props{"device_id": strProp("Device UUID.")}, []string{"device_id"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.uuid("device_id")
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "GET", "/api/v1/devices/"+id+"/software", nil, nil)
+		})
+	r.read("rmm_list_software", "List devices with discovered software across the fleet, e.g. every Docker or Kubernetes host, with monitor status.",
+		props{"name": strProp("Software name filter, e.g. \"docker\" or \"kubernetes\" (optional).")}, nil,
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			q := url.Values{}
+			a.setQuery(q, "name")
+			return r.do(ctx, "GET", "/api/v1/software", q, nil)
+		})
 	r.read("rmm_get_effective_policy", "Get the effective (merged) policy applied to a device.",
 		props{"device_id": strProp("Device UUID.")}, []string{"device_id"},
 		func(ctx context.Context, a args) (json.RawMessage, error) {

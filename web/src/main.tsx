@@ -17,6 +17,7 @@ import { DeviceDetailPage } from "./pages/DeviceDetailPage";
 import { ScriptsPage } from "./pages/ScriptsPage";
 import { JobsPage } from "./pages/JobsPage";
 import { SchedulesPage, HealthChecksPage } from "./pages/SchedulesPage";
+import { SoftwarePage } from "./pages/SoftwarePage";
 import { AppsPage } from "./pages/AppsPage";
 import { DeploymentsPage } from "./pages/DeploymentsPage";
 import { UpdatesPage } from "./pages/UpdatesPage";
@@ -68,6 +69,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/devices" element={<DevicesPage />} />
               <Route path="/devices/:id" element={<DeviceDetailPage />} />
+              <Route path="/software" element={<SoftwarePage />} />
               <Route path="/scripts" element={<ScriptsPage />} />
               <Route path="/jobs" element={<JobsPage />} />
               <Route path="/schedules" element={<SchedulesPage />} />

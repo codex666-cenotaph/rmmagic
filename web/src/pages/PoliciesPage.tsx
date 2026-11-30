@@ -206,6 +206,22 @@ function PolicyCard({
       `Service down: ${(rules.service_down.services ?? []).join(", ")} (${rules.service_down.severity ?? "warning"})`,
     );
 
+  if (rules.docker) {
+    const d = rules.docker;
+    const parts = ["daemon down, unhealthy / crash-looping containers"];
+    if (d.containers?.length) parts.push(`must run: ${d.containers.join(", ")}`);
+    if (d.ignore?.length) parts.push(`ignoring ${d.ignore.join(", ")}`);
+    ruleLines.push(`Docker: ${parts.join("; ")} (${d.severity ?? "warning"})`);
+  }
+  if (rules.kubernetes) {
+    const k = rules.kubernetes;
+    const parts = ["kubelet / API down, NotReady nodes, failing pods"];
+    if (k.namespaces?.length) parts.push(`namespaces ${k.namespaces.join(", ")}`);
+    if (k.ignore_namespaces?.length) parts.push(`ignoring ${k.ignore_namespaces.join(", ")}`);
+    if (k.restart_threshold) parts.push(`restarts ≥ ${k.restart_threshold}`);
+    ruleLines.push(`Kubernetes: ${parts.join("; ")} (${k.severity ?? "warning"})`);
+  }
+
   const chNames = (policy.channel_ids ?? [])
     .map((id) => channelMap[id] ?? id)
     .join(", ");
@@ -292,6 +308,29 @@ function PolicyForm({
   const [offlineAfterS, setOfflineAfterS] = useState(
     String(policy?.rules?.offline?.after_s ?? "300")
   );
+  const [dockerEnabled, setDockerEnabled] = useState(!!policy?.rules?.docker);
+  const [dockerContainers, setDockerContainers] = useState(
+    (policy?.rules?.docker?.containers ?? []).join(", ")
+  );
+  const [dockerIgnore, setDockerIgnore] = useState(
+    (policy?.rules?.docker?.ignore ?? []).join(", ")
+  );
+  const [dockerSeverity, setDockerSeverity] = useState<"warning" | "critical">(
+    policy?.rules?.docker?.severity ?? "warning"
+  );
+  const [k8sEnabled, setK8sEnabled] = useState(!!policy?.rules?.kubernetes);
+  const [k8sNamespaces, setK8sNamespaces] = useState(
+    (policy?.rules?.kubernetes?.namespaces ?? []).join(", ")
+  );
+  const [k8sIgnoreNamespaces, setK8sIgnoreNamespaces] = useState(
+    (policy?.rules?.kubernetes?.ignore_namespaces ?? []).join(", ")
+  );
+  const [k8sRestarts, setK8sRestarts] = useState(
+    String(policy?.rules?.kubernetes?.restart_threshold ?? "")
+  );
+  const [k8sSeverity, setK8sSeverity] = useState<"warning" | "critical">(
+    policy?.rules?.kubernetes?.severity ?? "warning"
+  );
   const [channelIDs, setChannelIDs] = useState<string[]>(
     policy?.channel_ids ?? []
   );
@@ -355,11 +394,35 @@ function PolicyForm({
       setErr(`Select a ${scopeType} for this policy`);
       return;
     }
+    // Fields this form doesn't edit (severity, mounts, service_down) are
+    // carried over from the existing policy so saving never drops them.
+    const prev = policy?.rules ?? {};
     const rules: api.PolicyRules = {};
-    if (cpuEnabled) rules.cpu_pct = { threshold: Number(cpuThreshold) };
-    if (memEnabled) rules.mem_pct = { threshold: Number(memThreshold) };
-    if (diskEnabled) rules.disk_pct = { threshold: Number(diskThreshold) };
-    if (offlineEnabled) rules.offline = { after_s: Number(offlineAfterS) };
+    if (prev.service_down) rules.service_down = prev.service_down;
+    if (cpuEnabled) rules.cpu_pct = { ...prev.cpu_pct, threshold: Number(cpuThreshold) };
+    if (memEnabled) rules.mem_pct = { ...prev.mem_pct, threshold: Number(memThreshold) };
+    if (diskEnabled) rules.disk_pct = { ...prev.disk_pct, threshold: Number(diskThreshold) };
+    if (offlineEnabled) rules.offline = { ...prev.offline, after_s: Number(offlineAfterS) };
+    if (dockerEnabled) {
+      rules.docker = { severity: dockerSeverity };
+      const containers = splitList(dockerContainers);
+      const ignore = splitList(dockerIgnore);
+      if (containers.length) rules.docker.containers = containers;
+      if (ignore.length) rules.docker.ignore = ignore;
+    }
+    if (k8sEnabled) {
+      rules.kubernetes = { severity: k8sSeverity };
+      const ns = splitList(k8sNamespaces);
+      const ignoreNs = splitList(k8sIgnoreNamespaces);
+      if (ns.length) rules.kubernetes.namespaces = ns;
+      if (ignoreNs.length) rules.kubernetes.ignore_namespaces = ignoreNs;
+      const restarts = Number(k8sRestarts);
+      if (k8sRestarts.trim() && restarts > 0) rules.kubernetes.restart_threshold = restarts;
+    }
+    if (Object.keys(rules).length === 0) {
+      setErr("Enable at least one rule");
+      return;
+    }
     mut.mutate({
       name,
       scope_type: scopeType,
@@ -557,6 +620,87 @@ function PolicyForm({
         </label>
       </fieldset>
 
+      <fieldset>
+        <legend>Discovered software</legend>
+        <p className="muted">
+          These rules only apply to devices where the agent discovered the
+          software, so a tenant-wide rule automatically covers every Docker or
+          Kubernetes host — including ones discovered later.
+        </p>
+        <label>
+          <input
+            type="checkbox"
+            checked={dockerEnabled}
+            onChange={(e) => setDockerEnabled(e.target.checked)}
+          />{" "}
+          Docker — alert when the daemon is down or containers are unhealthy,
+          crash-looping or crashed
+        </label>
+        {dockerEnabled && (
+          <div className="rule-options">
+            <label>
+              Containers that must be running
+              <input
+                value={dockerContainers}
+                onChange={(e) => setDockerContainers(e.target.value)}
+                placeholder="web, db, worker-*"
+              />
+            </label>
+            <label>
+              Ignore containers
+              <input
+                value={dockerIgnore}
+                onChange={(e) => setDockerIgnore(e.target.value)}
+                placeholder="ci-runner-*"
+              />
+            </label>
+            <SeveritySelect value={dockerSeverity} onChange={setDockerSeverity} />
+          </div>
+        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={k8sEnabled}
+            onChange={(e) => setK8sEnabled(e.target.checked)}
+          />{" "}
+          Kubernetes — alert on an unhealthy kubelet or API, NotReady nodes and
+          failing pods
+        </label>
+        {k8sEnabled && (
+          <div className="rule-options">
+            <label>
+              Only namespaces
+              <input
+                value={k8sNamespaces}
+                onChange={(e) => setK8sNamespaces(e.target.value)}
+                placeholder="all namespaces"
+              />
+            </label>
+            <label>
+              Ignore namespaces
+              <input
+                value={k8sIgnoreNamespaces}
+                onChange={(e) => setK8sIgnoreNamespaces(e.target.value)}
+                placeholder="ci, sandbox-*"
+              />
+            </label>
+            <label className="inline">
+              Alert on pods restarted at least{" "}
+              <input
+                type="number"
+                min={0}
+                style={{ width: "6em" }}
+                value={k8sRestarts}
+                onChange={(e) => setK8sRestarts(e.target.value)}
+                placeholder="off"
+              />
+              times
+            </label>
+            <SeveritySelect value={k8sSeverity} onChange={setK8sSeverity} />
+          </div>
+        )}
+      </fieldset>
+
       {channels.length > 0 && (
         <fieldset>
           <legend>Notify via</legend>
@@ -730,5 +874,30 @@ function ChannelForm({
         </button>
       </div>
     </form>
+  );
+}
+
+function splitList(v: string): string[] {
+  return v
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function SeveritySelect({
+  value,
+  onChange,
+}: {
+  value: "warning" | "critical";
+  onChange: (v: "warning" | "critical") => void;
+}) {
+  return (
+    <label>
+      Severity
+      <select value={value} onChange={(e) => onChange(e.target.value as "warning" | "critical")}>
+        <option value="warning">warning</option>
+        <option value="critical">critical</option>
+      </select>
+    </label>
   );
 }

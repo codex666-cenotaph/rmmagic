@@ -62,6 +62,16 @@ export function DevicesIcon(p: IconProps) {
   );
 }
 
+export function LayersIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 3 2 8l10 5 10-5-10-5z" />
+      <path d="m2 13 10 5 10-5" />
+      <path d="m2 18 10 5 10-5" />
+    </Svg>
+  );
+}
+
 export function EnrollIcon(p: IconProps) {
   return (
     <Svg {...p}>

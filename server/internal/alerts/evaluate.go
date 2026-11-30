@@ -31,6 +31,8 @@ type DeviceState struct {
 
 	ServicesFresh bool
 	Services      map[string]string // unit name -> substate (running, exited, failed, ...)
+
+	Software SoftwareState
 }
 
 // Finding is one condition that currently holds for a device.
@@ -62,10 +64,13 @@ func DedupKey(deviceID uuid.UUID, ruleType, extra string) string {
 }
 
 // Evaluate checks the effective rules against the device state. It
-// returns the conditions that hold now, plus the rule types that were
-// actually assessed: the worker only auto-resolves open alerts whose
-// rule type was evaluated this pass, so stale telemetry never resolves
-// an alert it cannot confirm.
+// returns the conditions that hold now, plus what was actually
+// assessed: the worker only auto-resolves open alerts that were
+// evaluated this pass (see Resolvable), so stale telemetry never
+// resolves an alert it cannot confirm. An evaluated entry is a rule
+// type (every condition of that type was assessed) or a single dedup
+// key (only that condition was — e.g. "Docker daemon down" while the
+// containers behind it are unknown).
 func Evaluate(now time.Time, eff Effective, st DeviceState) (findings []Finding, evaluated []string) {
 	if eff.Offline != nil {
 		evaluated = append(evaluated, RuleOffline)
@@ -189,6 +194,15 @@ func Evaluate(now time.Time, eff Effective, st DeviceState) (findings []Finding,
 				},
 			})
 		}
+	}
+
+	if eff.Docker != nil {
+		f, ev := evaluateDocker(eff.Docker, st)
+		findings, evaluated = append(findings, f...), append(evaluated, ev...)
+	}
+	if eff.Kubernetes != nil {
+		f, ev := evaluateKubernetes(eff.Kubernetes, st)
+		findings, evaluated = append(findings, f...), append(evaluated, ev...)
 	}
 
 	return findings, evaluated

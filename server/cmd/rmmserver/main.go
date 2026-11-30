@@ -176,6 +176,17 @@ func runServe(log *slog.Logger) {
 			srv := api.NewServer(st, box, log, cookieSecure)
 			srv.Gateway = gw
 			srv.Blobs = openBlobs(log)
+			// How often agents re-run software discovery (Docker,
+			// Kubernetes, ...). Go duration, e.g. "6h", "30m".
+			if v := os.Getenv("RMM_DISCOVERY_INTERVAL"); v != "" {
+				d, err := time.ParseDuration(v)
+				if err != nil {
+					log.Error("RMM_DISCOVERY_INTERVAL invalid", "value", v, "error", err)
+					os.Exit(2)
+				}
+				srv.DiscoveryInterval = api.ClampDiscoveryInterval(d)
+				log.Info("software discovery interval", "interval", srv.DiscoveryInterval.String())
+			}
 			// Optional in-dashboard AI assistant. Enabled only when an
 			// Anthropic API key is configured; otherwise the endpoint 503s.
 			if key := os.Getenv("RMM_ANTHROPIC_API_KEY"); key != "" {
@@ -186,6 +197,8 @@ func runServe(log *slog.Logger) {
 			mux.Handle("/agent/v1/enroll", srv.Handler())
 			mux.Handle("/agent/v1/stats", srv.Handler())
 			mux.Handle("/agent/v1/inventory", srv.Handler())
+			mux.Handle("/agent/v1/discovery", srv.Handler())
+			mux.Handle("/agent/v1/monitors", srv.Handler())
 			// Subtree mount so the {id} download route reaches the API mux.
 			mux.Handle("/agent/v1/releases/", srv.Handler())
 			// Public installer downloads (latest agent binary per os/arch).

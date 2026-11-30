@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/collect"
+	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/update"
@@ -103,6 +104,16 @@ type Agent struct {
 	// Restart replaces the running process so a newly-swapped binary takes
 	// over (systemd Restart=always re-launches). Overridable for tests.
 	Restart func()
+
+	// Discovery detects installed software (Docker, Kubernetes, ...) and
+	// runs the monitors for what it finds. Nil disables the feature.
+	Discovery *discovery.Engine
+	// DiscoveryInterval is how often detection re-runs; the server may
+	// override it in its discovery response.
+	DiscoveryInterval time.Duration
+	// rediscover is signalled to run a discovery pass now (inventory
+	// refresh command).
+	rediscover chan struct{}
 }
 
 func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journal, stateDir string) (*Agent, error) {
@@ -111,8 +122,11 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 		return nil, err
 	}
 	return &Agent{ID: id, Key: key, Log: log, Journal: journal, StateDir: stateDir,
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
-		Restart: func() { os.Exit(0) }}, nil
+		HTTP:              &http.Client{Timeout: 30 * time.Second},
+		Restart:           func() { os.Exit(0) },
+		Discovery:         discovery.NewEngine(log, stateDir),
+		DiscoveryInterval: DefaultDiscoveryInterval,
+		rediscover:        make(chan struct{}, 1)}, nil
 }
 
 // Run maintains the gateway connection and the stats loop until ctx is
@@ -121,6 +135,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startUpdateWatchdog(ctx)
 	go a.statsLoop(ctx)
 	go a.inventoryLoop(ctx)
+	if a.Discovery != nil {
+		go a.discoveryLoop(ctx)
+		go a.monitorLoop(ctx)
+	}
 
 	backoff := time.Second
 	for {
@@ -348,12 +366,15 @@ func (a *Agent) executeCommand(ctx context.Context, ws *websocket.Conn, req *rmm
 	pbStatus := rmmpb.CommandStatus_COMMAND_STATUS_FAILED
 
 	if req.Kind == rmmpb.CommandKind_COMMAND_KIND_INVENTORY_REFRESH {
-		// Fire-and-forget: collect and upload, then ACK success.
+		// Fire-and-forget: collect and upload, then ACK success. A refresh
+		// also re-runs software discovery so newly installed software
+		// shows up without waiting for the next scheduled pass.
 		go func() {
 			if err := a.uploadInventory(ctx); err != nil {
 				a.Log.Warn("inventory refresh upload failed", "error", err)
 			}
 		}()
+		a.TriggerDiscovery()
 		_ = write(ctx, ws, &rmmpb.Envelope{
 			MessageId: uuid.NewString(),
 			Payload: &rmmpb.Envelope_CommandResult{CommandResult: &rmmpb.CommandResult{

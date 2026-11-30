@@ -13,8 +13,9 @@ import {
 } from "../components/ui";
 import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
+import { SoftwareTab } from "./DeviceSoftwareTab";
 
-type Tab = "stats" | "inventory" | "health" | "alerts";
+type Tab = "stats" | "inventory" | "software" | "health" | "alerts";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -39,6 +40,12 @@ export function DeviceDetailPage() {
     queryFn: () => api.getInventory(id),
     enabled: tab === "inventory",
   });
+  const software = useQuery({
+    queryKey: ["device-software", id],
+    queryFn: () => api.getDeviceSoftware(id),
+    refetchInterval: 30_000,
+    enabled: tab === "software",
+  });
   const deviceAlerts = useQuery({
     queryKey: ["alerts", "device", id],
     queryFn: () => api.listAlerts({ device_id: id, limit: 100 }),
@@ -61,7 +68,10 @@ export function DeviceDetailPage() {
 
   const refreshInvMut = useMutation({
     mutationFn: () => api.refreshInventory(id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["device-inventory", id] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["device-inventory", id] });
+      void qc.invalidateQueries({ queryKey: ["device-software", id] });
+    },
   });
 
   const channelMut = useMutation({
@@ -150,7 +160,7 @@ export function DeviceDetailPage() {
       <TagsEditor device={d} canManage={canManage} />
 
       <div className="tabs" role="tablist">
-        {(["stats", "inventory", "health", "alerts"] as Tab[]).map((t) => (
+        {(["stats", "inventory", "software", "health", "alerts"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -180,6 +190,17 @@ export function DeviceDetailPage() {
           error={inventory.error}
           onRefresh={() => refreshInvMut.mutate()}
           refreshing={refreshInvMut.isPending}
+        />
+      )}
+
+      {tab === "software" && (
+        <SoftwareTab
+          canManage={canManage}
+          data={software.data ?? null}
+          isLoading={software.isLoading}
+          error={software.error}
+          onRediscover={() => refreshInvMut.mutate()}
+          rediscovering={refreshInvMut.isPending}
         />
       )}
 

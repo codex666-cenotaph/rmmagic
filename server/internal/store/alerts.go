@@ -208,11 +208,19 @@ type EvalDevice struct {
 
 	Services          json.RawMessage // latest [{name, state}]
 	ServicesUpdatedAt *time.Time
+
+	// Software discovery: when the last pass ran, which rules it
+	// evaluated, what it found installed, and the latest monitor
+	// snapshots (keyed by monitor name).
+	DiscoveryRanAt    *time.Time
+	DiscoveryRules    []string
+	InstalledSoftware []string
+	Monitors          map[string]MonitorSnapshot
 }
 
 // CollectEvalDevices loads all active devices with recent stats
 // aggregates (window for CPU averaging) and latest service states, in
-// three set-based queries instead of per-device round trips.
+// a few set-based queries instead of per-device round trips.
 func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([]EvalDevice, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT d.id, d.site_id, s.customer_id, d.tags, d.hostname, d.last_seen_at
@@ -285,7 +293,15 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 			out[i].ServicesUpdatedAt = &updatedAt
 		}
 	}
-	return out, svcRows.Err()
+	if err := svcRows.Err(); err != nil {
+		return nil, err
+	}
+	svcRows.Close()
+
+	if err := loadEvalDiscovery(ctx, tx, out, idx); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // --- notification outbox ---

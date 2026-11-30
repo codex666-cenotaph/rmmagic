@@ -60,6 +60,9 @@ type Rules struct {
 	DiskPct     *DiskRule      `json:"disk_pct,omitempty"`
 	Offline     *OfflineRule   `json:"offline,omitempty"`
 	ServiceDown *ServiceRule   `json:"service_down,omitempty"`
+	// Discovered software (see software.go).
+	Docker     *DockerRule     `json:"docker,omitempty"`
+	Kubernetes *KubernetesRule `json:"kubernetes,omitempty"`
 }
 
 func validSeverity(s Severity) bool {
@@ -67,8 +70,9 @@ func validSeverity(s Severity) bool {
 }
 
 func (r Rules) Validate() error {
-	if r.CPUPct == nil && r.MemPct == nil && r.DiskPct == nil && r.Offline == nil && r.ServiceDown == nil {
-		return errors.New("rules must define at least one of cpu_pct, mem_pct, disk_pct, offline, service_down")
+	if r.CPUPct == nil && r.MemPct == nil && r.DiskPct == nil && r.Offline == nil && r.ServiceDown == nil &&
+		r.Docker == nil && r.Kubernetes == nil {
+		return errors.New("rules must define at least one of cpu_pct, mem_pct, disk_pct, offline, service_down, docker, kubernetes")
 	}
 	checkPct := func(name string, threshold float64, sev Severity) error {
 		if threshold <= 0 || threshold > 100 {
@@ -119,6 +123,16 @@ func (r Rules) Validate() error {
 		}
 		if !validSeverity(r.ServiceDown.Severity) {
 			return errors.New("service_down.severity must be warning or critical")
+		}
+	}
+	if r.Docker != nil {
+		if err := r.Docker.validate(); err != nil {
+			return err
+		}
+	}
+	if r.Kubernetes != nil {
+		if err := r.Kubernetes.validate(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -173,6 +187,8 @@ type Effective struct {
 	DiskPct     *RuleWithSource[DiskRule]
 	Offline     *RuleWithSource[OfflineRule]
 	ServiceDown *RuleWithSource[ServiceRule]
+	Docker      *RuleWithSource[DockerRule]
+	Kubernetes  *RuleWithSource[KubernetesRule]
 }
 
 // Merge resolves policy inheritance for one device: policies are
@@ -201,6 +217,12 @@ func Merge(policies []ScopedPolicy) Effective {
 			}
 			if r := p.Rules.ServiceDown; r != nil {
 				eff.ServiceDown = &RuleWithSource[ServiceRule]{Rule: *r, PolicyID: p.ID, ChannelIDs: p.ChannelIDs}
+			}
+			if r := p.Rules.Docker; r != nil {
+				eff.Docker = &RuleWithSource[DockerRule]{Rule: *r, PolicyID: p.ID, ChannelIDs: p.ChannelIDs}
+			}
+			if r := p.Rules.Kubernetes; r != nil {
+				eff.Kubernetes = &RuleWithSource[KubernetesRule]{Rule: *r, PolicyID: p.ID, ChannelIDs: p.ChannelIDs}
 			}
 		}
 	}
