@@ -10,23 +10,13 @@ ExecStart=/usr/bin/rmmagent run --state-dir /var/lib/rmmagent
 Restart=always
 RestartSec=5s
 
-# Hardening. The agent executes scripts and installs OS packages on the
-# endpoint, so it runs as root with broad privilege — keep these settings
-# conservative and tighten per your threat model.
-NoNewPrivileges=false
-ProtectSystem=full
-ProtectHome=true
-PrivateTmp=true
-ProtectKernelTunables=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-# /var/lib/rmmagent holds identity/journal/update state. /usr/bin is also
-# writable so signed auto-update can atomically swap the agent binary in
-# place (kept narrow to the install dir; ProtectSystem=full still guards the
-# rest of /usr, /boot, /etc). Restart=always above relaunches into the new
-# binary after a swap; the agent's watchdog rolls back on failed health check.
-ReadWritePaths=/var/lib/rmmagent /usr/bin
+# No systemd sandboxing (ProtectSystem, ProtectHome, PrivateTmp, ...): the
+# agent's job is to run root scripts and install OS packages and services
+# (apt/dnf, Docker, vendor installers), and every child process inherits the
+# unit's sandbox. With ProtectSystem=full, /usr and /etc were read-only for
+# all of them, which broke package installs and left half-installed
+# packages. Restart=always above relaunches into a new binary after a signed
+# self-update; the agent's watchdog rolls back on a failed health check.
 
 [Install]
 WantedBy=multi-user.target

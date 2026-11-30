@@ -105,6 +105,14 @@ sleep 5
 dropin="/etc/systemd/system/$unit.d"
 mkdir -p "$dropin"
 printf '[Service]\nReadWritePaths=%s\n' "$(dirname "$bin")" >"$dropin/10-rmmagic-self-update.conf"
+# Lift the old unit's sandbox when the agent runs as root: every job
+# inherits it, so apt and installers hit a read-only /usr and /etc.
+run_user="$(systemctl show -p User --value "$unit" 2>/dev/null)"
+if [ -z "$run_user" ] || [ "$run_user" = "root" ]; then
+  printf '%s\n' '[Service]' 'ProtectSystem=no' 'ProtectHome=no' 'PrivateTmp=no' \
+    'ProtectKernelTunables=no' 'ProtectControlGroups=no' 'RestrictSUIDSGID=no' \
+    >"$dropin/20-rmmagic-unsandbox.conf"
+fi
 cp -f "$bin" "$bin.prev"
 cp -f "$new" "$bin.upgrade" && chmod 755 "$bin.upgrade" && mv -f "$bin.upgrade" "$bin"
 systemctl daemon-reload

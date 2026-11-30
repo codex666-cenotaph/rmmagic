@@ -298,12 +298,23 @@ if [[ "$WANT_SERVICE" == "yes" ]]; then
   unit="/etc/systemd/system/${SERVICE_NAME}.service"
   log "Writing systemd unit $unit"
 
-  # The agent runs scripts and installs packages on the endpoint, so it
-  # needs broad privilege when run as root — keep the hardening conservative.
-  # When run as a non-root user, lock it down harder.
-  hardening="NoNewPrivileges=false"
+  # As root the agent runs scripts and installs OS packages, and every child
+  # inherits the unit's sandbox, so root installs get none (ProtectSystem
+  # made /usr and /etc read-only for apt and installers). A non-root agent
+  # can't install software anyway, so it keeps the hardening.
+  hardening=""
   if [[ "$RUN_USER" != "root" ]]; then
-    hardening="NoNewPrivileges=true"
+    hardening="NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# The install dir must be writable for signed self-updates: the agent stages
+# the new binary next to itself and renames it into place.
+ReadWritePaths=${STATE_DIR} ${INSTALL_DIR}"
   fi
 
   cat >"$unit" <<EOF
@@ -320,19 +331,7 @@ ExecStart=${INSTALLED_BIN} run --state-dir ${STATE_DIR}
 Restart=always
 RestartSec=5s
 
-# Hardening — the agent executes scripts/packages, so root installs keep
-# privileges broad; tighten per your threat model.
 ${hardening}
-ProtectSystem=full
-ProtectHome=true
-PrivateTmp=true
-ProtectKernelTunables=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-# The install dir must be writable for signed self-updates: the agent stages
-# the new binary next to itself and renames it into place.
-ReadWritePaths=${STATE_DIR} ${INSTALL_DIR}
 
 [Install]
 WantedBy=multi-user.target

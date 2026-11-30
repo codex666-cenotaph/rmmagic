@@ -4,6 +4,32 @@
 # script text. Structured results are printed as "CM:key=value" lines,
 # which the server parses when the job completes.
 set -u
+
+# Agents installed with the old hardened unit run every job inside a
+# systemd sandbox (ProtectSystem=full: /usr and /etc read-only, private
+# /tmp), so apt, Docker installs and compose plugins fail with "Read-only
+# file system". When that is the case, re-run this whole script outside the
+# sandbox as a transient unit via systemd-run (the same escape the agent
+# upgrade uses), streaming its output and exit code back. Parameters travel
+# inside the piped script, not on the command line or in the unit's
+# environment.
+if [ -z "${CM_UNSANDBOXED:-}" ]; then
+	_probe="${CM_RW_PROBE:-/usr/.rmmagic-rw-probe}"
+	if ( : >"$_probe" ) 2>/dev/null; then
+		rm -f "$_probe"
+	elif command -v systemd-run >/dev/null 2>&1 && [ -r "$0" ]; then
+		echo "==> Agent is sandboxed (read-only /usr); running this task outside the sandbox"
+		_vars=$(compgen -A variable RMM_PARAM_ || true)
+		{
+			echo 'CM_UNSANDBOXED=1'
+			# shellcheck disable=SC2086
+			[ -n "$_vars" ] && declare -p $_vars
+			cat "$0"
+		} | systemd-run --pipe --wait --collect --quiet -p RuntimeMaxSec=3600 /bin/bash -s
+		exit $?
+	fi
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 

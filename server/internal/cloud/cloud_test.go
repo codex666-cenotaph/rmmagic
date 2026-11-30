@@ -203,3 +203,46 @@ func TestCleanupKeepsLiveStacks(t *testing.T) {
 		}
 	}
 }
+
+// TestSandboxEscape: when /usr isn't writable (old hardened agent unit),
+// the prelude re-runs the task via systemd-run with its parameters carried
+// in the piped script, and the task's output/exit code come back.
+func TestSandboxEscape(t *testing.T) {
+	bin := t.TempDir()
+	// Fake systemd-run: skip its options, run the command with a clean
+	// environment (a transient unit doesn't inherit the caller's env).
+	fake := `#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in -p) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+echo "ESCAPED" >&2
+exec env -i PATH="$PATH" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	// Force the read-only probe to fail.
+	t.Setenv("CM_RW_PROBE", "/nonexistent-dir/probe")
+
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "x y"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runScript(t, ActionBrowse, map[string]string{"PATH": dir})
+	if err != nil {
+		t.Fatalf("browse: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ESCAPED") || !strings.Contains(out, "outside the sandbox") {
+		t.Fatalf("task did not escape the sandbox:\n%s", out)
+	}
+	if dirs := allValues(ParseOutput(out), "dir"); len(dirs) != 1 || dirs[0] != "x y" {
+		t.Fatalf("parameters lost in the escape: dirs=%v\n%s", dirs, out)
+	}
+
+	// Exit codes survive the escape.
+	out, err = runScript(t, ActionDeprovision, map[string]string{"NAME": "acme", "DATA_PATH": "/"})
+	if err == nil || !strings.Contains(out, "refusing unsafe tenant path") {
+		t.Fatalf("failure not propagated: %v\n%s", err, out)
+	}
+}
