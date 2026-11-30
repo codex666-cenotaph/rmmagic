@@ -20,6 +20,10 @@ func TestEveryRouteDeclaresAuthorization(t *testing.T) {
 		"POST /agent/v1/enroll":    true,
 		"POST /agent/v1/stats":     true,
 		"POST /agent/v1/inventory": true,
+		// Same Ed25519 body signature (authDeviceRequest), see
+		// discovery_handlers.go.
+		"POST /agent/v1/discovery": true,
+		"POST /agent/v1/monitors":  true,
 		// Device-authenticated in-handler: Ed25519 signature over the
 		// request path (see handleAgentReleaseDownload).
 		"GET /agent/v1/releases/{id}/download": true,

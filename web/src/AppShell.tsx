@@ -18,6 +18,7 @@ import {
   CustomersIcon,
   DashboardIcon,
   DevicesIcon,
+  LayersIcon,
   EnrollIcon,
   HealthIcon,
   JobsIcon,
@@ -59,6 +60,7 @@ const NAV: NavGroup[] = [
     title: "Endpoints",
     items: [
       { to: "/devices", label: "Devices", icon: DevicesIcon },
+      { to: "/software", label: "Software", icon: LayersIcon },
       {
         to: "/enroll",
         label: "Enrollment",

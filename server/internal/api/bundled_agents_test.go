@@ -161,11 +161,18 @@ func TestBundledAgentsIntegration(t *testing.T) {
 	if err := srv.RegisterBundledAgents(ctx, dir, "", "stable"); err != nil || countReleases() != 0 {
 		t.Fatalf("no key: err=%v releases=%d", err, countReleases())
 	}
+	if b := srv.BundledAgentStatus(); b == nil || b.Status != "no_signing_key" || b.Version != "1.2.3" {
+		t.Fatalf("no key status: %+v", b)
+	}
 	// Binaries trust a different key → refuse (agents would reject updates).
 	other, _, _ := ed25519.GenerateKey(nil)
 	wrongDir, _ := writeBundle(t, "1.2.3", base64.StdEncoding.EncodeToString(other))
 	if err := srv.RegisterBundledAgents(ctx, wrongDir, keyB64, "stable"); err != nil || countReleases() != 0 {
 		t.Fatalf("untrusted key: err=%v releases=%d", err, countReleases())
+	}
+	// The refusal is reported (shown on Agent Updates), not only logged.
+	if b := srv.BundledAgentStatus(); b == nil || b.Status != "untrusted" || !strings.Contains(b.Message, "TRUSTED_UPDATE_KEYS") {
+		t.Fatalf("untrusted status: %+v", b)
 	}
 	// Missing bundle dir is a no-op.
 	if err := srv.RegisterBundledAgents(ctx, filepath.Join(dir, "nope"), keyB64, "stable"); err != nil {
@@ -216,6 +223,9 @@ func TestBundledAgentsIntegration(t *testing.T) {
 	// Idempotent on restart.
 	if err := srv.RegisterBundledAgents(ctx, dir, keyB64, "stable"); err != nil || countReleases() != len(bins) {
 		t.Fatalf("re-run: err=%v releases=%d", err, countReleases())
+	}
+	if b := srv.BundledAgentStatus(); b == nil || b.Status != "registered" || b.Message != "" {
+		t.Fatalf("registered status: %+v", b)
 	}
 
 	// And the public installer endpoint now serves it.

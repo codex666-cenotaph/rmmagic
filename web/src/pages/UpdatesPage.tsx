@@ -87,6 +87,20 @@ export function UpdatesPage() {
       />
 
       <SectionHeader title="Release catalog" description="Signed agent builds available to roll out." />
+      {(() => {
+        // The agent compiled into this server image wasn't added to the
+        // catalog — without this, devices silently stay on an old agent.
+        const b = releases.data?.bundled;
+        if (!b || b.status === "registered" || b.status === "registering") return null;
+        return (
+          <div className="upgrade-banner">
+            <span>
+              <strong>This server's agent build ({b.version}) isn't available to devices.</strong>{" "}
+              {b.message}
+            </span>
+          </div>
+        );
+      })()}
       {list.length === 0 && <p className="muted">No releases registered yet.</p>}
       {list.length > 0 && (
         <table className="data">

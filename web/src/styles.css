@@ -3170,6 +3170,30 @@ button.tab.active::after {
   padding: 0 4px;
 }
 
+/* Sub-options of an enabled rule (docker / kubernetes), indented under
+   their checkbox. */
+.form .rule-options {
+  display: grid;
+  gap: 8px;
+  margin: -2px 0 4px 22px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-soft);
+}
+
+.form .rule-options label {
+  display: grid;
+  gap: 4px;
+}
+
+.form .rule-options label.inline {
+  display: block;
+}
+
+.form fieldset > p.muted {
+  margin: 0;
+  font-size: 12px;
+}
+
 .form-actions,
 .modal .row-actions:last-child {
   display: flex;
@@ -4226,4 +4250,58 @@ table.data tr.row-detail > td {
   font-size: 13px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+
+/* ============================================================
+   Software (discovery) page
+   ============================================================ */
+
+.software-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.software-summary .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+.software-summary .chip.active {
+  border-color: var(--accent, currentColor);
+  font-weight: 600;
+}
+
+/* Inline status line (e.g. "Rediscover now" progress on the Software tab). */
+.notice {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-soft);
+  font-size: 13px;
+}
+
+.notice.ok {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  border-color: transparent;
+}
+
+.notice.warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: transparent;
+}
+
+.notice.agent-needed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
 }

@@ -207,6 +207,25 @@ func assistantTools() []assistantTool {
 			},
 		},
 		{
+			def: tool("get_device_software", "Get software discovered on a device (Docker, Kubernetes, ...) and the latest monitor snapshots: containers and their health, cluster nodes and failing pods.",
+				map[string]any{"device_id": strProp("Device UUID.")}, []string{"device_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "device_id")
+				return "GET", "/api/v1/devices/" + id + "/software", nil, err
+			},
+		},
+		{
+			def: tool("list_software", "List devices with discovered software across the fleet (e.g. all Docker or Kubernetes hosts) with monitor status.",
+				map[string]any{"name": strProp("Software name filter, e.g. \"docker\" or \"kubernetes\" (optional).")}, nil),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				q := url.Values{}
+				if v := argString(a, "name"); v != "" {
+					q.Set("name", v)
+				}
+				return "GET", "/api/v1/software" + withQuery(q), nil, nil
+			},
+		},
+		{
 			def: tool("set_device_tags", "Replace the full tag set on a device (requires devices.manage).",
 				map[string]any{
 					"device_id": strProp("Device UUID."),

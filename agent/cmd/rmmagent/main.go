@@ -3,13 +3,16 @@
 //	enroll --server URL --token TOKEN [--state-dir DIR]
 //	    one-time enrollment: generates the device keypair locally and
 //	    registers with the platform
-//	run [--state-dir DIR]
+//	run [--state-dir DIR] [--discovery-interval 6h]
 //	    connect and serve (systemd entrypoint)
+//	discover [--state-dir DIR]
+//	    run software discovery once and print the result (diagnostics)
 //	version
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +22,7 @@ import (
 	"syscall"
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/conn"
+	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/platform"
@@ -66,6 +70,8 @@ func main() {
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ExitOnError)
 		stateDir := fs.String("state-dir", defaultStateDir, "directory with the device identity")
+		discoveryInterval := fs.Duration("discovery-interval", conn.DefaultDiscoveryInterval,
+			"how often to re-detect installed software (Docker, Kubernetes, ...); the server may override")
 		_ = fs.Parse(os.Args[2:])
 
 		id, err := identity.Load(*stateDir)
@@ -87,6 +93,8 @@ func main() {
 			log.Error("invalid identity", "error", err)
 			os.Exit(1)
 		}
+
+		agent.DiscoveryInterval = *discoveryInterval
 
 		log.Info("rmmagent starting", "version", version.Version, "device_id", id.DeviceID)
 
@@ -111,6 +119,21 @@ func main() {
 			log.Error("agent stopped", "error", err)
 			os.Exit(1)
 		}
+
+	case "discover":
+		fs := flag.NewFlagSet("discover", flag.ExitOnError)
+		stateDir := fs.String("state-dir", defaultStateDir, "directory with local discovery rules (discovery.d)")
+		monitors := fs.Bool("monitors", false, "also run the monitors of active software")
+		_ = fs.Parse(os.Args[2:])
+		eng := discovery.NewEngine(log, *stateDir)
+		eng.StateDir = "" // diagnostics only: don't touch the service's persisted state
+		out := map[string]any{"report": eng.Discover(context.Background())}
+		if *monitors {
+			out["monitors"] = eng.CollectMonitors(context.Background())
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
 
 	case "install-service":
 		fs := flag.NewFlagSet("install-service", flag.ExitOnError)
@@ -141,5 +164,5 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: rmmagent <enroll|run|install-service|uninstall-service|version> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: rmmagent <enroll|run|discover|install-service|uninstall-service|version> [flags]")
 }

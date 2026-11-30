@@ -98,6 +98,8 @@ permissions; the rest require the matching management permission.
 | `rmm_get_device` | `GET /devices/{id}` | `devices.read` |
 | `rmm_get_device_stats` | `GET /devices/{id}/stats` | `devices.read` |
 | `rmm_get_device_inventory` | `GET /devices/{id}/inventory` | `devices.read` |
+| `rmm_get_device_software` | `GET /devices/{id}/software` | `devices.read` |
+| `rmm_list_software` | `GET /software` | `devices.read` |
 | `rmm_get_effective_policy` | `GET /devices/{id}/effective-policy` | `policies.read` |
 | `rmm_set_device_tags` | `PUT /devices/{id}/tags` | `devices.manage` |
 | `rmm_list_scripts` | `GET /scripts` | `scripts.read` |

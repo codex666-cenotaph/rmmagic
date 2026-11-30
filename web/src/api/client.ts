@@ -580,6 +580,149 @@ export const refreshInventory = (deviceId: string) =>
     `/devices/${deviceId}/inventory/refresh`,
   );
 
+// ---- Software discovery ----
+//
+// Agents detect well-known software (Docker, Kubernetes, ...) at start
+// and every few hours; software seen active is monitored every minute.
+
+export interface DetectedSoftware {
+  device_id: string;
+  name: string;
+  display_name: string;
+  category: string;
+  installed: boolean;
+  active: boolean;
+  version?: string;
+  variants?: string[];
+  evidence?: string[];
+  monitor?: string;
+  first_seen_at: string;
+  updated_at: string;
+}
+
+export interface MonitorSnapshot<T = unknown> {
+  status: "ok" | "error";
+  error?: string;
+  data: T | null;
+  collected_at: string;
+}
+
+export interface DockerContainer {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  health?: string;
+  exit_code: number;
+  oom_killed?: boolean;
+  restart_count: number;
+  restart_policy?: string;
+  compose_project?: string;
+  compose_service?: string;
+  started_at?: string;
+  cpu_pct?: number;
+  mem_used?: number;
+  mem_limit?: number;
+}
+
+export interface DockerSnapshot {
+  daemon: {
+    version: string;
+    api_version: string;
+    storage_driver?: string;
+    containers_total: number;
+    containers_running: number;
+    containers_paused: number;
+    containers_stopped: number;
+    images: number;
+    swarm_state?: string;
+  };
+  containers: DockerContainer[];
+  truncated?: boolean;
+}
+
+export interface KubeNode {
+  name: string;
+  ready: boolean;
+  roles?: string[];
+  kubelet_version?: string;
+  pressure?: string[];
+  unschedulable?: boolean;
+  local?: boolean;
+}
+
+export interface KubePod {
+  namespace: string;
+  name: string;
+  phase: string;
+  reason?: string;
+  ready: string;
+  restarts: number;
+  node?: string;
+}
+
+export interface KubeSnapshot {
+  distribution?: string;
+  kubelet_healthy?: boolean;
+  kubelet_error?: string;
+  cluster_access: boolean;
+  cluster_error?: string;
+  nodes?: KubeNode[];
+  pods: {
+    total: number;
+    running: number;
+    pending: number;
+    succeeded: number;
+    failed: number;
+    unknown: number;
+  };
+  problem_pods?: KubePod[];
+  truncated?: boolean;
+}
+
+export interface DeviceSoftware {
+  discovered_at: string | null;
+  rules: string[];
+  interval_s: number;
+  software: DetectedSoftware[];
+  monitors: Record<string, MonitorSnapshot>;
+  // Newer agent release available for this device, if any.
+  agent_update: { release_id: string; version: string } | null;
+}
+
+export const getDeviceSoftware = (deviceId: string) =>
+  request<DeviceSoftware>("GET", `/devices/${deviceId}/software`);
+
+export interface SoftwareRefresh {
+  // false: the agent isn't connected right now.
+  requested: boolean;
+  // Last report before this request; poll until it changes.
+  discovered_at: string | null;
+  // false: the device never reported discovery (agent predates it).
+  ever_discovered: boolean;
+  agent_version: string;
+  agent_update: { release_id: string; version: string } | null;
+}
+
+export const refreshSoftware = (deviceId: string) =>
+  request<SoftwareRefresh>("POST", `/devices/${deviceId}/software/refresh`);
+
+export interface FleetSoftware extends DetectedSoftware {
+  hostname: string;
+  site_id: string;
+  customer_id: string;
+  monitor_status?: "ok" | "error" | "";
+  monitor_error?: string;
+  monitor_collected_at?: string | null;
+}
+
+export const listSoftware = (name?: string) =>
+  request<{ software: FleetSoftware[] }>(
+    "GET",
+    name ? `/software?name=${encodeURIComponent(name)}` : "/software",
+  );
+
 // ---- Policies ----
 
 export type PolicyScopeType = "tenant" | "customer" | "site" | "device" | "tag";
@@ -618,12 +761,30 @@ export interface ServiceRule {
   severity?: "warning" | "critical";
 }
 
+export interface DockerRule {
+  // Container name globs that must exist and be running.
+  containers?: string[];
+  // Container name globs never alerted on.
+  ignore?: string[];
+  severity?: "warning" | "critical";
+}
+
+export interface KubernetesRule {
+  namespaces?: string[];
+  ignore_namespaces?: string[];
+  // 0/absent = off; otherwise alert on pods restarted at least N times.
+  restart_threshold?: number;
+  severity?: "warning" | "critical";
+}
+
 export interface PolicyRules {
   cpu_pct?: ThresholdRule;
   mem_pct?: ThresholdRule;
   disk_pct?: DiskRule;
   offline?: OfflineRule;
   service_down?: ServiceRule;
+  docker?: DockerRule;
+  kubernetes?: KubernetesRule;
 }
 
 export interface PolicyBody {
@@ -1064,8 +1225,15 @@ export interface AgentUpgradeResult {
 export const upgradeAgents = (body: { device_ids: string[]; confirm_token?: string }) =>
   request<{ results: AgentUpgradeResult[]; queued: number }>("POST", "/agent-upgrades", body);
 
+// Registration outcome of the agent built into the running server image.
+export interface BundledAgentStatus {
+  version: string;
+  status: "registered" | "registering" | "untrusted" | "no_signing_key" | "error";
+  message?: string;
+}
+
 export const listReleases = (channel?: ReleaseChannel) =>
-  request<{ releases: AgentRelease[] }>(
+  request<{ releases: AgentRelease[]; bundled: BundledAgentStatus | null }>(
     "GET",
     `/agent-releases${channel ? `?channel=${channel}` : ""}`,
   );

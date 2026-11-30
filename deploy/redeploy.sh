@@ -90,7 +90,13 @@ fi
 
 # --- 2. pull or build images -----------------------------------------------
 if [[ "$DO_BUILD" == 1 ]]; then
-  log "Building images from source"
+  # Same agent build args as deploy.sh: without them the bundled agents are
+  # stamped 0.0.0-dev and don't trust the update key, so the server won't
+  # register them and devices are never offered the new agent.
+  # shellcheck source=lib/agent-build.sh
+  source "$REPO_ROOT/deploy/lib/agent-build.sh"
+  export_agent_build_args || warn "Bundled agents won't be registered as a release (see above)"
+  log "Building images from source (agent ${AGENT_VERSION}, commit ${AGENT_COMMIT})"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull
 else
   log "Pulling updated images (tag: ${IMAGE_TAG:-latest})"

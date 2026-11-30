@@ -13,8 +13,9 @@ import {
 } from "../components/ui";
 import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
+import { SoftwareTab } from "./DeviceSoftwareTab";
 
-type Tab = "stats" | "inventory" | "health" | "alerts";
+type Tab = "stats" | "inventory" | "software" | "health" | "alerts";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -61,7 +62,10 @@ export function DeviceDetailPage() {
 
   const refreshInvMut = useMutation({
     mutationFn: () => api.refreshInventory(id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["device-inventory", id] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["device-inventory", id] });
+      void qc.invalidateQueries({ queryKey: ["device-software", id] });
+    },
   });
 
   const channelMut = useMutation({
@@ -150,7 +154,7 @@ export function DeviceDetailPage() {
       <TagsEditor device={d} canManage={canManage} />
 
       <div className="tabs" role="tablist">
-        {(["stats", "inventory", "health", "alerts"] as Tab[]).map((t) => (
+        {(["stats", "inventory", "software", "health", "alerts"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -182,6 +186,8 @@ export function DeviceDetailPage() {
           refreshing={refreshInvMut.isPending}
         />
       )}
+
+      {tab === "software" && <SoftwareTab device={d} canManage={canManage} />}
 
       {tab === "health" && (
         <HealthTab

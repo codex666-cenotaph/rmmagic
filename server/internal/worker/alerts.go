@@ -21,6 +21,9 @@ const (
 	// servicesFreshFor bounds how old a service-state snapshot may be
 	// and still be evaluated.
 	servicesFreshFor = 5 * time.Minute
+	// monitorsFreshFor bounds how old a discovered-software monitor
+	// snapshot may be and still be evaluated (agents send every minute).
+	monitorsFreshFor = 5 * time.Minute
 	// deliveryBatch is the max notifications sent per tenant per tick.
 	deliveryBatch = 50
 )
@@ -86,10 +89,6 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 				}
 			}
 
-			evaluatedSet := map[string]bool{}
-			for _, rt := range evaluated {
-				evaluatedSet[rt] = true
-			}
 			for _, a := range firing {
 				if openKeys[a.DedupKey] {
 					continue
@@ -102,7 +101,7 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 						return err
 					}
 					w.Log.Info("alert resolved (rule removed)", "tenant_id", tenantID, "alert_id", a.ID)
-				case evaluatedSet[a.RuleType]:
+				case alerts.Resolvable(evaluated, a.RuleType, a.DedupKey):
 					if err := store.ResolveAlert(ctx, tx, a.ID); err != nil {
 						return err
 					}
@@ -155,6 +154,10 @@ func ruleConfigured(eff alerts.Effective, ruleType string) bool {
 		return eff.Offline != nil
 	case alerts.RuleServiceDown:
 		return eff.ServiceDown != nil
+	case alerts.RuleDocker:
+		return eff.Docker != nil
+	case alerts.RuleKubernetes:
+		return eff.Kubernetes != nil
 	}
 	return false
 }
@@ -192,7 +195,49 @@ func evalState(now time.Time, dev store.EvalDevice) alerts.DeviceState {
 			st.ServicesFresh = true
 		}
 	}
+	st.Software = softwareState(now, dev)
 	return st
+}
+
+// softwareState converts discovery results and fresh monitor snapshots
+// into the evaluator's input. Undecodable or stale snapshots are left
+// nil, i.e. "not evaluated".
+func softwareState(now time.Time, dev store.EvalDevice) alerts.SoftwareState {
+	var sw alerts.SoftwareState
+	if dev.DiscoveryRanAt != nil {
+		sw.Evaluated, sw.Installed = map[string]bool{}, map[string]bool{}
+		for _, r := range dev.DiscoveryRules {
+			sw.Evaluated[r] = true
+		}
+		for _, n := range dev.InstalledSoftware {
+			sw.Installed[n] = true
+		}
+	}
+	fresh := func(name string) (store.MonitorSnapshot, bool) {
+		m, ok := dev.Monitors[name]
+		// Only trust a snapshot while discovery still says the software
+		// is installed; uninstall deletes the row, this guards a race.
+		if !ok || now.Sub(m.CollectedAt) > monitorsFreshFor {
+			return m, false
+		}
+		if sw.Evaluated != nil && sw.Evaluated[name] && !sw.Installed[name] {
+			return m, false
+		}
+		return m, true
+	}
+	if m, ok := fresh(alerts.RuleDocker); ok {
+		var d alerts.DockerData
+		if len(m.Data) == 0 || json.Unmarshal(m.Data, &d) == nil {
+			sw.Docker = &alerts.MonitorState[alerts.DockerData]{Error: m.Error, Data: d}
+		}
+	}
+	if m, ok := fresh(alerts.RuleKubernetes); ok {
+		var d alerts.KubeData
+		if len(m.Data) == 0 || json.Unmarshal(m.Data, &d) == nil {
+			sw.Kubernetes = &alerts.MonitorState[alerts.KubeData]{Error: m.Error, Data: d}
+		}
+	}
+	return sw
 }
 
 // deliverNotifications drains the tenant's due outbox entries: claim in
