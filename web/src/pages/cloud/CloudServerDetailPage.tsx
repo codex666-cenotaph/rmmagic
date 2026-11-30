@@ -193,7 +193,13 @@ export function CloudServerDetailPage() {
 
 function CleanupResult({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const task = useCloudTask(taskId);
-  const res = task.data?.result as { ok: boolean; removed: string[]; error: string | null } | null;
+  const res = task.data?.result as {
+    ok: boolean;
+    removed: string[];
+    revoked?: string[];
+    error: string | null;
+  } | null;
+  const revoked = res?.revoked ?? [];
   return (
     <div className="panel" style={{ display: "flex", gap: 12, alignItems: "center" }}>
       <div style={{ flex: 1 }}>
@@ -203,7 +209,9 @@ function CleanupResult({ taskId, onClose }: { taskId: string; onClose: () => voi
             Cleanup finished:{" "}
             {res.removed.length
               ? `removed ${res.removed.join(", ")}`
-              : "no orphaned stacks found"}
+              : "no orphaned stacks or partial copies found"}
+            {revoked.length > 0 &&
+              `; revoked ${revoked.length} leftover migration transfer key${revoked.length > 1 ? "s" : ""}`}
             .
           </span>
         )}

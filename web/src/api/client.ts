@@ -1507,6 +1507,8 @@ export interface CloudMigration {
   log?: string;
   active_task_id: string | null;
   active_task_status: JobStatus | null;
+  /** Why the current step may be aborted; "" while it progresses. */
+  stuck_reason: string;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -1535,6 +1537,8 @@ export const getCloudMigration = (id: string) =>
   request<CloudMigration>("GET", `/cloud/migrations/${id}`);
 export const cancelCloudMigration = (id: string) =>
   request<{ ok: true }>("POST", `/cloud/migrations/${id}/cancel`, {});
+export const abortCloudMigration = (id: string) =>
+  request<{ ok: true }>("POST", `/cloud/migrations/${id}/abort`, {});
 export const cutoverCloudMigration = (id: string) =>
   request<{ ok: true }>("POST", `/cloud/migrations/${id}/cutover`, {});
 

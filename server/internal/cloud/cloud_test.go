@@ -438,3 +438,45 @@ func TestMigrationScriptsRefuseBadInput(t *testing.T) {
 		t.Fatalf("bad transfer key accepted:\n%s", out)
 	}
 }
+
+// Clean up removes orphan stacks and partial copies of ended migrations,
+// and keeps tenants, in-flight copies and anything that isn't ours.
+func TestCleanupScript(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string, files map[string]string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, c := range files {
+			if err := os.WriteFile(filepath.Join(root, name, f), []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const live, ended = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	mk("tenant", map[string]string{"docker-compose.yml": "x"})
+	mk("orphan", map[string]string{"docker-compose.yml": "x"})
+	mk("inflight", map[string]string{".rmmagic-migration": live, "docker-compose.yml": "x"})
+	mk("partial", map[string]string{".rmmagic-migration": ended})
+	mk("foreign", map[string]string{"data": "x"})
+	bin := t.TempDir() // fake docker
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := runScript(t, ActionCleanup, map[string]string{
+		"DATA_ROOT": root, "KEEP": "tenant", "ACTIVE_MIGRATIONS": live})
+	if err != nil {
+		t.Fatalf("cleanup: %v\n%s", err, out)
+	}
+	removed := allValues(ParseOutput(out), "removed")
+	if strings.Join(removed, ",") != "orphan,partial" {
+		t.Fatalf("removed %v\n%s", removed, out)
+	}
+	for _, keep := range []string{"tenant", "inflight", "foreign"} {
+		if _, err := os.Stat(filepath.Join(root, keep)); err != nil {
+			t.Fatalf("%s was removed", keep)
+		}
+	}
+}

@@ -364,7 +364,7 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 | DELETE /cloud/servers/{id} | cloud.manage | 409 while tenant records remain; the device stays enrolled |
 | POST /cloud/servers/{id}/probe | cloud.manage | task: CPU/RAM/disk at the data root, OS, kernel, Docker |
 | POST /cloud/servers/{id}/browse | cloud.manage | `{path}` → task whose result is `{path, parent, exists, dirs}` |
-| POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record; result `{removed: [...]}` |
+| POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record, partial copies of ended migrations, and revokes transfer keys of ended migrations (in-flight migrations are kept); result `{removed: [...], revoked: [...]}` |
 | GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
 | GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
 | GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
@@ -437,6 +437,21 @@ queued migrations and schedules backups (without it, neither happens).
 | GET /cloud/migrations/{id} | cloud.read | adds `log`; `downtime_seconds` from freeze to running on the target |
 | POST /cloud/migrations/{id}/cancel | cloud.manage | until the freeze; cleans up the target |
 | POST /cloud/migrations/{id}/cutover | cloud.manage | starts the cutover of a `ready` migration (earlier: turns on automatic cutover) |
+| POST /cloud/migrations/{id}/abort | cloud.manage | gives up on a **stuck** step (`stuck_reason` set: the server is decommissioned, its agent is offline, or the step ran past its timeout without reporting); 409 while the step progresses. The step's job is completed as failed (a late result is ignored) and the migration takes its recovery path; aborting a recovery step skips it with a warning, so repeated aborts always end the migration |
+
+**Failed and stuck migrations.** A failed step needs nothing from you:
+the recovery path restarts a frozen source, removes the partial copy and
+revokes the key; the migration ends `failed` with its `error` and the
+tenant returns to its previous status (`error` if the source could not
+be restarted). A step whose server stops answering would otherwise wait
+until its job expires (a day; a week for clean-up steps) — that is when
+`stuck_reason` is set and `abort` is allowed. If a clean-up step had to
+be skipped, run **Clean up** on that server later
+(`POST /cloud/servers/{id}/cleanup`): besides orphaned stacks it removes
+partial copies (folders marked by a migration that has ended) and
+revokes transfer keys of ended migrations; folders and keys of
+migrations still in flight are kept. Ended migrations stay as history
+(tenant Moves tab; the list endpoint shows a week).
 
 While a move runs the tenant is `migrating` and lifecycle actions,
 deletes and policy changes return 409; a tenant being copied (either

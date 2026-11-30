@@ -229,6 +229,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/cloud/migrations/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudMigration},
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/cancel", Perm: auth.PermCloudManage, Handler: s.handleCancelCloudMigration},
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/cutover", Perm: auth.PermCloudManage, Handler: s.handleCutoverCloudMigration},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/abort", Perm: auth.PermCloudManage, Handler: s.handleAbortCloudMigration},
 		// Backups: destinations and policies (Cloud Settings), per-tenant runs.
 		{Method: "GET", Pattern: "/api/v1/cloud/backup/destinations", Perm: auth.PermCloudRead, Handler: s.handleListBackupDestinations},
 		{Method: "POST", Pattern: "/api/v1/cloud/backup/destinations", Perm: auth.PermCloudManage, Handler: s.handleCreateBackupDestination},

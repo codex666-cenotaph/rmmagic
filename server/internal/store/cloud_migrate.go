@@ -254,3 +254,26 @@ func AppendCloudTenantLog(ctx context.Context, tx pgx.Tx, id uuid.UUID, text str
 		id, text, maxBytes)
 	return err
 }
+
+// JobProgress is what decides whether a delivered job is stuck: its state
+// and timing, and whether its device's agent is still heard from.
+type JobProgress struct {
+	Status         string
+	TimeoutS       int
+	CreatedAt      time.Time
+	SentAt         *time.Time
+	DeviceStatus   string
+	DeviceLastSeen *time.Time
+}
+
+func GetJobProgress(ctx context.Context, tx pgx.Tx, jobID uuid.UUID) (JobProgress, error) {
+	var p JobProgress
+	err := tx.QueryRow(ctx, `
+		SELECT j.status, j.timeout_s, j.created_at, j.sent_at, d.status, d.last_seen_at
+		FROM jobs j JOIN devices d ON d.id = j.device_id WHERE j.id = $1`, jobID).
+		Scan(&p.Status, &p.TimeoutS, &p.CreatedAt, &p.SentAt, &p.DeviceStatus, &p.DeviceLastSeen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}

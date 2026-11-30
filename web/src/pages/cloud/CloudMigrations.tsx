@@ -43,9 +43,14 @@ export function MigrationStatusBadge({ m }: { m: api.CloudMigration }) {
     if (m.failed_stage) label = m.cancel_requested ? "cancelling" : "rolling back";
     else if (m.stage === "ready") label = "ready for cutover";
     else label = STEPS.find((s) => s.stage === m.stage)?.label.toLowerCase() ?? m.stage.replace("_", " ");
-    if (m.active_task_status === "pending" || m.active_task_status === "sent") label += " · queued";
+    if (m.stuck_reason) label += " · stuck";
+    else if (m.active_task_status === "pending" || m.active_task_status === "sent") label += " · queued";
   }
-  return <span className={`badge ${cls}`}>{label}</span>;
+  return (
+    <span className={`badge ${m.stuck_reason ? "badge-crit" : cls}`} title={m.stuck_reason || undefined}>
+      {label}
+    </span>
+  );
 }
 
 /** Five-step progress strip. */
@@ -83,16 +88,38 @@ function useMigrationControls() {
   };
   const cancel = useMutation({ mutationFn: api.cancelCloudMigration, onSettled: invalidate });
   const cutover = useMutation({ mutationFn: api.cutoverCloudMigration, onSettled: invalidate });
-  return { cancel, cutover };
+  const abort = useMutation({ mutationFn: api.abortCloudMigration, onSettled: invalidate });
+  return { cancel, cutover, abort };
 }
 
 function MigrationControls({ m }: { m: api.CloudMigration }) {
   const { can } = useAuth();
-  const { cancel, cutover } = useMigrationControls();
-  if (!can("cloud.manage") || !MIGRATION_ACTIVE(m) || m.failed_stage || m.cancel_requested) return null;
-  const cancellable = ["queued", "prepare", "sync", "ready"].includes(m.stage);
+  const { cancel, cutover, abort } = useMigrationControls();
+  if (!can("cloud.manage") || !MIGRATION_ACTIVE(m)) return null;
+  const stuck = !!m.stuck_reason;
+  const cancellable =
+    !m.failed_stage && !m.cancel_requested && !stuck && ["queued", "prepare", "sync", "ready"].includes(m.stage);
+  const frozen = ["final", "finalize"].includes(m.stage) && !m.failed_stage;
   return (
     <div className="row-actions">
+      {stuck && (
+        <button
+          type="button"
+          className="btn-sm danger"
+          title={`Stuck: ${m.stuck_reason}`}
+          disabled={abort.isPending}
+          onClick={() => {
+            const what = m.failed_stage
+              ? `Skip this clean-up step? Leftovers on the server (transfer key, partial copy) can be removed later with that server's Clean up.`
+              : frozen
+                ? `Abort the stuck step? The source stack is started again on ${m.source_server_name} and the copy on ${m.target_server_name} is removed. If the step is in fact still running on an unreachable server, its result is ignored.`
+                : `Abort the stuck step? The partial copy on ${m.target_server_name} is cleaned up; ${m.tenant_name} keeps running where it is.`;
+            if (confirm(`${m.stuck_reason[0].toUpperCase()}${m.stuck_reason.slice(1)}.\n\n${what}`)) abort.mutate(m.id);
+          }}
+        >
+          {m.failed_stage ? "Skip clean-up" : "Abort"}
+        </button>
+      )}
       {m.stage === "ready" && (
         <button
           type="button"
@@ -127,7 +154,7 @@ function MigrationControls({ m }: { m: api.CloudMigration }) {
           Cancel
         </button>
       )}
-      <ErrorText error={cancel.error || cutover.error} />
+      <ErrorText error={cancel.error || cutover.error || abort.error} />
     </div>
   );
 }

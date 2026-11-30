@@ -635,3 +635,83 @@ func recordReachability(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, poli
 	}
 	return store.UpsertBackupReachability(ctx, tx, tenantID, pol.DestinationID, serverID, ok, msg)
 }
+
+// Stuck-step detection. Jobs stay "sent" until their result arrives, so a
+// step whose server went offline, or whose agent died mid-run, would hold
+// the migration until the job expires (up to a day; a week for clean-up
+// steps). Such a step can be aborted by hand.
+const (
+	// agentOfflineAfter matches the API's online window.
+	agentOfflineAfter = 90 * time.Second
+	// overdueGrace is added to a step's timeout before it counts as lost.
+	overdueGrace = 5 * time.Minute
+	// idleStall: a running migration with no task for this long is not
+	// advancing (e.g. its next step keeps failing to be queued).
+	idleStall = 3 * time.Minute
+)
+
+// StuckReason explains why the migration's current step may be aborted,
+// or returns "" while it is making (or may still make) progress.
+func StuckReason(m store.CloudMigration, job *store.JobProgress, now time.Time) string {
+	if !m.Active() || m.Status == "queued" || m.Stage == StageReady {
+		return ""
+	}
+	if m.ActiveJobID == nil || job == nil {
+		if now.Sub(m.UpdatedAt) > idleStall {
+			return "the migration has not advanced for a few minutes"
+		}
+		return ""
+	}
+	switch job.Status {
+	case "pending", "sent":
+	default:
+		return "" // finished; its result is being applied
+	}
+	if job.DeviceStatus != "active" {
+		return "the server's device is decommissioned"
+	}
+	if job.DeviceLastSeen == nil || now.Sub(*job.DeviceLastSeen) > agentOfflineAfter {
+		return "the server's agent is offline"
+	}
+	since := job.CreatedAt
+	if job.SentAt != nil {
+		since = *job.SentAt
+	}
+	if now.Sub(since) > time.Duration(job.TimeoutS)*time.Second+overdueGrace {
+		return "the step has run past its time limit without reporting back"
+	}
+	return ""
+}
+
+// AbortMigrationStep gives up on a stuck step: its job is completed as
+// failed (a late real result is then ignored) and the migration takes the
+// recovery path from there (restart the source if it was frozen, clean up
+// the target). Aborting a recovery step skips it with a warning, so
+// repeated aborts always end the migration.
+func AbortMigrationStep(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID, id uuid.UUID, who string) ([]Task, error) {
+	m, err := store.GetCloudMigrationForUpdate(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	msg := "aborted by " + who + " (the step was stuck)"
+	if m.ActiveJobID == nil {
+		failStage(&m, msg)
+		if err := store.SaveCloudMigration(ctx, tx, m); err != nil {
+			return nil, err
+		}
+		if box == nil {
+			return nil, nil
+		}
+		return AdvanceMigration(ctx, tx, box, tenantID, id)
+	}
+	t, err := store.GetCloudTask(ctx, tx, *m.ActiveJobID)
+	if err != nil {
+		return nil, err
+	}
+	exit := 1
+	now := time.Now()
+	if err := store.CompleteJob(ctx, tx, t.CommandID, "failed", "ERROR: "+msg+"\n", &exit, now, now); err != nil {
+		return nil, err
+	}
+	return ApplyResult(ctx, tx, box, tenantID, t.CommandID)
+}

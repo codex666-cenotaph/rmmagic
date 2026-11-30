@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -55,6 +56,8 @@ type cloudMigrationJSON struct {
 	Log             string     `json:"log,omitempty"`
 	ActiveTaskID    *uuid.UUID `json:"active_task_id"`
 	ActiveTaskState *string    `json:"active_task_status"`
+	// Why the current step may be aborted ("" = it is progressing).
+	StuckReason string     `json:"stuck_reason"`
 	CreatedAt       time.Time  `json:"created_at"`
 	StartedAt       *time.Time `json:"started_at"`
 	FinishedAt      *time.Time `json:"finished_at"`
@@ -91,6 +94,25 @@ func toCloudMigrationJSON(m store.CloudMigration, withLog bool) cloudMigrationJS
 		j.Log = m.Log
 	}
 	return j
+}
+
+// withStuck fills stuck_reason for an active migration.
+func withStuck(ctx context.Context, tx pgx.Tx, m store.CloudMigration, j cloudMigrationJSON) (cloudMigrationJSON, error) {
+	if !m.Active() {
+		return j, nil
+	}
+	var jp *store.JobProgress
+	if m.ActiveJobID != nil {
+		p, err := store.GetJobProgress(ctx, tx, *m.ActiveJobID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return j, err
+		}
+		if err == nil {
+			jp = &p
+		}
+	}
+	j.StuckReason = cloud.StuckReason(m, jp, time.Now())
+	return j, nil
 }
 
 type createMigrationReq struct {
@@ -318,7 +340,11 @@ func (s *Server) handleListCloudMigrations(w http.ResponseWriter, r *http.Reques
 		}
 		for _, m := range list {
 			if migrationVisible(r, tx, auth.PermCloudRead, m) == nil {
-				out = append(out, toCloudMigrationJSON(m, false))
+				j, err := withStuck(ctx, tx, m, toCloudMigrationJSON(m, false))
+				if err != nil {
+					return err
+				}
+				out = append(out, j)
 			}
 		}
 		return nil
@@ -346,8 +372,8 @@ func (s *Server) handleGetCloudMigration(w http.ResponseWriter, r *http.Request)
 		if err := migrationVisible(r, tx, auth.PermCloudRead, m); err != nil {
 			return err
 		}
-		out = toCloudMigrationJSON(m, true)
-		return nil
+		out, err = withStuck(ctx, tx, m, toCloudMigrationJSON(m, true))
+		return err
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -431,4 +457,51 @@ func (s *Server) handleCutoverCloudMigration(w http.ResponseWriter, r *http.Requ
 		}
 		return errCloudConflict{"the cutover is already under way"}
 	})
+}
+
+// handleAbortCloudMigration gives up on a stuck step (server offline,
+// agent gone, or overdue): the migration takes its recovery path from
+// there. Refused while the step is still progressing.
+func (s *Server) handleAbortCloudMigration(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		m, err := store.GetCloudMigration(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := migrationVisible(r, tx, auth.PermCloudManage, m); err != nil {
+			return err
+		}
+		if !m.Active() {
+			return errCloudConflict{"the migration has already ended"}
+		}
+		j, err := withStuck(ctx, tx, m, cloudMigrationJSON{})
+		if err != nil {
+			return err
+		}
+		if j.StuckReason == "" {
+			return errCloudConflict{"the current step is still in progress; cancel it (before the freeze) or wait for it"}
+		}
+		who := "a user"
+		if me, err := store.GetUser(ctx, tx, p.UserID); err == nil {
+			who = me.Email
+		}
+		tasks, err = cloud.AbortMigrationStep(ctx, tx, s.Box, p.TenantID, id, who)
+		if err != nil {
+			return err
+		}
+		return recordAudit(ctx, tx, "cloud.migration.abort", "cloud_migration", id,
+			map[string]any{"tenant": m.TenantName, "stage": m.Stage, "reason": j.StuckReason})
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }

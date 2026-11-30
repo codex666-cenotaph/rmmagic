@@ -421,6 +421,56 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		t.Fatalf("tenant after cancel: %v", back)
 	}
 
+	// --- a stuck migration: abort only once its server stops answering ---
+	mv = alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 202)
+	stuckID := mv["migration_ids"].([]any)[0].(string)
+	prep = src.next("prepare 5", "PREPARE_OK") // never answered
+	if r := migration(stuckID)["stuck_reason"]; r != "" {
+		t.Fatalf("fresh step reported stuck: %v", r)
+	}
+	alpha.post(t, "/api/v1/cloud/migrations/"+stuckID+"/abort", obj{}, 409)
+	// Clean up on the target keeps the in-flight copy and its key.
+	alpha.post(t, "/api/v1/cloud/servers/"+srcID+"/cleanup", obj{}, 202)
+	cl := src.next("cleanup", "CLEANUP_OK")
+	if !strings.Contains(" "+cl.Params["KEEP"]+" ", " initech ") || !strings.Contains(cl.Params["ACTIVE_MIGRATIONS"], stuckID) {
+		t.Fatalf("cleanup params during a move: %v", cl.Params)
+	}
+	src.reply(cl, true, "CLEANUP_OK\n")
+	setLastSeen := func(deviceID string, ago time.Duration) {
+		t.Helper()
+		if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = $2 WHERE id = $1`, deviceID, time.Now().Add(-ago))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLastSeen(src.deviceID, 10*time.Minute)
+	if r := migration(stuckID)["stuck_reason"]; !strings.Contains(fmt.Sprint(r), "offline") {
+		t.Fatalf("stuck_reason = %v", r)
+	}
+	alpha.post(t, "/api/v1/cloud/migrations/"+stuckID+"/abort", obj{}, 202)
+	src.next("revoke after abort", "REVOKE_OK") // the clean-up step gets stuck too
+	if m := migration(stuckID); m["status"] != "running" || m["stage"] != "revoke" {
+		t.Fatalf("after abort: %v", m)
+	}
+	alpha.post(t, "/api/v1/cloud/migrations/"+stuckID+"/abort", obj{}, 202)
+	sm := migration(stuckID)
+	if sm["status"] != "failed" || !strings.Contains(fmt.Sprint(sm["error"]), "aborted by owner@alpha.test") ||
+		!strings.Contains(fmt.Sprint(sm["warnings"]), "cleaning up the target failed") {
+		t.Fatalf("aborted migration: %v", sm)
+	}
+	if back := tenant(tid); back["status"] != "running" || back["server_id"] != dstID {
+		t.Fatalf("tenant after aborted move: %v", back)
+	}
+	// A late result of an aborted step is ignored.
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nPREPARE_OK\n")
+	time.Sleep(200 * time.Millisecond)
+	if migration(stuckID)["status"] != "failed" {
+		t.Fatal("late result revived an aborted migration")
+	}
+	setLastSeen(src.deviceID, 0)
+
 	// --- isolation ---
 	beta.get(t, "/api/v1/cloud/migrations/"+migID, 404)
 	if n := len(beta.get(t, "/api/v1/cloud/migrations", 200)["migrations"].([]any)); n != 0 {

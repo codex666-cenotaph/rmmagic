@@ -692,7 +692,24 @@ func (s *Server) handleCloudServerCleanup(w http.ResponseWriter, r *http.Request
 				keep = append(keep, t.Name)
 			}
 		}
-		return map[string]string{"DATA_ROOT": cloud.DataRootFor(cs, set), "KEEP": strings.Join(keep, " ")}, nil
+		// Migrations in flight: their target folders (a moving tenant has no
+		// record on the target until cutover) and their transfer keys stay.
+		migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 1000)
+		if err != nil {
+			return nil, err
+		}
+		var active []string
+		for _, m := range migs {
+			if !m.Active() {
+				continue
+			}
+			active = append(active, m.ID.String())
+			if m.TargetServerID == cs.ID {
+				keep = append(keep, m.TargetName)
+			}
+		}
+		return map[string]string{"DATA_ROOT": cloud.DataRootFor(cs, set), "KEEP": strings.Join(keep, " "),
+			"ACTIVE_MIGRATIONS": strings.Join(active, " ")}, nil
 	})
 }
 

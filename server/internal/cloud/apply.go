@@ -166,7 +166,7 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		err = applyHealth(ctx, tx, tenantID, t, ok, kvs)
 	case ActionCleanup:
 		result = map[string]any{"ok": ok, "removed": allValues(kvs, "removed"),
-			"error": errIf(!ok, t.Status, out)}
+			"revoked": allValues(kvs, "revoked"), "error": errIf(!ok, t.Status, out)}
 	case ActionProvision, ActionStart, ActionStop, ActionDeprovision:
 		err = applyLifecycle(ctx, tx, t, ok, kvs, out)
 	case ActionBackup:
