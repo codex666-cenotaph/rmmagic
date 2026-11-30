@@ -1,0 +1,601 @@
+package cloud
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+)
+
+// Tenant migration: move (or copy) a tenant stack to another server with
+// minimal downtime. Every step is a cloud task; the server runs this state
+// machine as results come in (ApplyResult) and from the worker (for
+// queued migrations and as a safety net).
+//
+//	queued ─▶ prepare(target) ─▶ sync(source, live)×N ─▶ [ready] ─▶ final(source: freeze + delta)
+//	        ─▶ finalize(target: deploy + start) ─▶ [remove_source] ─▶ done
+//
+// Failures and cancels take the recovery path: rollback (start the source
+// again if a move had frozen it) ─▶ revoke (drop the transfer key, purge
+// the partial copy) ─▶ done. The source stack is never touched before the
+// freeze, and a move's tenant record switches servers only once the
+// target stack is up.
+//
+// The transfer is rsync over SSH from source to target with a one-off
+// ed25519 key the target only accepts for "rsync --server" into the
+// tenant's target folder. The key is revoked in finalize (success) or
+// revoke (failure); its sealed private half is dropped when the migration
+// ends.
+
+// Migration stages (cloud_migrations.stage).
+const (
+	StageQueued       = "queued"
+	StagePrepare      = "prepare"
+	StageSync         = "sync"
+	StageReady        = "ready"
+	StageFinal        = "final"
+	StageFinalize     = "finalize"
+	StageRollback     = "rollback"
+	StageRevoke       = "revoke"
+	StageRemoveSource = "remove_source"
+	StageDone         = "done"
+)
+
+const (
+	// Live passes repeat while one takes longer than liveRepeatAbove, up to
+	// maxLivePasses, so the frozen delta stays small.
+	maxLivePasses   = 3
+	liveRepeatAbove = 60 // seconds
+	migrationLogMax = 64 << 10
+	cancelledMarker = "cancelled"
+)
+
+// ErrNoMasterKey: the migration engine needs the master key to open the
+// transfer key and tenant secrets.
+var ErrNoMasterKey = errors.New("master key not available to this process")
+
+func migrationKeyAD(tenantID, migID uuid.UUID) []byte {
+	return []byte("cloud-migration-key:" + tenantID.String() + ":" + migID.String())
+}
+
+// SealMigrationKey seals a migration's transfer private key.
+func SealMigrationKey(box *secrets.Box, tenantID, migID uuid.UUID, priv string) ([]byte, error) {
+	return box.Seal([]byte(priv), migrationKeyAD(tenantID, migID))
+}
+
+// StageTaskActions maps the stages that run a task to their action.
+var stageAction = map[string]string{
+	StagePrepare:      ActionMigratePrepare,
+	StageSync:         ActionMigrateSync,
+	StageFinal:        ActionMigrateFinal,
+	StageFinalize:     ActionMigrateFinalize,
+	StageRollback:     ActionMigrateRollback,
+	StageRevoke:       ActionMigrateRevoke,
+	StageRemoveSource: ActionMigrateRemoveSource,
+}
+
+func isMigrationAction(a string) bool { return strings.HasPrefix(a, "migrate_") }
+
+func logLine(m *store.CloudMigration, format string, args ...any) {
+	line := time.Now().UTC().Format("2006-01-02 15:04:05") + "  " + fmt.Sprintf(format, args...) + "\n"
+	m.Log += line
+	if len(m.Log) > migrationLogMax {
+		m.Log = m.Log[len(m.Log)-migrationLogMax:]
+	}
+}
+
+// AdvanceMigration starts the next task of an idle migration (no task in
+// flight). It is a no-op for finished migrations, ones with a task in
+// flight, queued ones that must wait for a free slot, and ones waiting
+// for a manual cutover. Returns the tasks created, for delivery.
+func AdvanceMigration(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID, id uuid.UUID) ([]Task, error) {
+	m, err := store.GetCloudMigrationForUpdate(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !m.Active() || m.ActiveJobID != nil {
+		return nil, nil
+	}
+	set, err := store.GetCloudSettings(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	if m.Status == "queued" {
+		if m.CancelRequested {
+			m.FailedStage = strPtr(cancelledMarker, true)
+			logLine(&m, "cancelled before it started")
+			return nil, finishMigration(ctx, tx, &m)
+		}
+		for _, sid := range []uuid.UUID{m.SourceServerID, m.TargetServerID} {
+			n, err := store.CountRunningMigrationsOn(ctx, tx, sid)
+			if err != nil {
+				return nil, err
+			}
+			if n >= set.MigrationParallel {
+				return nil, nil // wait for a slot
+			}
+		}
+		now := time.Now()
+		m.Status, m.Stage, m.StartedAt = "running", StagePrepare, &now
+		logLine(&m, "started: %s %s from %s to %s", m.Kind, m.TenantName, m.SourceServerName, m.TargetServerName)
+	}
+
+	// A cancel is honoured until the source is frozen.
+	if m.CancelRequested && m.FailedStage == nil {
+		switch m.Stage {
+		case StagePrepare, StageSync, StageReady:
+			m.FailedStage = strPtr(cancelledMarker, true)
+			m.Stage = StageRevoke
+			logLine(&m, "cancel requested: cleaning up the target")
+		}
+	}
+	if m.Stage == StageReady {
+		if !m.CutoverRequested {
+			return nil, store.SaveCloudMigration(ctx, tx, m) // waits for the operator
+		}
+		m.Stage = StageSync
+	}
+	if m.Stage == StageDone {
+		return nil, finishMigration(ctx, tx, &m)
+	}
+	if box == nil {
+		return nil, ErrNoMasterKey
+	}
+
+	task, err := startStage(ctx, tx, box, tenantID, &m, set)
+	if err != nil {
+		var se stageError
+		if !errors.As(err, &se) {
+			return nil, err
+		}
+		// The stage can't even be queued (server decommissioned, tenant
+		// gone): record it and take the recovery path on the next advance.
+		failStage(&m, se.Error())
+		if err := store.SaveCloudMigration(ctx, tx, m); err != nil {
+			return nil, err
+		}
+		return AdvanceMigration(ctx, tx, box, tenantID, id)
+	}
+	m.ActiveJobID = &task.JobID
+	if err := store.SaveCloudMigration(ctx, tx, m); err != nil {
+		return nil, err
+	}
+	return []Task{task}, nil
+}
+
+// stageError is a problem that fails the migration rather than the call.
+type stageError struct{ msg string }
+
+func (e stageError) Error() string { return e.msg }
+
+func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
+	m *store.CloudMigration, set store.CloudSettings) (Task, error) {
+	action, ok := stageAction[m.Stage]
+	if !ok {
+		return Task{}, fmt.Errorf("migration %s: no task for stage %q", m.ID, m.Stage)
+	}
+	src, err := store.GetCloudServer(ctx, tx, m.SourceServerID)
+	if err != nil {
+		return Task{}, err
+	}
+	dst, err := store.GetCloudServer(ctx, tx, m.TargetServerID)
+	if err != nil {
+		return Task{}, err
+	}
+	var srv store.CloudServer
+	var params map[string]string
+	taskTenant := m.CloudTenantID
+
+	switch m.Stage {
+	case StagePrepare:
+		srv = dst
+		params = map[string]string{
+			"NAME": m.TargetName, "DATA_PATH": m.TargetPath, "MIGRATION_ID": m.ID.String(),
+			"AUTH_KEY": m.SSHPublicKey,
+			"NC_IMAGE": set.NextcloudImage, "OO_IMAGE": set.OnlyofficeImage, "DB_IMAGE": set.DBImage,
+		}
+		// A move takes the tenant's backup policy along: check its
+		// destination from the target now.
+		if m.Kind == "move" && m.BackupPolicyID != nil && m.CloudTenantID != nil {
+			bp, err := backupCheckParams(ctx, tx, box, tenantID, *m.BackupPolicyID, *m.CloudTenantID)
+			if err != nil {
+				return Task{}, err
+			}
+			for k, v := range bp {
+				params[k] = v
+			}
+		}
+	case StageSync, StageFinal:
+		srv = src
+		if m.SSHPort == nil || m.TargetHostKey == nil || len(m.SSHKeySealed) == 0 {
+			return Task{}, stageError{"the target's SSH details are missing"}
+		}
+		key, err := box.Open(m.SSHKeySealed, migrationKeyAD(tenantID, m.ID))
+		if err != nil {
+			return Task{}, err
+		}
+		wasRunning := "0"
+		if m.SourceStatus == "running" {
+			wasRunning = "1"
+		}
+		params = map[string]string{
+			"NAME": m.TenantName, "DATA_PATH": m.SourcePath, "KIND": m.Kind,
+			"TARGET_HOST": m.TransferHost, "TARGET_PORT": strconv.Itoa(*m.SSHPort),
+			"TARGET_PATH": m.TargetPath, "HOST_KEY": *m.TargetHostKey,
+			"WAS_RUNNING": wasRunning, "SECRET_SSH_KEY": string(key),
+		}
+	case StageFinalize:
+		srv = dst
+		// The tenant the target stack belongs to: the moved record, or the
+		// copy's new record.
+		ownerID := m.TargetTenantID
+		if ownerID == nil {
+			return Task{}, stageError{"the tenant record is gone"}
+		}
+		t, err := store.GetCloudTenant(ctx, tx, *ownerID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return Task{}, stageError{"the tenant record is gone"}
+			}
+			return Task{}, err
+		}
+		sec, err := OpenSecrets(box, tenantID, t.ID, t.SecretsSealed)
+		if err != nil {
+			return Task{}, err
+		}
+		t.Name, t.DataPath = m.TargetName, m.TargetPath
+		t.NextcloudPort, t.OnlyofficePort, t.DBPort = m.TargetNextcloudPort, m.TargetOnlyofficePort, m.TargetDBPort
+		params = ProvisionParams(t, dst, set, sec)
+		params["MIGRATION_ID"] = m.ID.String()
+		if !m.StartTarget {
+			params["STOP_AFTER"] = "1"
+		}
+		taskTenant = ownerID
+	case StageRollback:
+		srv = src
+		params = map[string]string{"NAME": m.TenantName, "DATA_PATH": m.SourcePath}
+	case StageRevoke:
+		srv = dst
+		params = map[string]string{"NAME": m.TargetName, "DATA_PATH": m.TargetPath,
+			"MIGRATION_ID": m.ID.String(), "PURGE": "1"}
+		taskTenant = nil
+	case StageRemoveSource:
+		srv = src
+		params = map[string]string{"NAME": m.TenantName, "DATA_PATH": m.SourcePath}
+		taskTenant = nil
+	}
+	t, err := CreateTask(ctx, tx, tenantID, srv, taskTenant, action, params, m.CreatedBy, 0)
+	if errors.Is(err, ErrServerUnavailable) || errors.Is(err, ErrUnsupportedOS) {
+		return t, stageError{fmt.Sprintf("%s: %v", srv.Name, err)}
+	}
+	if err == nil {
+		logLine(m, "%s queued on %s", stageLabel(m.Stage), srv.Name)
+	}
+	return t, err
+}
+
+func stageLabel(stage string) string {
+	switch stage {
+	case StagePrepare:
+		return "prepare target"
+	case StageSync:
+		return "live copy"
+	case StageFinal:
+		return "freeze + final delta"
+	case StageFinalize:
+		return "start on target"
+	case StageRollback:
+		return "restart source"
+	case StageRevoke:
+		return "clean up target"
+	case StageRemoveSource:
+		return "remove source stack"
+	}
+	return stage
+}
+
+// failStage switches a migration onto the recovery path.
+func failStage(m *store.CloudMigration, msg string) {
+	if m.FailedStage == nil {
+		st := m.Stage
+		m.FailedStage = &st
+		m.Error = &msg
+	}
+	logLine(m, "FAILED at %s: %s", stageLabel(m.Stage), msg)
+	switch m.Stage {
+	case StageFinal, StageFinalize:
+		// The source may be frozen: start it again first (no-op for a
+		// tenant that wasn't running), then purge the target.
+		if m.SourceStatus == "running" {
+			m.Stage = StageRollback
+			return
+		}
+		m.Stage = StageRevoke
+	case StageRollback:
+		m.Stage = StageRevoke
+	case StageRevoke, StageRemoveSource:
+		m.Stage = StageDone
+	default:
+		m.Stage = StageRevoke
+	}
+}
+
+// applyMigration records a migration task's outcome and moves the state
+// machine to its next stage (the task for it is started by
+// AdvanceMigration).
+func applyMigration(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.CloudTask, ok bool, kvs []KV, out string) (any, *uuid.UUID, error) {
+	m, err := store.GetCloudMigrationByJob(ctx, tx, t.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil, nil // superseded
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	res, err := applyMigrationStep(ctx, tx, tenantID, &m, t, ok, kvs, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return res, &m.ID, store.SaveCloudMigration(ctx, tx, m)
+}
+
+func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *store.CloudMigration,
+	t store.CloudTask, ok bool, kvs []KV, out string) (any, error) {
+	m := *mp
+	defer func() { *mp = m }()
+	m.ActiveJobID = nil
+
+	if !ok {
+		msg := errorSummary(t.Status, out)
+		switch m.Stage {
+		case StageRollback:
+			m.Warnings = append(m.Warnings, "the source stack could not be restarted: "+msg)
+		case StageRevoke:
+			m.Warnings = append(m.Warnings, "cleaning up the target failed: "+msg)
+		case StageRemoveSource:
+			m.Warnings = append(m.Warnings, "removing the old stack from the source failed: "+msg)
+		}
+		failStage(&m, msg)
+		return map[string]any{"ok": false, "error": msg}, nil
+	}
+
+	logLine(&m, "%s: done", stageLabel(m.Stage))
+	switch m.Stage {
+	case StagePrepare:
+		port, _ := firstValue(kvs, "ssh_port")
+		hk, _ := firstValue(kvs, "host_key")
+		n, err := strconv.Atoi(strings.TrimSpace(port))
+		if err != nil || n < 1 || n > 65535 || !validHostKey(hk) {
+			failStage(&m, "the target did not report a usable SSH port and host key")
+			break
+		}
+		m.SSHPort, m.TargetHostKey = &n, &hk
+		if v, has := firstValue(kvs, "backup_ok"); has {
+			reach := v == "1"
+			m.BackupReachable = &reach
+			if !reach {
+				why, _ := firstValue(kvs, "restic_error")
+				m.Warnings = append(m.Warnings, "the backup destination is not reachable from "+
+					m.TargetServerName+" ("+why+"); the tenant's backup policy will be detached when it moves")
+			}
+			if err := recordReachability(ctx, tx, tenantID, m.BackupPolicyID, m.TargetServerID, reach, kvs); err != nil {
+				return nil, err
+			}
+		}
+		m.Stage = StageSync
+	case StageSync:
+		m.LivePasses++
+		secs := intPtr(firstValue(kvs, "pass_seconds"))
+		m.LastPassSeconds = secs
+		if b, err := strconv.ParseInt(strings.TrimSpace(firstOr(kvs, "bytes", "0")), 10, 64); err == nil {
+			m.TransferredBytes += b
+		}
+		more := m.LivePasses < maxLivePasses && secs != nil && *secs > liveRepeatAbove
+		switch {
+		case m.CancelRequested:
+			// handled by AdvanceMigration
+		case more:
+			// another live pass shrinks the delta to freeze for
+		case m.AutoCutover || m.CutoverRequested:
+			m.Stage = StageFinal
+		default:
+			m.Stage = StageReady
+			logLine(&m, "ready: waiting for the cutover to be started")
+		}
+	case StageFinal:
+		m.FrozenAt = epochOr(kvs, "frozen_at", time.Now())
+		if b, err := strconv.ParseInt(strings.TrimSpace(firstOr(kvs, "bytes", "0")), 10, 64); err == nil {
+			m.TransferredBytes += b
+		}
+		if m.Kind == "copy" {
+			m.UnfrozenAt = epochOr(kvs, "unfrozen_at", time.Now())
+		}
+		m.Stage = StageFinalize
+	case StageFinalize:
+		stopped, _ := firstValue(kvs, "stopped")
+		status := "running"
+		if stopped == "1" {
+			status = "stopped"
+		}
+		if pi, _ := firstValue(kvs, "post_install"); pi == "failed" {
+			m.Warnings = append(m.Warnings, "the stack is up on the target, but configuring Nextcloud/Euro-Office failed — see the tenant's provisioning log")
+		}
+		if err := cutover(ctx, tx, &m, status, out); err != nil {
+			return nil, err
+		}
+		if m.Kind == "move" && m.RemoveSource {
+			m.Stage = StageRemoveSource
+		} else {
+			m.Stage = StageDone
+		}
+	case StageRollback:
+		m.Stage = StageRevoke
+	case StageRevoke, StageRemoveSource:
+		m.Stage = StageDone
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+// cutover makes the target the tenant's home: a move relocates the
+// record (ports, path, server) and decides about the backup policy; a
+// copy's record goes live.
+func cutover(ctx context.Context, tx pgx.Tx, m *store.CloudMigration, status, out string) error {
+	if m.Kind == "move" && m.SourceStatus == "running" {
+		now := time.Now()
+		m.UnfrozenAt = &now
+	}
+	logText := "\n--- " + strings.ToUpper(m.Kind) + " to " + m.TargetServerName + " " +
+		time.Now().UTC().Format(time.RFC3339) + " ---\n" + tail(stripResultLines(out), maxLogBytes/2)
+	if m.TargetTenantID == nil {
+		return nil
+	}
+	if m.Kind == "copy" {
+		if err := store.SetCloudTenantStatus(ctx, tx, *m.TargetTenantID, status, nil); err != nil {
+			return err
+		}
+		return store.AppendCloudTenantLog(ctx, tx, *m.TargetTenantID, logText, maxLogBytes)
+	}
+	policy := m.BackupPolicyID
+	if policy != nil && (m.BackupReachable == nil || !*m.BackupReachable) {
+		logLine(m, "backup policy detached: destination not reachable from %s", m.TargetServerName)
+		policy = nil
+	} else if policy != nil {
+		logLine(m, "backup policy moved with the tenant")
+	}
+	if err := store.RelocateCloudTenant(ctx, tx, *m.TargetTenantID, m.TargetServerID,
+		m.TargetNextcloudPort, m.TargetOnlyofficePort, m.TargetDBPort, m.TargetPath, status, policy); err != nil {
+		return err
+	}
+	logLine(m, "cut over: %s now runs on %s", m.TenantName, m.TargetServerName)
+	return store.AppendCloudTenantLog(ctx, tx, *m.TargetTenantID, logText, maxLogBytes)
+}
+
+// finishMigration closes a migration: final status, tenant state and the
+// transfer key dropped.
+func finishMigration(ctx context.Context, tx pgx.Tx, m *store.CloudMigration) error {
+	now := time.Now()
+	m.FinishedAt = &now
+	m.SSHKeySealed = nil
+	m.Stage = StageDone
+	switch {
+	case m.FailedStage == nil:
+		m.Status = "succeeded"
+		logLine(m, "finished")
+	case *m.FailedStage == cancelledMarker:
+		m.Status = "cancelled"
+	default:
+		m.Status = "failed"
+	}
+	if m.Status != "succeeded" {
+		if m.Kind == "move" && m.CloudTenantID != nil {
+			var lastErr *string
+			if m.Status == "failed" && m.Error != nil {
+				msg := "move to " + m.TargetServerName + " failed: " + *m.Error
+				lastErr = &msg
+			}
+			status := m.SourceStatus
+			if m.Status == "failed" && hasWarning(m, "could not be restarted") {
+				status = "error"
+			}
+			if err := store.SetCloudTenantStatus(ctx, tx, *m.CloudTenantID, status, lastErr); err != nil {
+				return err
+			}
+		}
+		if m.Kind == "copy" && m.TargetTenantID != nil {
+			id := *m.TargetTenantID
+			m.TargetTenantID = nil
+			if err := store.SaveCloudMigration(ctx, tx, *m); err != nil {
+				return err
+			}
+			if err := store.DeleteCloudTenant(ctx, tx, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		logLine(m, "%s", m.Status)
+	}
+	return store.SaveCloudMigration(ctx, tx, *m)
+}
+
+func hasWarning(m *store.CloudMigration, sub string) bool {
+	for _, w := range m.Warnings {
+		if strings.Contains(w, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstOr(kvs []KV, key, def string) string {
+	if v, ok := firstValue(kvs, key); ok && strings.TrimSpace(v) != "" {
+		return v
+	}
+	return def
+}
+
+func epochOr(kvs []KV, key string, def time.Time) *time.Time {
+	if v, ok := firstValue(kvs, key); ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+			t := time.Unix(n, 0)
+			// Clock skew guard: an agent clock far off is ignored.
+			if d := time.Since(t); d > -time.Hour && d < 7*24*time.Hour {
+				return &t
+			}
+		}
+	}
+	return &def
+}
+
+// backupCheckParams are the destination parameters prepare uses to check
+// a tenant's backup destination from the target.
+func backupCheckParams(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID, policyID, cloudTenantID uuid.UUID) (map[string]string, error) {
+	pol, err := store.GetBackupPolicy(ctx, tx, policyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d, err := store.GetBackupDestination(ctx, tx, pol.DestinationID)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := OpenDestSecrets(box, tenantID, d.ID, d.SecretsSealed)
+	if err != nil {
+		return nil, err
+	}
+	t, err := store.GetCloudTenant(ctx, tx, cloudTenantID)
+	if err != nil {
+		return nil, err
+	}
+	return DestParams(d, sec, RepoName(t))
+}
+
+func recordReachability(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, policyID *uuid.UUID, serverID uuid.UUID, ok bool, kvs []KV) error {
+	if policyID == nil {
+		return nil
+	}
+	pol, err := store.GetBackupPolicy(ctx, tx, *policyID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var msg *string
+	if !ok {
+		v, _ := firstValue(kvs, "restic_error")
+		if v == "" {
+			v = "unreachable"
+		}
+		msg = &v
+	}
+	return store.UpsertBackupReachability(ctx, tx, tenantID, pol.DestinationID, serverID, ok, msg)
+}

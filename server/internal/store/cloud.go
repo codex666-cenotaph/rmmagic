@@ -14,15 +14,19 @@ import (
 
 // CloudSettings are the per-tenant CloudManager defaults.
 type CloudSettings struct {
-	TenantDataRoot     string     `json:"tenant_data_root"`
-	NextcloudImage     string     `json:"nextcloud_image"`
-	OnlyofficeImage    string     `json:"onlyoffice_image"`
-	DBImage            string     `json:"db_image"`
-	NextcloudPortBase  int        `json:"nextcloud_port_base"`
-	OnlyofficePortBase int        `json:"onlyoffice_port_base"`
-	DBPortBase         int        `json:"db_port_base"`
-	HealthIntervalS    int        `json:"health_interval_s"`
-	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
+	TenantDataRoot     string `json:"tenant_data_root"`
+	NextcloudImage     string `json:"nextcloud_image"`
+	OnlyofficeImage    string `json:"onlyoffice_image"`
+	DBImage            string `json:"db_image"`
+	NextcloudPortBase  int    `json:"nextcloud_port_base"`
+	OnlyofficePortBase int    `json:"onlyoffice_port_base"`
+	DBPortBase         int    `json:"db_port_base"`
+	HealthIntervalS    int    `json:"health_interval_s"`
+	// Backup policy given to newly provisioned tenants (nil = none).
+	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
+	// How many migrations may run at once per server.
+	MigrationParallel int        `json:"migration_parallel"`
+	UpdatedAt         *time.Time `json:"updated_at,omitempty"`
 }
 
 // DefaultCloudSettings mirrors the column defaults in 0015_cloudmanager.
@@ -36,6 +40,7 @@ func DefaultCloudSettings() CloudSettings {
 		OnlyofficePortBase: 8200,
 		DBPortBase:         13306,
 		HealthIntervalS:    300,
+		MigrationParallel:  2,
 	}
 }
 
@@ -46,10 +51,12 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 	var updated time.Time
 	err := tx.QueryRow(ctx, `
 		SELECT tenant_data_root, nextcloud_image, onlyoffice_image, db_image,
-		       nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s, updated_at
+		       nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s,
+		       default_backup_policy_id, migration_parallel, updated_at
 		FROM cloud_settings`).
 		Scan(&s.TenantDataRoot, &s.NextcloudImage, &s.OnlyofficeImage, &s.DBImage,
-			&s.NextcloudPortBase, &s.OnlyofficePortBase, &s.DBPortBase, &s.HealthIntervalS, &updated)
+			&s.NextcloudPortBase, &s.OnlyofficePortBase, &s.DBPortBase, &s.HealthIntervalS,
+			&s.DefaultBackupPolicyID, &s.MigrationParallel, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefaultCloudSettings(), nil
 	}
@@ -63,8 +70,9 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 func SaveCloudSettings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, s CloudSettings) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO cloud_settings (tenant_id, tenant_data_root, nextcloud_image, onlyoffice_image, db_image,
-		                            nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		                            nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s,
+		                            default_backup_policy_id, migration_parallel)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			tenant_data_root = EXCLUDED.tenant_data_root,
 			nextcloud_image = EXCLUDED.nextcloud_image,
@@ -74,9 +82,12 @@ func SaveCloudSettings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, s Clo
 			onlyoffice_port_base = EXCLUDED.onlyoffice_port_base,
 			db_port_base = EXCLUDED.db_port_base,
 			health_interval_s = EXCLUDED.health_interval_s,
+			default_backup_policy_id = EXCLUDED.default_backup_policy_id,
+			migration_parallel = EXCLUDED.migration_parallel,
 			updated_at = now()`,
 		tenantID, s.TenantDataRoot, s.NextcloudImage, s.OnlyofficeImage, s.DBImage,
-		s.NextcloudPortBase, s.OnlyofficePortBase, s.DBPortBase, s.HealthIntervalS)
+		s.NextcloudPortBase, s.OnlyofficePortBase, s.DBPortBase, s.HealthIntervalS,
+		s.DefaultBackupPolicyID, s.MigrationParallel)
 	return err
 }
 
@@ -266,6 +277,7 @@ type CloudTenant struct {
 	StorageGB      int
 	ActiveJobID    *uuid.UUID
 	ActiveJobState *string // status of the active job, if any
+	BackupPolicyID *uuid.UUID
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -274,7 +286,7 @@ const cloudTenantSelect = `
 	SELECT t.id, t.server_id, cs.name, t.name, t.display_name, t.admin_email,
 	       t.nextcloud_port, t.onlyoffice_port, t.db_port, t.secrets_sealed, t.data_path,
 	       t.status, t.provision_log, t.last_error, t.max_users, t.storage_gb,
-	       t.active_job_id, j.status, t.created_at, t.updated_at
+	       t.active_job_id, j.status, t.backup_policy_id, t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
 	LEFT JOIN jobs j ON j.id = t.active_job_id`
@@ -284,7 +296,7 @@ func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.Name, &t.DisplayName, &t.AdminEmail,
 		&t.NextcloudPort, &t.OnlyofficePort, &t.DBPort, &t.SecretsSealed, &t.DataPath,
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
-		&t.ActiveJobID, &t.ActiveJobState, &t.CreatedAt, &t.UpdatedAt)
+		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -339,17 +351,23 @@ type NewCloudTenant struct {
 	DataPath       string
 	MaxUsers       int
 	StorageGB      int
+	BackupPolicyID *uuid.UUID
+	// Status to create the record in ("" = pending).
+	Status string
 }
 
 func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t NewCloudTenant) error {
+	if t.Status == "" {
+		t.Status = "pending"
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO cloud_tenants (id, tenant_id, server_id, name, display_name, admin_email,
 		                           nextcloud_port, onlyoffice_port, db_port, secrets_sealed, data_path,
-		                           max_users, storage_gb)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		                           max_users, storage_gb, backup_policy_id, status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 		t.ID, tenantID, t.ServerID, t.Name, t.DisplayName, t.AdminEmail,
 		t.NextcloudPort, t.OnlyofficePort, t.DBPort, t.SecretsSealed, t.DataPath,
-		t.MaxUsers, t.StorageGB)
+		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status)
 	return err
 }
 
@@ -399,11 +417,19 @@ func CountCloudTenants(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) (int,
 // (ports are per host). Callers hold the server row lock (LockCloudServer)
 // so concurrent creates don't race; the UNIQUE constraints are the backstop.
 func NextCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, s CloudSettings) (nc, oo, db int, err error) {
+	// Ports reserved on this server by migrations still in flight count as
+	// taken until the migration ends.
 	err = tx.QueryRow(ctx, `
-		SELECT GREATEST(COALESCE(max(nextcloud_port) + 1, $2), $2),
-		       GREATEST(COALESCE(max(onlyoffice_port) + 1, $3), $3),
-		       GREATEST(COALESCE(max(db_port) + 1, $4), $4)
-		FROM cloud_tenants WHERE server_id = $1`,
+		WITH used AS (
+			SELECT nextcloud_port AS nc, onlyoffice_port AS oo, db_port AS db
+			FROM cloud_tenants WHERE server_id = $1
+			UNION ALL
+			SELECT target_nextcloud_port, target_onlyoffice_port, target_db_port
+			FROM cloud_migrations WHERE target_server_id = $1 AND status IN ('queued','running'))
+		SELECT GREATEST(COALESCE(max(nc) + 1, $2), $2),
+		       GREATEST(COALESCE(max(oo) + 1, $3), $3),
+		       GREATEST(COALESCE(max(db) + 1, $4), $4)
+		FROM used`,
 		serverID, s.NextcloudPortBase, s.OnlyofficePortBase, s.DBPortBase).Scan(&nc, &oo, &db)
 	return
 }

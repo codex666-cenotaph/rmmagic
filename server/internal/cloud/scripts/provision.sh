@@ -11,24 +11,29 @@ DB_PORT=$(param DB_PORT)
 safe_tenant_path "$P" "$NAME"
 step() { echo "==> $*"; }
 
+# Migration finalize: the one-off transfer key is revoked first, whatever
+# happens next.
+if [ -n "$(param MIGRATION_ID)" ]; then
+	revoke_migration_key "$(param MIGRATION_ID)"
+fi
+# finish runs on every successful exit: drop the migration marker and,
+# when asked (a stopped tenant was moved, or a copy that shouldn't run),
+# leave the stack stopped.
+finish() {
+	rm -f "$P/.rmmagic-migration"
+	if [ -n "${RESTORE_OLD:-}" ]; then
+		rm -rf -- "$RESTORE_OLD"
+		RESTORE_DONE=1
+	fi
+	if [ "$(param STOP_AFTER)" = 1 ]; then
+		step "Stopping the stack (it was not running before)"
+		docker compose stop 2>&1 || true
+		cm stopped 1
+	fi
+}
+
 step "Checking Docker"
-if ! command -v docker >/dev/null 2>&1; then
-	step "Installing docker.io"
-	apt-get update -qq || die "apt-get update failed"
-	apt-get install -y -qq docker.io curl || die "docker install failed"
-	systemctl enable --now docker || die "could not start docker"
-fi
-command -v curl >/dev/null 2>&1 || apt-get install -y -qq curl || true
-if ! docker compose version >/dev/null 2>&1; then
-	# docker-compose-plugin is only in Docker's own repo, so install the
-	# pinned standalone plugin binary.
-	step "Installing docker compose plugin"
-	COMPOSE_VER=v2.27.1
-	mkdir -p /usr/local/lib/docker/cli-plugins
-	curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VER/docker-compose-linux-$(uname -m)" \
-		-o /usr/local/lib/docker/cli-plugins/docker-compose || die "compose download failed"
-	chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-fi
+ensure_docker
 
 step "Writing stack to $P"
 # Data dirs keep normal permissions: the containers' entrypoints chown
@@ -150,6 +155,20 @@ step "Pulling images"
 docker compose pull --quiet 2>&1 || die "image pull failed"
 # Bring down any previous stack first so a redeploy releases its ports.
 docker compose down --remove-orphans >/dev/null 2>&1 || true
+# A restored backup carries the database as a dump (db-data was left out
+# of the snapshot): load it into a fresh MariaDB before Nextcloud starts.
+if [ -f "$P/db-dump/nextcloud.sql" ] && [ -z "$(ls -A "$P/db-data" 2>/dev/null)" ]; then
+	step "Loading the database dump from the backup"
+	docker compose up -d db 2>&1 || die "could not start the database"
+	for _ in $(seq 1 60); do
+		[ "$(docker inspect -f '{{.State.Health.Status}}' "$NAME-db" 2>/dev/null)" = healthy ] && break
+		sleep 2
+	done
+	docker compose exec -T db sh -c 'exec mariadb -uroot -p"$(cat /run/secrets/db_root_password)"' \
+		<"$P/db-dump/nextcloud.sql" 2>&1 || die "database import failed"
+	rm -rf -- "$P/db-dump"
+	echo "Database restored."
+fi
 step "Starting services"
 docker compose up -d 2>&1 || die "docker compose up failed"
 echo "PROVISIONED_OK"
@@ -164,6 +183,7 @@ done
 if [ "$ready" != 1 ]; then
 	echo "WARNING: Nextcloud did not report installed within 10 minutes; skipping Euro-Office wiring"
 	cm post_install failed
+	finish
 	exit 0
 fi
 
@@ -212,4 +232,5 @@ if [ "$fail" = 0 ]; then
 else
 	cm post_install failed
 fi
+finish
 echo "POST_INSTALL_OK"

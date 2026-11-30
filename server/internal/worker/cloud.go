@@ -27,17 +27,23 @@ const (
 //     tenant never stays "provisioning" forever;
 //   - queue a health sweep per server that hosts running tenants, at the
 //     tenant's configured interval, through the server's agent;
+//   - advance migrations with no task in flight (queued ones waiting for
+//     a slot, and any whose follow-up the gateway couldn't start);
+//   - queue backups that are due under each tenant's policy;
 //   - prune old health history.
 func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
+	var created []cloud.Task
 	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		cmds, err := store.ListUnappliedFinishedCloudTasks(ctx, tx, cloudApplyBatch)
 		if err != nil {
 			return err
 		}
 		for _, c := range cmds {
-			if err := cloud.ApplyResult(ctx, tx, tenantID, c); err != nil {
+			more, err := cloud.ApplyResult(ctx, tx, w.Box, tenantID, c)
+			if err != nil {
 				return fmt.Errorf("apply %s: %w", c, err)
 			}
+			created = append(created, more...)
 		}
 		return nil
 	})
@@ -45,7 +51,31 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		return err
 	}
 
-	var created []cloud.Task
+	if w.Box != nil {
+		err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+			ids, err := store.ListIdleCloudMigrations(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				more, err := cloud.AdvanceMigration(ctx, tx, w.Box, tenantID, id)
+				if err != nil {
+					return fmt.Errorf("advance migration %s: %w", id, err)
+				}
+				created = append(created, more...)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		more, err := w.scheduleCloudBackups(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		created = append(created, more...)
+	}
+
 	err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		set, err := store.GetCloudSettings(ctx, tx)
 		if err != nil {
@@ -116,4 +146,51 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		}
 	}
 	return nil
+}
+
+// scheduleCloudBackups queues a backup task for every tenant whose policy
+// says one is due, on the tenant's current server. Tenants in the middle
+// of a migration or another task, or whose server is offline, wait.
+func (w *Worker) scheduleCloudBackups(ctx context.Context, tenantID uuid.UUID) ([]cloud.Task, error) {
+	var created []cloud.Task
+	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		due, err := store.ListBackupSchedules(ctx, tx)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		for _, d := range due {
+			if d.Running || (d.Status != "running" && d.Status != "stopped") {
+				continue
+			}
+			if !cloud.BackupDue(d.Policy, d.LastStarted, now) {
+				continue
+			}
+			cs, err := store.GetCloudServer(ctx, tx, d.ServerID)
+			if err != nil {
+				return err
+			}
+			if cs.DeviceStatus != "active" || cs.DeviceLastSeen == nil || time.Since(*cs.DeviceLastSeen) > cloudOnlineWindow {
+				continue
+			}
+			// A savepoint per tenant: one that can't be queued must not
+			// abort the others.
+			sp, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			t, err := cloud.StartBackup(ctx, sp, w.Box, tenantID, d.CloudTenantID, nil, "schedule")
+			if err != nil {
+				_ = sp.Rollback(ctx)
+				w.Log.Warn("cloud backup not queued", "cloud_tenant_id", d.CloudTenantID, "error", err)
+				continue
+			}
+			if err := sp.Commit(ctx); err != nil {
+				return err
+			}
+			created = append(created, t)
+		}
+		return nil
+	})
+	return created, err
 }

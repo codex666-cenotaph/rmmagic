@@ -118,8 +118,13 @@ type cloudTenantJSON struct {
 	ActiveTaskID     *uuid.UUID               `json:"active_task_id"`
 	ActiveTaskStatus *string                  `json:"active_task_status"`
 	Health           *store.CloudTenantHealth `json:"health"`
-	CreatedAt        time.Time                `json:"created_at"`
-	UpdatedAt        time.Time                `json:"updated_at"`
+	BackupPolicyID   *uuid.UUID               `json:"backup_policy_id"`
+	LastBackup       *store.CloudBackup       `json:"last_backup"`
+	// Active move/copy touching this tenant, if any.
+	MigrationID    *uuid.UUID `json:"migration_id"`
+	MigrationStage *string    `json:"migration_stage"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func toCloudTenantJSON(t store.CloudTenant, publicHost string, h *store.CloudTenantHealth) cloudTenantJSON {
@@ -132,7 +137,48 @@ func toCloudTenantJSON(t store.CloudTenant, publicHost string, h *store.CloudTen
 		DataPath:      t.DataPath, Status: t.Status, ProvisionLog: t.ProvisionLog, LastError: t.LastError,
 		MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 		ActiveTaskID: t.ActiveJobID, ActiveTaskStatus: t.ActiveJobState, Health: h,
-		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		BackupPolicyID: t.BackupPolicyID,
+		CreatedAt:      t.CreatedAt, UpdatedAt: t.UpdatedAt,
+	}
+}
+
+// tenantExtras fills the backup and migration summary of tenant rows.
+type tenantExtras struct {
+	backups    map[uuid.UUID]store.CloudBackup
+	migrations map[uuid.UUID]store.CloudMigration
+}
+
+func loadTenantExtras(ctx context.Context, tx pgx.Tx) (tenantExtras, error) {
+	var x tenantExtras
+	var err error
+	if x.backups, err = store.LatestCloudBackups(ctx, tx); err != nil {
+		return x, err
+	}
+	migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 500)
+	if err != nil {
+		return x, err
+	}
+	x.migrations = map[uuid.UUID]store.CloudMigration{}
+	for _, m := range migs {
+		if !m.Active() {
+			continue
+		}
+		for _, id := range []*uuid.UUID{m.CloudTenantID, m.TargetTenantID} {
+			if id != nil {
+				x.migrations[*id] = m
+			}
+		}
+	}
+	return x, nil
+}
+
+func (x tenantExtras) apply(j *cloudTenantJSON) {
+	if b, ok := x.backups[j.ID]; ok {
+		j.LastBackup = &b
+	}
+	if m, ok := x.migrations[j.ID]; ok {
+		id, st := m.ID, m.Stage
+		j.MigrationID, j.MigrationStage = &id, &st
 	}
 }
 
@@ -301,7 +347,7 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 				}
 			case "stopped":
 				tenants["stopped"]++
-			case "provisioning", "pending", "starting", "stopping", "deprovisioning":
+			case "provisioning", "pending", "starting", "stopping", "deprovisioning", "migrating", "restoring":
 				tenants["provisioning"]++
 			case "error":
 				tenants["error"]++
@@ -759,6 +805,10 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
+		extras, err := loadTenantExtras(ctx, tx)
+		if err != nil {
+			return err
+		}
 		for _, t := range tenants {
 			host, ok := hosts[t.ServerID]
 			if !ok {
@@ -770,6 +820,7 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 			}
 			j := toCloudTenantJSON(t, host, h)
 			j.ProvisionLog = "" // detail endpoint only
+			extras.apply(&j)
 			out = append(out, j)
 		}
 		return nil
@@ -803,6 +854,11 @@ func (s *Server) handleGetCloudTenant(w http.ResponseWriter, r *http.Request) {
 			h = &v
 		}
 		out = toCloudTenantJSON(t, cs.PublicHost, h)
+		extras, err := loadTenantExtras(ctx, tx)
+		if err != nil {
+			return err
+		}
+		extras.apply(&out)
 		return nil
 	})
 	if err != nil {
@@ -907,6 +963,8 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 			AdminEmail: req.AdminEmail, NextcloudPort: nc, OnlyofficePort: oo, DBPort: db,
 			SecretsSealed: sealed, DataPath: cloud.DataRootFor(cs, set) + "/" + req.Name,
 			MaxUsers: req.MaxUsers, StorageGB: req.StorageGB,
+			// New tenants get the default backup policy, if one is set.
+			BackupPolicyID: set.DefaultBackupPolicyID,
 		}
 		if err := store.CreateCloudTenant(ctx, tx, p.TenantID, nt); err != nil {
 			return err
@@ -932,6 +990,20 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 	}
 	s.deliverCloudTasks(ctx, p.TenantID, []cloud.Task{task})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": ctID, "task_id": task.JobID})
+}
+
+// notMigrating refuses changes to a tenant that is being moved or copied
+// (either end).
+func notMigrating(ctx context.Context, tx pgx.Tx, t store.CloudTenant) error {
+	if t.Status == "migrating" {
+		return errCloudConflict{"the tenant is being moved or copied; wait for it to finish or cancel it"}
+	}
+	if _, err := store.ActiveMigrationOf(ctx, tx, t.ID); err == nil {
+		return errCloudConflict{"the tenant is being copied; wait for it to finish or cancel it"}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 func taskActive(t store.CloudTenant) bool {
@@ -980,6 +1052,9 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 		}
 		if taskActive(t) {
 			return errCloudConflict{"another task is still running for this tenant"}
+		}
+		if err := notMigrating(ctx, tx, t); err != nil {
+			return err
 		}
 		if t.Status == "deprovisioned" && req.Action != "redeploy" {
 			return errCloudConflict{"tenant is deprovisioned; redeploy it or delete the record"}
@@ -1031,6 +1106,9 @@ func (s *Server) handleDeleteCloudTenant(w http.ResponseWriter, r *http.Request)
 		}
 		if taskActive(t) && !force {
 			return errCloudConflict{"a task is still running for this tenant"}
+		}
+		if err := notMigrating(ctx, tx, t); err != nil {
+			return err
 		}
 		if !force && t.Status != "deprovisioned" {
 			return errCloudConflict{"remove (deprovision) the tenant's stack before deleting the record, or force-delete"}
@@ -1121,10 +1199,25 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "health_interval_s must be between 60 and 86400")
 		return
 	}
+	if req.MigrationParallel == 0 {
+		req.MigrationParallel = store.DefaultCloudSettings().MigrationParallel
+	}
+	if req.MigrationParallel < 1 || req.MigrationParallel > 10 {
+		writeError(w, http.StatusBadRequest, "migration_parallel must be between 1 and 10")
+		return
+	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		// Settings are tenant-wide: changing them needs a tenant-wide grant.
 		if !p.HasTenantWide(auth.PermCloudManage) {
 			return auth.ErrForbidden
+		}
+		if req.DefaultBackupPolicyID != nil {
+			if _, err := store.GetBackupPolicy(ctx, tx, *req.DefaultBackupPolicyID); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return errBadRequest{"unknown default backup policy"}
+				}
+				return err
+			}
 		}
 		if err := store.SaveCloudSettings(ctx, tx, p.TenantID, req); err != nil {
 			return err
@@ -1137,8 +1230,7 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if err != nil {
-		writeStoreError(w, err)
+	if s.writeCloudTxError(w, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

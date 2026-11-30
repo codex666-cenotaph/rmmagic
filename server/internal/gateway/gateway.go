@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
@@ -42,6 +43,10 @@ type Gateway struct {
 	Store    *store.Store
 	Registry *Registry
 	Log      *slog.Logger
+	// Box (the master key), when set, lets a CloudManager migration step
+	// start its next task as soon as the result arrives; without it the
+	// worker advances migrations on its tick.
+	Box *secrets.Box
 	// InsecureAllowed permits non-TLS upgrades (dev only).
 }
 
@@ -228,6 +233,7 @@ func (g *Gateway) handleCommandResult(ctx context.Context, tenantID uuid.UUID, r
 		finishedAt = res.FinishedAt.AsTime()
 	}
 
+	var followUps []cloud.Task
 	if err := g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		if err := store.CompleteJob(ctx, tx, res.CommandId, statusStr, output, exitCode, startedAt, finishedAt); err != nil {
 			return err
@@ -238,10 +244,22 @@ func (g *Gateway) handleCommandResult(ctx context.Context, tenantID uuid.UUID, r
 			return err
 		}
 		// CloudManager tasks: apply the outcome (tenant status, server
-		// facts, health history). No-op for other jobs.
-		return cloud.ApplyResult(ctx, tx, tenantID, res.CommandId)
+		// facts, health history, migration steps). No-op for other jobs.
+		var err error
+		followUps, err = cloud.ApplyResult(ctx, tx, g.Box, tenantID, res.CommandId)
+		return err
 	}); err != nil {
 		g.Log.Error("complete job failed", "command_id", res.CommandId, "error", err)
+		return
+	}
+	for _, t := range followUps {
+		if g.DispatchJob(ctx, tenantID, t.DeviceID, t.JobID, t.CommandID) {
+			if err := g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+				return store.MarkJobSent(ctx, tx, t.JobID)
+			}); err != nil {
+				g.Log.Warn("mark job sent failed", "job_id", t.JobID, "error", err)
+			}
+		}
 	}
 }
 

@@ -27,7 +27,7 @@ if [ -z "${CM_UNSANDBOXED:-}" ] && [ "$(id -u)" = 0 ]; then
 			# shellcheck disable=SC2086
 			[ -n "$_vars" ] && declare -p $_vars
 			cat "$0"
-		} | systemd-run --pipe --wait --collect --quiet -p RuntimeMaxSec=3600 /bin/bash -s
+		} | systemd-run --pipe --wait --collect --quiet -p "RuntimeMaxSec=${RMM_PARAM_CM_RUNTIME_S:-3600}" /bin/bash -s
 		exit $?
 	fi
 fi
@@ -59,4 +59,163 @@ existing_ancestor() {
 	local p="$1"
 	while [ ! -e "$p" ] && [ "$p" != "/" ]; do p=$(dirname "$p"); done
 	printf '%s' "$p"
+}
+
+# Install packages with whatever package manager the host has.
+ensure_pkg() { # command package...
+	local cmd="$1"
+	shift
+	command -v "$cmd" >/dev/null 2>&1 && return 0
+	echo "==> Installing $*"
+	if command -v apt-get >/dev/null 2>&1; then
+		apt-get update -qq >/dev/null 2>&1 || true
+		apt-get install -y -qq "$@" >/dev/null || die "could not install $*"
+	elif command -v dnf >/dev/null 2>&1; then
+		dnf install -y -q "$@" >/dev/null || die "could not install $*"
+	elif command -v yum >/dev/null 2>&1; then
+		yum install -y -q "$@" >/dev/null || die "could not install $*"
+	else
+		die "$cmd is missing and no supported package manager was found"
+	fi
+	command -v "$cmd" >/dev/null 2>&1 || die "$cmd still missing after installing $*"
+}
+
+# Docker engine + compose plugin.
+ensure_docker() {
+	if ! command -v docker >/dev/null 2>&1; then
+		echo "==> Installing docker.io"
+		apt-get update -qq || die "apt-get update failed"
+		apt-get install -y -qq docker.io curl || die "docker install failed"
+		systemctl enable --now docker || die "could not start docker"
+	fi
+	command -v curl >/dev/null 2>&1 || apt-get install -y -qq curl || true
+	if ! docker compose version >/dev/null 2>&1; then
+		# docker-compose-plugin is only in Docker's own repo, so install the
+		# pinned standalone plugin binary.
+		echo "==> Installing docker compose plugin"
+		local ver=v2.27.1
+		mkdir -p /usr/local/lib/docker/cli-plugins
+		curl -fsSL "https://github.com/docker/compose/releases/download/$ver/docker-compose-linux-$(uname -m)" \
+			-o /usr/local/lib/docker/cli-plugins/docker-compose || die "compose download failed"
+		chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+	fi
+}
+
+# Is the tenant stack in $1 running (any container up)?
+stack_running() {
+	[ -f "$1/docker-compose.yml" ] || return 1
+	[ -n "$(cd "$1" && docker compose ps -q --status running 2>/dev/null)" ]
+}
+
+# Remove a migration's one-off SSH key and its forced-command wrapper.
+revoke_migration_key() {
+	local id="$1" ak=/root/.ssh/authorized_keys
+	case "$id" in *[!0-9a-f-]*|"") die "bad migration id" ;; esac
+	if [ -f "$ak" ] && grep -q "rmmagic-migrate-$id" "$ak"; then
+		grep -v "rmmagic-migrate-$id" "$ak" >"$ak.rmmagic.tmp" || true
+		cat "$ak.rmmagic.tmp" >"$ak"
+		rm -f "$ak.rmmagic.tmp"
+		echo "Transfer key revoked."
+	fi
+	rm -f "/usr/local/lib/rmmagic/migrate-$id.sh"
+}
+
+# Exit cleanups: on_exit "cmd" queues a command, run in reverse order when
+# the script exits (success or die).
+_cm_cleanups=()
+on_exit() { _cm_cleanups+=("$1"); }
+_cm_run_cleanups() {
+	local i
+	for ((i = ${#_cm_cleanups[@]} - 1; i >= 0; i--)); do eval "${_cm_cleanups[$i]}" || true; done
+}
+trap _cm_run_cleanups EXIT
+
+# --- restic (backups) ---
+# Destination parameters: BACKUP_KIND (local|sftp|s3), BACKUP_REPO (restic
+# repository string), SECRET_RESTIC_PASSWORD; sftp: BACKUP_SSH_TARGET
+# (user@host), BACKUP_SSH_PORT, SECRET_BACKUP_SSH_KEY; s3: BACKUP_S3_REGION,
+# SECRET_AWS_ACCESS_KEY_ID, SECRET_AWS_SECRET_ACCESS_KEY.
+RESTIC_VERSION=0.17.3
+
+# A restic problem: reported as CM:restic_error (the caller decides if it
+# is fatal) and on stderr for the log.
+rerr() { echo "restic: $*" >&2; cm restic_error "$*"; }
+
+ensure_restic() {
+	command -v restic >/dev/null 2>&1 && return 0
+	echo "==> Installing restic"
+	if command -v apt-get >/dev/null 2>&1; then
+		apt-get install -y -qq restic >/dev/null 2>&1 ||
+			{ apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq restic >/dev/null 2>&1; } || true
+	fi
+	command -v restic >/dev/null 2>&1 && return 0
+	local a
+	case "$(uname -m)" in
+		x86_64) a=amd64 ;;
+		aarch64 | arm64) a=arm64 ;;
+		*) rerr "no restic build for $(uname -m)"; return 1 ;;
+	esac
+	command -v bunzip2 >/dev/null 2>&1 || { rerr "bunzip2 missing"; return 1; }
+	curl -fsSL "https://github.com/restic/restic/releases/download/v$RESTIC_VERSION/restic_${RESTIC_VERSION}_linux_$a.bz2" |
+		bunzip2 >/usr/local/bin/restic.tmp && chmod 755 /usr/local/bin/restic.tmp &&
+		mv /usr/local/bin/restic.tmp /usr/local/bin/restic ||
+		{ rm -f /usr/local/bin/restic.tmp; rerr "could not install restic"; return 1; }
+}
+
+# restic_setup prepares the environment for rs (restic with the
+# destination's options). Returns non-zero (without exiting) on failure.
+RESTIC_OPTS=()
+RESTIC_TMP=""
+restic_setup() {
+	ensure_restic || return 1
+	local d
+	d=$(mktemp -d /tmp/rmmagic-restic.XXXXXX) || return 1
+	chmod 700 "$d"
+	on_exit "rm -rf -- '$d'"
+	RESTIC_TMP="$d"
+	printf '%s' "$(param SECRET_RESTIC_PASSWORD)" >"$d/pw"
+	[ -s "$d/pw" ] || { rerr "no repository password"; return 1; }
+	export RESTIC_PASSWORD_FILE="$d/pw"
+	export RESTIC_REPOSITORY="$(param BACKUP_REPO)"
+	export RESTIC_CACHE_DIR=/var/cache/rmmagic-restic
+	[ -n "$RESTIC_REPOSITORY" ] || { rerr "no repository"; return 1; }
+	RESTIC_OPTS=()
+	case "$(param BACKUP_KIND)" in
+		local)
+			mkdir -p "$(dirname "$RESTIC_REPOSITORY")" 2>/dev/null ||
+				{ rerr "cannot create $(dirname "$RESTIC_REPOSITORY") (is the backup volume mounted?)"; return 1; }
+			;;
+		sftp)
+			printf '%s\n' "$(param SECRET_BACKUP_SSH_KEY)" >"$d/key"
+			chmod 600 "$d/key"
+			mkdir -p /var/lib/rmmagic
+			RESTIC_OPTS=(-o "sftp.command=ssh -i $d/key -p $(param BACKUP_SSH_PORT) -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/var/lib/rmmagic/backup_known_hosts $(param BACKUP_SSH_TARGET) -s sftp")
+			;;
+		s3)
+			export AWS_ACCESS_KEY_ID="$(param SECRET_AWS_ACCESS_KEY_ID)"
+			export AWS_SECRET_ACCESS_KEY="$(param SECRET_AWS_SECRET_ACCESS_KEY)"
+			[ -n "$(param BACKUP_S3_REGION)" ] && export AWS_DEFAULT_REGION="$(param BACKUP_S3_REGION)"
+			;;
+		*) rerr "unknown backup destination kind"; return 1 ;;
+	esac
+	return 0
+}
+
+rs() { restic "${RESTIC_OPTS[@]}" "$@"; }
+
+# The repository exists and opens with our password (created on first use).
+restic_reachable() {
+	local out
+	if out=$(rs cat config 2>&1); then
+		echo "Repository reachable: $RESTIC_REPOSITORY"
+		return 0
+	fi
+	case "$out" in
+		*"does not exist"* | *"no such file"* | *"Is there a repository at"* | *"unable to open config file"*)
+			echo "Initializing repository $RESTIC_REPOSITORY"
+			if out=$(rs init 2>&1); then return 0; fi
+			;;
+	esac
+	rerr "backup destination unreachable: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
+	return 1
 }

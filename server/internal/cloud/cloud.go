@@ -43,27 +43,53 @@ const (
 	ActionStart       = "start"
 	ActionStop        = "stop"
 	ActionDeprovision = "deprovision"
+
+	// Migration (move / copy to another server), see migrate.go.
+	ActionMigratePrepare      = "migrate_prepare"       // target
+	ActionMigrateSync         = "migrate_sync"          // source, live pass
+	ActionMigrateFinal        = "migrate_final"         // source, freeze + delta
+	ActionMigrateFinalize     = "migrate_finalize"      // target, deploy + start
+	ActionMigrateRollback     = "migrate_rollback"      // source, start again
+	ActionMigrateRevoke       = "migrate_revoke"        // target, drop key (+ partial copy)
+	ActionMigrateRemoveSource = "migrate_remove_source" // source, delete old stack
+
+	// Backups, see backup.go.
+	ActionBackup      = "backup"
+	ActionBackupCheck = "backup_check"
+	ActionRestore     = "restore"
 )
 
 type actionSpec struct {
-	file     string
+	files    []string
 	timeoutS int
 	expiry   time.Duration
 }
 
 var actions = map[string]actionSpec{
-	ActionProbe:       {"probe.sh", 60, time.Hour},
-	ActionBrowse:      {"browse.sh", 30, 5 * time.Minute},
-	ActionHealth:      {"health.sh", 180, 10 * time.Minute},
-	ActionCleanup:     {"cleanup.sh", 900, 24 * time.Hour},
-	ActionProvision:   {"provision.sh", 2400, 24 * time.Hour},
-	ActionStart:       {"lifecycle.sh", 300, 24 * time.Hour},
-	ActionStop:        {"lifecycle.sh", 300, 24 * time.Hour},
-	ActionDeprovision: {"deprovision.sh", 900, 24 * time.Hour},
+	ActionProbe:       {[]string{"probe.sh"}, 60, time.Hour},
+	ActionBrowse:      {[]string{"browse.sh"}, 30, 5 * time.Minute},
+	ActionHealth:      {[]string{"health.sh"}, 180, 10 * time.Minute},
+	ActionCleanup:     {[]string{"cleanup.sh"}, 900, 24 * time.Hour},
+	ActionProvision:   {[]string{"provision.sh"}, 2400, 24 * time.Hour},
+	ActionStart:       {[]string{"lifecycle.sh"}, 300, 24 * time.Hour},
+	ActionStop:        {[]string{"lifecycle.sh"}, 300, 24 * time.Hour},
+	ActionDeprovision: {[]string{"deprovision.sh"}, 900, 24 * time.Hour},
+
+	ActionMigratePrepare:      {[]string{"migrate_prepare.sh"}, 1800, 24 * time.Hour},
+	ActionMigrateSync:         {[]string{"migrate_sync.sh"}, 86400, 24 * time.Hour},
+	ActionMigrateFinal:        {[]string{"migrate_sync.sh"}, 86400, 24 * time.Hour},
+	ActionMigrateFinalize:     {[]string{"provision.sh"}, 2400, 24 * time.Hour},
+	ActionMigrateRollback:     {[]string{"lifecycle.sh"}, 300, 7 * 24 * time.Hour},
+	ActionMigrateRevoke:       {[]string{"migrate_revoke.sh"}, 900, 7 * 24 * time.Hour},
+	ActionMigrateRemoveSource: {[]string{"deprovision.sh"}, 900, 7 * 24 * time.Hour},
+
+	ActionBackup:      {[]string{"backup.sh"}, 6 * 3600, 6 * time.Hour},
+	ActionBackupCheck: {[]string{"backup_check.sh"}, 300, time.Hour},
+	ActionRestore:     {[]string{"restore.sh", "provision.sh"}, 6 * 3600, 24 * time.Hour},
 }
 
 // Script returns the full script body for an action: the shared prelude
-// followed by the action's script.
+// followed by the action's script(s).
 func Script(action string) (string, error) {
 	spec, ok := actions[action]
 	if !ok {
@@ -73,11 +99,15 @@ func Script(action string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body, err := scriptFS.ReadFile("scripts/" + spec.file)
-	if err != nil {
-		return "", err
+	out := "#!/usr/bin/env bash\n" + string(common)
+	for _, f := range spec.files {
+		body, err := scriptFS.ReadFile("scripts/" + f)
+		if err != nil {
+			return "", err
+		}
+		out += "\n" + string(body)
 	}
-	return "#!/usr/bin/env bash\n" + string(common) + "\n" + string(body), nil
+	return out, nil
 }
 
 // Task is a created cloud task, ready for delivery.
@@ -117,7 +147,15 @@ func CreateTask(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, srv store.Cl
 	switch action {
 	case ActionStart, ActionStop:
 		params["OP"] = action
+	case ActionMigrateRollback:
+		params["OP"] = ActionStart
+	case ActionMigrateSync:
+		params["MODE"] = "live"
+	case ActionMigrateFinal:
+		params["MODE"] = "final"
 	}
+	// Bounds the transient unit a sandboxed agent re-runs the task in.
+	params["CM_RUNTIME_S"] = fmt.Sprint(spec.timeoutS)
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return Task{}, err

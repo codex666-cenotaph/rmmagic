@@ -161,17 +161,26 @@ func runServe(log *slog.Logger) {
 		st := openStore(ctx, log, envOr("RMM_APP_ROLE", "rmm_app"))
 		defer st.Close()
 
-		var gw *gateway.Gateway
-		if enabled["gateway"] {
-			gw = gateway.New(st, log)
-			mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
-		}
-		if enabled["api"] {
-			box, err := secrets.NewBox(os.Getenv("RMM_MASTER_KEY"))
+		// The master key: required by the API; optional for the gateway and
+		// worker roles, which use it to drive CloudManager migrations and
+		// backups (and webhook signing) when it is present.
+		var box *secrets.Box
+		if k := os.Getenv("RMM_MASTER_KEY"); k != "" || enabled["api"] {
+			var err error
+			box, err = secrets.NewBox(k)
 			if err != nil {
 				log.Error("RMM_MASTER_KEY invalid", "error", err)
 				os.Exit(2)
 			}
+		}
+
+		var gw *gateway.Gateway
+		if enabled["gateway"] {
+			gw = gateway.New(st, log)
+			gw.Box = box
+			mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
+		}
+		if enabled["api"] {
 			cookieSecure := envOr("RMM_COOKIE_SECURE", "true") != "false"
 			srv := api.NewServer(st, box, log, cookieSecure)
 			srv.Gateway = gw
@@ -213,7 +222,9 @@ func runServe(log *slog.Logger) {
 		if enabled["worker"] {
 			// gw is nil when the gateway role runs elsewhere; schedule-fired
 			// jobs then reach agents via reconnect drain instead.
-			go worker.New(st, log, gw).Run(ctx)
+			wk := worker.New(st, log, gw)
+			wk.Box = box
+			go wk.Run(ctx)
 		}
 	}
 

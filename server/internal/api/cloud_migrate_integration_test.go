@@ -1,0 +1,449 @@
+package api
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
+	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
+)
+
+// fakeCloudAgent is an enrolled, connected Linux device whose script
+// commands the test answers by hand.
+type fakeCloudAgent struct {
+	t        *testing.T
+	ctx      context.Context
+	ws       *websocket.Conn
+	deviceID string
+	name     string
+}
+
+type fakeCmd struct {
+	req    *rmmpb.CommandRequest
+	Body   string
+	Params map[string]string
+}
+
+func newFakeCloudAgent(t *testing.T, ctx context.Context, baseURL string, alpha *client, siteID, hostname string) *fakeCloudAgent {
+	t.Helper()
+	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
+		"token": tok["token"].(string), "hostname": hostname, "os": "linux", "arch": "amd64",
+		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+	}, 201)
+	a := &fakeCloudAgent{t: t, ctx: ctx, deviceID: enrolled["device_id"].(string), name: hostname}
+	wsURL := strings.Replace(baseURL, "http://", "ws://", 1) + "/agent/v1/connect"
+	a.ws, _, err = websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := wsRead(t, ctx, a.ws)
+	wsWrite(t, ctx, a.ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
+		DeviceId: a.deviceID, Signature: devicesig.SignChallenge(priv, ch.GetAuthChallenge().GetNonce())}}})
+	wsWrite(t, ctx, a.ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
+		ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: hostname}}})
+	if wsRead(t, ctx, a.ws).GetHelloAck() == nil {
+		t.Fatal("expected hello ack")
+	}
+	return a
+}
+
+// next returns the agent's next script command; marker must appear in
+// the script body (identifies the action).
+func (a *fakeCloudAgent) next(what, marker string) fakeCmd {
+	a.t.Helper()
+	rctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	for {
+		env, err := readEnvelope(rctx, a.ws)
+		if err != nil {
+			a.t.Fatalf("%s: no command for %s: %v", a.name, what, err)
+		}
+		cmd := env.GetCommandRequest()
+		if cmd == nil {
+			continue
+		}
+		var spec struct {
+			Body       string            `json:"body"`
+			Parameters map[string]string `json:"parameters"`
+		}
+		if err := json.Unmarshal(cmd.Spec, &spec); err != nil {
+			a.t.Fatal(err)
+		}
+		if !strings.Contains(spec.Body, marker) {
+			a.t.Fatalf("%s: %s: expected a script containing %q, got params %v", a.name, what, marker, spec.Parameters)
+		}
+		return fakeCmd{req: cmd, Body: spec.Body, Params: spec.Parameters}
+	}
+}
+
+func (a *fakeCloudAgent) reply(c fakeCmd, ok bool, output string) {
+	a.t.Helper()
+	st := rmmpb.CommandStatus_COMMAND_STATUS_SUCCEEDED
+	var code int32
+	if !ok {
+		st = rmmpb.CommandStatus_COMMAND_STATUS_FAILED
+		code = 1
+	}
+	wsWrite(a.t, a.ctx, a.ws, &rmmpb.Envelope{MessageId: "r-" + c.req.CommandId, Payload: &rmmpb.Envelope_CommandResult{
+		CommandResult: &rmmpb.CommandResult{CommandId: c.req.CommandId, Status: st, ExitCode: code, Output: []byte(output)}}})
+}
+
+// testCloudMigrationFlow drives tenant moves/copies and backups across two
+// fake agents: every step must reach the right server's agent with the
+// right parameters, and results must move tenant/migration state.
+func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, siteID string,
+	appStore *store.Store, gw *gateway.Gateway, box *secrets.Box) {
+	ctx := context.Background()
+	gw.Box = box
+	waitFor := func(what string, get func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if get() {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	tenant := func(id string) obj { return alpha.get(t, "/api/v1/cloud/tenants/"+id, 200) }
+	migration := func(id string) obj { return alpha.get(t, "/api/v1/cloud/migrations/"+id, 200) }
+	const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+	src := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "src-box")
+	dst := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "dst-box")
+	srcID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": src.deviceID, "name": "src",
+		"public_host": "src.example.test", "data_root": "/srv/a"}, 201)["id"].(string)
+	src.reply(src.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
+	dstID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": dst.deviceID, "name": "dst",
+		"public_host": "dst.example.test", "data_root": "/srv/b"}, 201)["id"].(string)
+	dst.reply(dst.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
+
+	tn := alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "initech", "display_name": "Initech",
+		"admin_email": "admin@initech.test", "admin_password": "initech-admin-pw", "server_id": srcID}, 201)
+	tid := tn["id"].(string)
+	pc := src.next("provision", "PROVISIONED_OK")
+	dbPass := pc.Params["SECRET_DB_PASSWORD"]
+	src.reply(pc, true, "PROVISIONED_OK\nCM:post_install=ok\n")
+	waitFor("tenant running", func() bool { return tenant(tid)["status"] == "running" })
+
+	// --- backup configuration ---
+	dest := alpha.post(t, "/api/v1/cloud/backup/destinations", obj{"name": "nas", "kind": "local",
+		"config": obj{"path": "/mnt/backups/"}}, 201)
+	destID := dest["id"].(string)
+	alpha.post(t, "/api/v1/cloud/backup/destinations", obj{"name": "bad", "kind": "local",
+		"config": obj{"path": "/mnt/../etc"}}, 400)
+	sftp := alpha.post(t, "/api/v1/cloud/backup/destinations", obj{"name": "offsite", "kind": "sftp",
+		"config": obj{"host": "backup.example.test", "user": "rmm", "path": "/backups"}}, 201)
+	if !strings.HasPrefix(sftp["public_key"].(string), "ssh-ed25519 ") {
+		t.Fatalf("sftp destination should get a generated key: %v", sftp)
+	}
+	pol := alpha.post(t, "/api/v1/cloud/backup/policies", obj{"name": "nightly", "destination_id": destID,
+		"interval_hours": 24, "run_at_hour": 2, "keep_last": 3, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 0,
+		"enabled": true}, 201)
+	polID := pol["id"].(string)
+	alpha.req(t, "DELETE", "/api/v1/cloud/backup/destinations/"+destID, nil, 409) // used by a policy
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+tid+"/backup-policy", obj{"policy_id": polID}, 200)
+	alpha.req(t, "DELETE", "/api/v1/cloud/backup/policies/"+polID, nil, 409) // used by a tenant
+	beta.get(t, "/api/v1/cloud/backup/destinations", 200)
+	if n := len(beta.get(t, "/api/v1/cloud/backup/destinations", 200)["destinations"].([]any)); n != 0 {
+		t.Fatalf("beta sees %d destinations", n)
+	}
+	pw := alpha.post(t, "/api/v1/cloud/backup/destinations/"+destID+"/reveal-password", obj{}, 200)["repo_password"].(string)
+	if len(pw) != 40 {
+		t.Fatalf("generated repo password length %d", len(pw))
+	}
+
+	// Reachability check from the target server.
+	alpha.post(t, "/api/v1/cloud/backup/destinations/"+destID+"/test", obj{"server_id": dstID}, 202)
+	chk := dst.next("backup check", "CHECK_OK")
+	if chk.Params["BACKUP_REPO"] != "/mnt/backups/.rmmagic-reachability" || chk.Params["SECRET_RESTIC_PASSWORD"] != pw {
+		t.Fatalf("check params: %v", chk.Params)
+	}
+	dst.reply(chk, true, "CM:reachable=1\nCHECK_OK\n")
+	waitFor("reachability recorded", func() bool {
+		ds := alpha.get(t, "/api/v1/cloud/backup/destinations", 200)["destinations"].([]any)
+		for _, d := range ds {
+			d := d.(map[string]any)
+			if d["id"] == destID {
+				r := d["reachability"].([]any)
+				return len(r) == 1 && r[0].(map[string]any)["ok"] == true
+			}
+		}
+		return false
+	})
+
+	// Manual backup on the tenant's server.
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backup", obj{}, 202)
+	bk := src.next("backup", "BACKUP_OK")
+	repo := "/mnt/backups/initech-" + tid[:8]
+	if bk.Params["BACKUP_REPO"] != repo || bk.Params["HOST_TAG"] != tid || bk.Params["KEEP_DAILY"] != "7" ||
+		bk.Params["DATA_PATH"] != "/srv/a/initech" {
+		t.Fatalf("backup params: %v", bk.Params)
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backup", obj{}, 409) // one at a time
+	snap := "4f1c2a9be0d55d2c8a6a1f0e2d3c4b5a6978877665544332211000ffeeddccbb"
+	src.reply(bk, true, "CM:consistency=dump\nCM:snapshot="+snap+"\nCM:added_bytes=1048576\nCM:total_bytes=5242880\n"+
+		"CM:snap="+snap+"|2026-11-30T02:00:05.123456789Z\nBACKUP_OK\n")
+	var backupID string
+	waitFor("backup recorded", func() bool {
+		bs := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any)
+		if len(bs) != 1 {
+			return false
+		}
+		b := bs[0].(map[string]any)
+		backupID, _ = b["id"].(string)
+		return b["status"] == "succeeded" && b["snapshot_id"] == snap && b["total_bytes"] == float64(5242880)
+	})
+	if lb, _ := tenant(tid)["last_backup"].(map[string]any); lb == nil || lb["snapshot_id"] != snap {
+		t.Fatalf("tenant last_backup = %v", lb)
+	}
+
+	// --- move src → dst ---
+	alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 409)
+	mv := alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": dstID, "mode": "move"}, 202)
+	migID := mv["migration_ids"].([]any)[0].(string)
+	if tenant(tid)["status"] != "migrating" {
+		t.Fatal("moving tenant must be 'migrating'")
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "stop"}, 409)
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+tid+"?force=true", nil, 409)
+	alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": dstID, "mode": "copy"}, 409)
+
+	prep := dst.next("prepare", "PREPARE_OK")
+	if prep.Params["DATA_PATH"] != "/srv/b/initech" || prep.Params["MIGRATION_ID"] != migID ||
+		!strings.HasPrefix(prep.Params["AUTH_KEY"], "ssh-ed25519 ") || prep.Params["BACKUP_REPO"] != repo {
+		t.Fatalf("prepare params: %v", prep.Params)
+	}
+	if strings.Contains(prep.Params["AUTH_KEY"], "PRIVATE") {
+		t.Fatal("prepare must only get the public key")
+	}
+	dst.reply(prep, true, "CM:ssh_port=2222\nCM:host_key="+hostKey+"\nCM:backup_ok=1\nPREPARE_OK\n")
+
+	sync := src.next("live sync", "SYNC_OK")
+	if sync.Params["MODE"] != "live" || sync.Params["TARGET_HOST"] != "dst.example.test" || sync.Params["TARGET_PORT"] != "2222" ||
+		sync.Params["TARGET_PATH"] != "/srv/b/initech" || sync.Params["HOST_KEY"] != hostKey ||
+		!strings.Contains(sync.Params["SECRET_SSH_KEY"], "OPENSSH PRIVATE KEY") || sync.Params["WAS_RUNNING"] != "1" {
+		t.Fatalf("sync params: %v", sync.Params)
+	}
+	if m := migration(migID); m["stage"] != "sync" || m["status"] != "running" {
+		t.Fatalf("migration during sync: %v", m)
+	}
+	// A slow pass asks for another live pass before freezing.
+	src.reply(sync, true, "CM:pass_seconds=300\nCM:bytes=1000000\nSYNC_OK\n")
+	sync2 := src.next("live sync 2", "SYNC_OK")
+	src.reply(sync2, true, "CM:pass_seconds=4\nCM:bytes=2000\nSYNC_OK\n")
+
+	final := src.next("final sync", "FINAL_SYNC_OK")
+	if final.Params["MODE"] != "final" || final.Params["KIND"] != "move" {
+		t.Fatalf("final params: %v", final.Params)
+	}
+	alpha.post(t, "/api/v1/cloud/migrations/"+migID+"/cancel", obj{}, 409) // frozen: too late
+	src.reply(final, true, fmt.Sprintf("CM:frozen_at=%d\nCM:bytes=300\nFINAL_SYNC_OK\n", time.Now().Unix()))
+
+	fin := dst.next("finalize", "PROVISIONED_OK")
+	if fin.Params["MIGRATION_ID"] != migID || fin.Params["PUBLIC_HOST"] != "dst.example.test" ||
+		fin.Params["DATA_PATH"] != "/srv/b/initech" || fin.Params["NC_PORT"] != "8100" ||
+		fin.Params["SECRET_DB_PASSWORD"] != dbPass || fin.Params["STOP_AFTER"] != "" {
+		t.Fatalf("finalize params: %v", fin.Params)
+	}
+	dst.reply(fin, true, "PROVISIONED_OK\nCM:post_install=ok\nPOST_INSTALL_OK\n")
+	waitFor("move done", func() bool { return migration(migID)["status"] == "succeeded" })
+	moved := tenant(tid)
+	if moved["server_id"] != dstID || moved["status"] != "running" || moved["data_path"] != "/srv/b/initech" ||
+		moved["nextcloud_url"] != "http://dst.example.test:8100" || moved["backup_policy_id"] != polID {
+		t.Fatalf("moved tenant: %v", moved)
+	}
+	m := migration(migID)
+	if m["transferred_bytes"] != float64(1002300) || m["downtime_seconds"] == nil || m["live_passes"] != float64(2) {
+		t.Fatalf("migration record: %v", m)
+	}
+	// The private transfer key is gone everywhere once applied.
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE parameters::text LIKE '%PRIVATE KEY%'`).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%d jobs still hold the transfer key", n)
+		}
+		var sealed []byte
+		if err := tx.QueryRow(ctx, `SELECT ssh_key_sealed FROM cloud_migrations WHERE id = $1`, migID).Scan(&sealed); err != nil {
+			return err
+		}
+		if sealed != nil {
+			return fmt.Errorf("sealed transfer key kept after the migration")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Backups now run on the new server, into the same repository.
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backup", obj{}, 202)
+	bk2 := dst.next("backup on target", "BACKUP_OK")
+	if bk2.Params["BACKUP_REPO"] != repo || bk2.Params["DATA_PATH"] != "/srv/b/initech" {
+		t.Fatalf("post-move backup params: %v", bk2.Params)
+	}
+	dst.reply(bk2, false, "ERROR: backup destination unreachable\nCM:restic_error=connection refused\n")
+	waitFor("failed backup recorded", func() bool {
+		bs := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any)
+		return len(bs) == 2 && bs[0].(map[string]any)["status"] == "failed" &&
+			strings.Contains(fmt.Sprint(bs[0].(map[string]any)["error"]), "connection refused")
+	})
+
+	// --- restore the first snapshot in place ---
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/restore", obj{"backup_id": backupID}, 202)
+	rs := dst.next("restore", "RESTORE_DONE")
+	if rs.Params["SNAPSHOT"] != snap || rs.Params["BACKUP_REPO"] != repo || rs.Params["NC_PORT"] != "8100" {
+		t.Fatalf("restore params: %v", rs.Params)
+	}
+	if !strings.Contains(rs.Body, "PROVISIONED_OK") {
+		t.Fatal("restore must redeploy the stack afterwards")
+	}
+	if tenant(tid)["status"] != "restoring" {
+		t.Fatal("tenant must be 'restoring'")
+	}
+	dst.reply(rs, true, "CM:restored="+snap+"\nPROVISIONED_OK\nCM:post_install=ok\nPOST_INSTALL_OK\n")
+	waitFor("restored", func() bool { return tenant(tid)["status"] == "running" })
+
+	// --- copy dst → src with manual cutover, copy left stopped ---
+	cp := alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID,
+		"mode": "copy", "auto_cutover": false, "target_names": obj{tid: "initech-dr"}}, 202)
+	cpID := cp["migration_ids"].([]any)[0].(string)
+	cm := migration(cpID)
+	copyID := cm["target_tenant_id"].(string)
+	if c := tenant(copyID); c["name"] != "initech-dr" || c["status"] != "migrating" || c["server_id"] != srcID {
+		t.Fatalf("copy record: %v", c)
+	}
+	if tenant(tid)["status"] != "running" {
+		t.Fatal("a copy must leave the source running")
+	}
+	prep = src.next("copy prepare", "PREPARE_OK")
+	if prep.Params["DATA_PATH"] != "/srv/a/initech-dr" || prep.Params["BACKUP_KIND"] != "" {
+		t.Fatalf("copy prepare params: %v", prep.Params)
+	}
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nPREPARE_OK\n")
+	sync = dst.next("copy sync", "SYNC_OK")
+	dst.reply(sync, true, "CM:pass_seconds=3\nCM:bytes=10\nSYNC_OK\n")
+	waitFor("copy ready", func() bool { return migration(cpID)["stage"] == "ready" })
+	alpha.post(t, "/api/v1/cloud/migrations/"+cpID+"/cutover", obj{}, 202)
+	sync = dst.next("copy sync at cutover", "SYNC_OK")
+	dst.reply(sync, true, "CM:pass_seconds=1\nCM:bytes=5\nSYNC_OK\n")
+	final = dst.next("copy final", "FINAL_SYNC_OK")
+	if final.Params["KIND"] != "copy" {
+		t.Fatalf("copy final params: %v", final.Params)
+	}
+	now := time.Now().Unix()
+	dst.reply(final, true, fmt.Sprintf("CM:frozen_at=%d\nCM:unfrozen_at=%d\nFINAL_SYNC_OK\n", now, now+2))
+	fin = src.next("copy finalize", "PROVISIONED_OK")
+	if fin.Params["NAME"] != "initech-dr" || fin.Params["STOP_AFTER"] != "1" || fin.Params["SECRET_DB_PASSWORD"] != dbPass {
+		t.Fatalf("copy finalize params: %v", fin.Params)
+	}
+	src.reply(fin, true, "PROVISIONED_OK\nCM:post_install=ok\nCM:stopped=1\nPOST_INSTALL_OK\n")
+	waitFor("copy done", func() bool { return migration(cpID)["status"] == "succeeded" })
+	if c := tenant(copyID); c["status"] != "stopped" || c["backup_policy_id"] != nil {
+		t.Fatalf("finished copy: %v", c)
+	}
+	if d := migration(cpID)["downtime_seconds"]; d != float64(2) {
+		t.Fatalf("copy downtime = %v", d)
+	}
+
+	// --- a move that fails at finalize rolls back to the source ---
+	mv = alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 202)
+	failID := mv["migration_ids"].([]any)[0].(string)
+	prep = src.next("prepare 3", "PREPARE_OK")
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nCM:backup_ok=0\nCM:restic_error=no route to host\nPREPARE_OK\n")
+	sync = dst.next("sync 3", "SYNC_OK")
+	dst.reply(sync, true, "CM:pass_seconds=1\nSYNC_OK\n")
+	final = dst.next("final 3", "FINAL_SYNC_OK")
+	dst.reply(final, true, "FINAL_SYNC_OK\n")
+	fin = src.next("finalize 3", "PROVISIONED_OK")
+	if fin.Params["NC_PORT"] != "8101" { // 8100 is the copy's
+		t.Fatalf("finalize 3 ports: %v", fin.Params)
+	}
+	src.reply(fin, false, "ERROR: docker compose up failed\n")
+	rb := dst.next("rollback", "LIFECYCLE_OK")
+	if rb.Params["OP"] != "start" || rb.Params["DATA_PATH"] != "/srv/b/initech" {
+		t.Fatalf("rollback params: %v", rb.Params)
+	}
+	dst.reply(rb, true, "LIFECYCLE_OK\n")
+	rv := src.next("revoke", "REVOKE_OK")
+	if rv.Params["PURGE"] != "1" || rv.Params["MIGRATION_ID"] != failID || rv.Params["DATA_PATH"] != "/srv/a/initech" {
+		t.Fatalf("revoke params: %v", rv.Params)
+	}
+	src.reply(rv, true, "REVOKE_OK\n")
+	waitFor("move failed", func() bool { return migration(failID)["status"] == "failed" })
+	back := tenant(tid)
+	if back["status"] != "running" || back["server_id"] != dstID || back["backup_policy_id"] != polID ||
+		!strings.Contains(fmt.Sprint(back["last_error"]), "docker compose up failed") {
+		t.Fatalf("tenant after failed move: %v", back)
+	}
+	fm := migration(failID)
+	if fm["failed_stage"] != "finalize" || len(fm["warnings"].([]any)) != 1 {
+		t.Fatalf("failed migration: %v", fm)
+	}
+
+	// --- a queued/early migration can be cancelled ---
+	mv = alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID,
+		"mode": "move", "auto_cutover": false}, 202)
+	cancelID := mv["migration_ids"].([]any)[0].(string)
+	prep = src.next("prepare 4", "PREPARE_OK")
+	alpha.post(t, "/api/v1/cloud/migrations/"+cancelID+"/cancel", obj{}, 202)
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nPREPARE_OK\n")
+	rv = src.next("revoke after cancel", "REVOKE_OK")
+	src.reply(rv, true, "REVOKE_OK\n")
+	waitFor("cancelled", func() bool { return migration(cancelID)["status"] == "cancelled" })
+	if back := tenant(tid); back["status"] != "running" || back["last_error"] != nil {
+		t.Fatalf("tenant after cancel: %v", back)
+	}
+
+	// --- isolation ---
+	beta.get(t, "/api/v1/cloud/migrations/"+migID, 404)
+	if n := len(beta.get(t, "/api/v1/cloud/migrations", 200)["migrations"].([]any)); n != 0 {
+		t.Fatalf("beta sees %d migrations", n)
+	}
+	beta.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 404)
+
+	// --- scheduled backups: the worker queues one when the policy is due ---
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE cloud_backup_policies SET interval_hours = 1, run_at_hour = NULL WHERE id = $1`, polID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE cloud_backups SET started_at = now() - interval '2 hours'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wk := worker.New(appStore, slog.New(slog.NewTextHandler(io.Discard, nil)), gw)
+	wk.Box = box
+	wk.Tick(ctx)
+	for {
+		c := dst.next("scheduled backup", "")
+		if strings.Contains(c.Body, "BACKUP_OK") {
+			dst.reply(c, true, "CM:snapshot=abc\nBACKUP_OK\n")
+			break
+		}
+		dst.reply(c, true, "HEALTH_OK\n") // health sweep from the same tick
+	}
+}

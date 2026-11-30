@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
 func TestParseOutput(t *testing.T) {
@@ -303,5 +306,135 @@ exit 0
 	}
 	if strings.Contains(string(calls), "adminpw") {
 		t.Error("admin password reached a docker command line")
+	}
+}
+
+func TestBackupDue(t *testing.T) {
+	two := 2
+	daily := store.BackupPolicy{IntervalHours: 24, RunAtHour: &two}
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 30, h, m, 0, 0, time.UTC) }
+	ago := func(d time.Duration) *time.Time { v := at(2, 5).Add(-d); return &v }
+	if !BackupDue(daily, nil, at(2, 5)) {
+		t.Fatal("never backed up, in the window: due")
+	}
+	if BackupDue(daily, nil, at(3, 5)) {
+		t.Fatal("outside the run hour: not due")
+	}
+	if !BackupDue(daily, ago(23*time.Hour+50*time.Minute), at(2, 5)) {
+		t.Fatal("yesterday's run started a bit later: still due today")
+	}
+	if BackupDue(daily, ago(30*time.Minute), at(2, 5)) {
+		t.Fatal("ran this hour already: not due")
+	}
+	hourly := store.BackupPolicy{IntervalHours: 6}
+	if BackupDue(hourly, ago(5*time.Hour), at(2, 5)) || !BackupDue(hourly, ago(6*time.Hour), at(2, 5)) {
+		t.Fatal("6-hourly interval misjudged")
+	}
+}
+
+func TestDestinations(t *testing.T) {
+	c := DestConfig{Path: "/mnt/backups/", Host: "ignored"}
+	if msg := ValidateDest(DestLocal, &c); msg != "" || c.Path != "/mnt/backups" || c.Host != "" {
+		t.Fatalf("local: %q %+v", msg, c)
+	}
+	c = DestConfig{Host: "nas.example.test", User: "rmm", Path: "/srv/restic"}
+	if msg := ValidateDest(DestSFTP, &c); msg != "" || c.Port != 22 {
+		t.Fatalf("sftp: %q %+v", msg, c)
+	}
+	if got := repoFor(DestSFTP, c, "acme-1234abcd"); got != "sftp:rmm@nas.example.test:/srv/restic/acme-1234abcd" {
+		t.Fatalf("sftp repo = %q", got)
+	}
+	c = DestConfig{Bucket: "rmm-backups", Prefix: "/cloud/", Region: "eu-central-1"}
+	if msg := ValidateDest(DestS3, &c); msg != "" {
+		t.Fatalf("s3: %q", msg)
+	}
+	if got := repoFor(DestS3, c, "acme-1234abcd"); got != "s3:https://s3.amazonaws.com/rmm-backups/cloud/acme-1234abcd" {
+		t.Fatalf("s3 repo = %q", got)
+	}
+	for _, bad := range []struct {
+		kind string
+		c    DestConfig
+	}{
+		{DestLocal, DestConfig{Path: "/mnt/../etc"}},
+		{DestSFTP, DestConfig{Host: "h;rm", User: "rmm", Path: "/x"}},
+		{DestSFTP, DestConfig{Host: "h", User: "-oProxyCommand=x", Path: "/x"}},
+		{DestS3, DestConfig{Bucket: "B@d"}},
+		{DestS3, DestConfig{Bucket: "ok-bucket", Prefix: "a/../b"}},
+		{"ftp", DestConfig{}},
+	} {
+		c := bad.c
+		if ValidateDest(bad.kind, &c) == "" {
+			t.Errorf("accepted %s %+v", bad.kind, bad.c)
+		}
+	}
+}
+
+func TestSSHKeys(t *testing.T) {
+	priv, pub, err := NewSSHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(priv, "OPENSSH PRIVATE KEY") || !strings.HasPrefix(pub, "ssh-ed25519 ") {
+		t.Fatalf("key pair: %q / %q", priv[:40], pub)
+	}
+	derived, err := PublicKeyOf(priv)
+	if err != nil || derived != pub {
+		t.Fatalf("PublicKeyOf = %q, %v; want %q", derived, err, pub)
+	}
+	if _, err := PublicKeyOf("not a key"); err == nil {
+		t.Fatal("garbage accepted as a key")
+	}
+	if !validHostKey(pub) || validHostKey("ssh-rsa AAAA") || validHostKey(pub+" x") {
+		t.Fatal("validHostKey")
+	}
+}
+
+// Revoke only purges a folder this migration created (marker matches).
+func TestMigrateRevokeScript(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "acme")
+	if err := os.MkdirAll(filepath.Join(p, "nextcloud-data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0b6e2f3a-1111-4222-8333-944445555666"
+	params := map[string]string{"NAME": "acme", "DATA_PATH": p, "MIGRATION_ID": id, "PURGE": "1"}
+	if err := os.WriteFile(filepath.Join(p, ".rmmagic-migration"), []byte("other-migration"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runScript(t, ActionMigrateRevoke, params)
+	if err != nil || !strings.Contains(out, "Leaving") {
+		t.Fatalf("foreign folder: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("a folder of another migration was removed")
+	}
+	if err := os.WriteFile(filepath.Join(p, ".rmmagic-migration"), []byte(id), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runScript(t, ActionMigrateRevoke, params)
+	if err != nil || !strings.Contains(out, "REVOKE_OK") {
+		t.Fatalf("revoke: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("partial copy not purged")
+	}
+	params["MIGRATION_ID"] = "../../etc"
+	if out, err := runScript(t, ActionMigrateRevoke, params); err == nil {
+		t.Fatalf("bad migration id accepted:\n%s", out)
+	}
+}
+
+// Transfer scripts refuse parameters that could become ssh options or
+// break out of the authorized_keys line.
+func TestMigrationScriptsRefuseBadInput(t *testing.T) {
+	out, err := runScript(t, ActionMigrateSync, map[string]string{"NAME": "acme", "DATA_PATH": "/srv/x/acme",
+		"MODE": "live", "TARGET_PATH": "/srv/b/acme", "TARGET_HOST": "-oProxyCommand=id", "TARGET_PORT": "22"})
+	if err == nil || !strings.Contains(out, "bad target host") {
+		t.Fatalf("option-like target host accepted:\n%s", out)
+	}
+	out, err = runScript(t, ActionMigratePrepare, map[string]string{"NAME": "acme", "DATA_PATH": "/srv/x/acme",
+		"MIGRATION_ID": "0b6e2f3a-1111-4222-8333-944445555666", "AUTH_KEY": "ssh-ed25519 AAAA\" evil"})
+	if err == nil || !strings.Contains(out, "bad transfer key") {
+		t.Fatalf("bad transfer key accepted:\n%s", out)
 	}
 }
