@@ -84,6 +84,11 @@ func Run(ctx context.Context, st *store.Store, in Input) (uuid.UUID, error) {
 			string(auth.ScopeTenant), nil); err != nil {
 			return fmt.Errorf("assign owner role: %w", err)
 		}
+		// The first tenant on an installation operates it: its Owners
+		// manage platform-wide settings (domain & HTTPS).
+		if err := store.ClaimPlatformOperator(ctx, tx, tenantID); err != nil {
+			return fmt.Errorf("claim platform operator: %w", err)
+		}
 		return store.InsertAudit(ctx, tx, tenantID, store.AuditEntry{
 			ActorType: "system", Action: "tenant.bootstrap",
 		})

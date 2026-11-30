@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,6 +126,29 @@ func TestAPIIntegration(t *testing.T) {
 	if n := len(beta.get(t, "/api/v1/customers", 200)["customers"].([]any)); n != 0 {
 		t.Fatalf("beta must see 0 customers, got %d", n)
 	}
+	// --- platform domain & HTTPS: operator tenant (alpha, bootstrapped
+	// first) only ---
+	srv.TLSProbe = fakeProber{err: errors.New("no certificate yet")}
+	beta.get(t, "/api/v1/platform/tls", 403)
+	beta.req(t, "PUT", "/api/v1/platform/tls", obj{"domain": "evil.example.com", "force_https": false, "hsts": false}, 403)
+	if got := alpha.get(t, "/api/v1/platform/tls", 200); got["domain"] != "" {
+		t.Fatalf("fresh install should have no domain: %v", got)
+	}
+	alpha.req(t, "PUT", "/api/v1/platform/tls", obj{"domain": "https://x.example.com", "force_https": false, "hsts": false}, 400)
+	alpha.req(t, "PUT", "/api/v1/platform/tls", obj{"domain": "RMM.Example.com", "force_https": false, "hsts": false}, 200)
+	if got := alpha.get(t, "/api/v1/platform/tls", 200); got["domain"] != "rmm.example.com" {
+		t.Fatalf("domain not saved: %v", got)
+	}
+	// Forcing HTTPS without a working certificate would lock users out.
+	alpha.req(t, "PUT", "/api/v1/platform/tls", obj{"domain": "rmm.example.com", "force_https": true, "hsts": false}, 409)
+	// The app role can't hand the operator role to another tenant.
+	if err := appStore.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "UPDATE platform_settings SET operator_tenant_id = NULL")
+		return err
+	}); err == nil {
+		t.Fatal("rmm_app must not be able to change operator_tenant_id")
+	}
+
 	// Direct object references across tenants must 404, not 403.
 	beta.req(t, "PATCH", "/api/v1/customers/"+custID, obj{"name": "pwned"}, 404)
 	beta.req(t, "DELETE", "/api/v1/customers/"+custID, nil, 404)

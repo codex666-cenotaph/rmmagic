@@ -106,6 +106,24 @@ in the device's services inventory, `missing` when services were reported
 without it (the UI then links to App Deployment), `unknown` when no
 services were reported (e.g. macOS, whose agent doesn't collect services).
 
+## Platform domain & HTTPS
+
+Installation-wide (not per tenant). Only tenant-wide `tenant.manage`
+holders of the **operator tenant** (the first one bootstrapped) may call
+these; everyone else gets 403.
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /platform/tls | tenant.manage + operator | `{domain, force_https, hsts, public_ip, request_https, request_host}` |
+| PUT /platform/tls | tenant.manage + operator | `{domain, force_https, hsts}`; `domain` is a bare host name or `""`. Enabling `force_https` returns 409 (with `status`) unless the saved domain serves a valid certificate; `hsts` requires `force_https`. Audited as `platform.tls.update` |
+| POST /platform/tls/check | tenant.manage + operator | `{domain?}` → `{domain, dns:{ok, addresses, expected, error}, certificate:{ok, cert:{issuer, not_after}, error}, ready}`. Checking the saved domain makes Caddy request its certificate |
+
+The TLS edge (Caddy, `deploy/Caddyfile`) calls two unauthenticated
+endpoints on the internal listener (`RMM_INTERNAL_LISTEN`, never
+published): `GET /tls/ask?domain=` approves certificate issuance only for
+the saved domain, and `GET /http-gate` answers plain-HTTP requests with
+200 (serve) or a 308 to `https://<domain>` once `force_https` is on.
+
 ## Enrollment tokens
 
 | Method/Path | Permission | Body / Response |

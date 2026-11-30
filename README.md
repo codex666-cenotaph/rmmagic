@@ -76,6 +76,46 @@ Integration tests (live RLS tenant-isolation probes, full API flows):
 make test-integration   # resets the dev database schema
 ```
 
+## Production deployment (HTTPS)
+
+`./deploy.sh` runs everything with Docker Compose (`docker-compose.prod.yml`)
+behind [Caddy](https://caddyserver.com), which gets a free Let's Encrypt
+certificate for your domain and renews it automatically. You set the
+domain in the dashboard; there is nothing to edit on the server.
+
+On an Azure VM (any Ubuntu server works the same):
+
+1. **VM**: Ubuntu 24.04 LTS, ideally in an EU region. Give it a **static**
+   public IP (Standard SKU), so DNS never goes stale.
+2. **Network Security Group**, inbound: TCP **443** and **80** from Any
+   (agents connect from anywhere; 80 is used for first setup and the
+   HTTP→HTTPS redirect), SSH 22 **only from your own IP** (or use JIT /
+   Bastion). Deny everything else; the database, NATS and MinIO are never
+   published.
+3. **DNS**: at your domain's DNS provider, add an `A` record such as
+   `rmm.example.com → <static IP>`. (On Cloudflare, use "DNS only" / grey
+   cloud: its proxy would end TLS before Caddy.) Optionally add a CAA
+   record: `example.com. CAA 0 issue "letsencrypt.org"`.
+4. On the VM: `sudo ./install-prereqs.sh`, then `./deploy.sh`. It asks for
+   the domain. You can enter it now, or leave it empty and set it later.
+5. **Settings → Domain & HTTPS** (dashboard): enter the domain and save,
+   then **Check status**. When DNS and the certificate show *ok*, open
+   `https://<domain>`, sign in there, and switch on **Redirect HTTP to
+   HTTPS** (optionally **HSTS**). The redirect can't be enabled before the
+   certificate works, so you can't lock yourself out.
+
+Until a domain is set, the dashboard is served over plain HTTP at
+`http://<server-ip>`. On a public server, either pass the domain up front
+(`./deploy.sh --domain=rmm.example.com`) or limit port 80 to your own IP
+until HTTPS is active. Session cookies become `Secure` automatically on
+HTTPS, and agent install commands on the Enrollment page use the address
+you're signed in on, so enroll agents from the `https://` dashboard.
+
+Back up `.env` and the `caddy_data` Docker volume (certificates and ACME
+account). Troubleshooting: `docker compose -f docker-compose.prod.yml logs
+caddy`. Typical causes are DNS not yet pointing at the server and a closed
+port 80/443.
+
 ## Docker & Kubernetes monitoring
 
 Agents discover installed software at start and every 6 hours

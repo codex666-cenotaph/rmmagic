@@ -46,7 +46,19 @@ services:
     environment:
       RMM_DATABASE_URL: "postgres://rmm:${POSTGRES_PASSWORD}@postgres:5432/rmm?sslmode=disable"
       RMM_MASTER_KEY: ${RMM_MASTER_KEY}
-      RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-true}
+      # Empty/false: session cookies are Secure whenever the request came
+      # in over HTTPS (automatic once a domain is set); "true" forces it.
+      RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-}
+      # Caddy and nginx sit in front: believe their X-Forwarded-For/-Proto
+      # (Docker's private ranges) so rate limits and the audit log see real
+      # client IPs. Clients can't spoof these: Caddy overwrites them.
+      RMM_TRUSTED_PROXIES: ${RMM_TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      # Endpoints Caddy calls (certificate approval, HTTP→HTTPS gate).
+      # Reachable on the compose network only — never publish this port.
+      RMM_INTERNAL_LISTEN: ":8081"
+      # Optional: this server's public IP for the DNS check in Settings →
+      # Domain & HTTPS (otherwise looked up via api.ipify.org).
+      RMM_PUBLIC_IP: ${RMM_PUBLIC_IP:-}
       # Agent release binaries are served from the control plane (private
       # repo / artifact host stays private). Stored in MinIO so they persist
       # and are shared across server replicas; the bucket is auto-created.
@@ -76,12 +88,32 @@ services:
   web:
     image: ghcr.io/codex666-cenotaph/rmmagic/web:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    ports:
-      - "${HTTP_PORT:-80}:80"
+    # Not published: all traffic enters through caddy.
     depends_on:
       server:
+        condition: service_healthy
+
+  # TLS edge: free automatic Let's Encrypt certificates for the domain set
+  # in the dashboard (Settings → Domain & HTTPS). See deploy/Caddyfile.
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"   # HTTP/3
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and ACME account: keep (and back up) this volume, or
+      # every restart re-issues and can hit Let's Encrypt rate limits.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
         condition: service_healthy
 
 volumes:
   pgdata:
   miniodata:
+  caddy_data:
+  caddy_config:

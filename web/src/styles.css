@@ -4255,3 +4255,12 @@ table.data tr.row-detail > td {
   gap: 16px;
   flex-wrap: wrap;
 }
+
+.tls-checklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}

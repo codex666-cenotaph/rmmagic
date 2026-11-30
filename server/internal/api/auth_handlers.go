@@ -30,7 +30,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.loginLimiter.Allow(ip+"|"+req.Email) || !s.loginLimiter.Allow(ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
@@ -86,18 +86,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.setSessionCookie(w, token)
+	s.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]bool{"mfa_required": !mfaPassed})
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    token,
 		Path:     "/",
 		MaxAge:   int(s.SessionTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   s.CookieSecure,
+		Secure:   s.cookieSecure(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -116,7 +116,7 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Code = strings.TrimSpace(req.Code)
 
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.loginLimiter.Allow("mfa|" + si.UserID.String()) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
@@ -167,7 +167,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: auth.SessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -277,7 +277,7 @@ func (s *Server) handleMFAEnable(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 
 	var resp struct {
 		RecoveryCodes []string `json:"recovery_codes"`

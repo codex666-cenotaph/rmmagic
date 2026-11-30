@@ -27,6 +27,7 @@ export function SettingsPage() {
         </dl>
       </SettingsSection>
       <MfaSection />
+      {can("tenant.manage") && <DomainSection />}
       {can("tenant.manage") && <AssistantSection />}
       {can("tenant.manage") && <RemoteAccessSection />}
       {can("devices.read") && (
@@ -58,6 +59,201 @@ function SettingsSection({
       </div>
       <div className="card settings-section-body">{children}</div>
     </section>
+  );
+}
+
+// Platform domain & HTTPS. Only the operator tenant's Owners may see it;
+// for everyone else the API answers 403 and the section stays hidden.
+function DomainSection() {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["platform-tls"],
+    queryFn: api.getPlatformTLS,
+    retry: false,
+  });
+  const [domain, setDomain] = useState("");
+  const [status, setStatus] = useState<api.PlatformTLSStatus | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (data) setDomain(data.domain);
+  }, [data]);
+
+  const checkMut = useMutation({
+    mutationFn: () => api.checkPlatformTLS(),
+    onSuccess: (st) => setStatus(st),
+  });
+  const saveMut = useMutation({
+    mutationFn: (body: { domain: string; force_https: boolean; hsts: boolean }) =>
+      api.updatePlatformTLS(body),
+    onSuccess: async (_res, body) => {
+      setSaved(true);
+      await qc.invalidateQueries({ queryKey: ["platform-tls"] });
+      // A newly saved domain: check right away, which also makes the edge
+      // request its certificate.
+      if (body.domain && body.domain !== data?.domain) checkMut.mutate();
+      if (!body.domain) setStatus(null);
+    },
+    onError: (err) => {
+      // 409 carries the failed check so the checklist shows why.
+      const st = (err as api.ApiError).data as { status?: api.PlatformTLSStatus } | undefined;
+      if (st?.status) setStatus(st.status);
+    },
+  });
+
+  if (error instanceof api.ApiError && error.status === 403) return null;
+
+  const savedDomain = data?.domain ?? "";
+  const dirty = domain.trim().toLowerCase() !== savedDomain;
+  const ready = !!status?.ready && status.domain === savedDomain;
+  const onHttpsHere = !!data?.request_https && data.request_host === savedDomain;
+
+  function onSave(e: FormEvent) {
+    e.preventDefault();
+    setSaved(false);
+    setStatus(null);
+    const d = domain.trim();
+    // Changing the domain switches the redirect off until the new one is
+    // verified (the server enforces this too).
+    saveMut.mutate({ domain: d, force_https: false, hsts: false });
+  }
+
+  function setRedirect(force: boolean, hsts: boolean) {
+    setSaved(false);
+    saveMut.mutate({ domain: savedDomain, force_https: force, hsts });
+  }
+
+  return (
+    <SettingsSection
+      title="Domain & HTTPS"
+      description={
+        <>
+          The address agents and users reach this server at. A free Let's
+          Encrypt certificate is requested automatically for it and renewed
+          before it expires. Applies to the whole installation.
+        </>
+      }
+    >
+      {isLoading ? (
+        <p className="muted">Loading…</p>
+      ) : (
+        <div className="form">
+          <form className="form" onSubmit={onSave}>
+            <label>
+              Public domain
+              <input
+                className="mono"
+                value={domain}
+                onChange={(e) => setDomain(e.target.value)}
+                placeholder="rmm.example.com"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <span className="hint">
+                First create a DNS <span className="mono">A</span> record for this
+                name pointing to{" "}
+                {data?.public_ip ? (
+                  <>
+                    <span className="mono">{data.public_ip}</span>{" "}
+                    <CopyButton text={data.public_ip} label="Copy IP" />
+                  </>
+                ) : (
+                  "this server's public IP"
+                )}
+                , and allow inbound TCP 80 and 443 (Azure: Network Security
+                Group). Leave empty to serve plain HTTP only.
+              </span>
+            </label>
+            <div className="form-actions">
+              <button type="submit" className="primary" disabled={saveMut.isPending || !dirty}>
+                {saveMut.isPending ? "Saving…" : savedDomain && !domain.trim() ? "Remove domain" : "Save domain"}
+              </button>
+              {savedDomain && !dirty && (
+                <button type="button" onClick={() => checkMut.mutate()} disabled={checkMut.isPending}>
+                  {checkMut.isPending ? "Checking… (can take up to a minute)" : "Check status"}
+                </button>
+              )}
+              {saved && !saveMut.isPending && <span className="badge on">saved</span>}
+            </div>
+          </form>
+          <ErrorText error={saveMut.error ?? checkMut.error} />
+
+          {status && <TLSChecklist status={status} />}
+
+          {savedDomain && !dirty && (
+            <>
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={!!data?.force_https}
+                  disabled={saveMut.isPending || (!data?.force_https && !ready)}
+                  onChange={(e) => setRedirect(e.target.checked, false)}
+                />
+                Redirect HTTP to HTTPS
+              </label>
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={!!data?.hsts}
+                  disabled={saveMut.isPending || !data?.force_https}
+                  onChange={(e) => setRedirect(true, e.target.checked)}
+                />
+                HSTS — browsers refuse plain HTTP for this domain for a year
+              </label>
+              {!data?.force_https && !ready && (
+                <p className="hint" style={{ margin: 0 }}>
+                  The redirect can be switched on once the status check shows an
+                  active certificate.
+                </p>
+              )}
+              {ready && !onHttpsHere && (
+                <p style={{ margin: 0 }}>
+                  <a className="btn primary" href={`https://${savedDomain}${window.location.pathname}`}>
+                    Open https://{savedDomain}
+                  </a>{" "}
+                  <span className="hint">
+                    Sign in there once; new agent install commands then use HTTPS.
+                  </span>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </SettingsSection>
+  );
+}
+
+function TLSChecklist({ status }: { status: api.PlatformTLSStatus }) {
+  const cert = status.certificate;
+  return (
+    <ul className="tls-checklist">
+      <li>
+        <span className={status.dns.ok ? "badge on" : "badge off"}>{status.dns.ok ? "ok" : "check"}</span>{" "}
+        DNS: {status.dns.ok ? (
+          <>
+            <span className="mono">{status.domain}</span> →{" "}
+            <span className="mono">{(status.dns.addresses ?? []).join(", ")}</span>
+          </>
+        ) : (
+          status.dns.error ?? "not resolving to this server"
+        )}
+      </li>
+      <li>
+        <span className={cert.ok ? "badge on" : status.dns.ok ? "badge off" : "badge"}>
+          {cert.ok ? "ok" : status.dns.ok ? "check" : "waiting"}
+        </span>{" "}
+        Certificate:{" "}
+        {cert.ok && cert.cert ? (
+          <>
+            {cert.cert.issuer}, valid until {new Date(cert.cert.not_after).toLocaleDateString()}
+          </>
+        ) : status.dns.ok ? (
+          cert.error ?? "not issued yet"
+        ) : (
+          "requested once DNS points here"
+        )}
+      </li>
+    </ul>
   );
 }
 

@@ -1440,3 +1440,34 @@ export const getRemoteAccess = () =>
   request<RemoteAccessSettings>("GET", "/settings/remote-access");
 export const updateRemoteAccess = (screenconnect_url: string) =>
   request<{ ok: true }>("PUT", "/settings/remote-access", { screenconnect_url });
+
+// ---- Platform domain & HTTPS (operator tenant Owners only) ----
+
+export interface PlatformTLS {
+  domain: string;
+  force_https: boolean;
+  hsts: boolean;
+  public_ip: string;
+  request_https: boolean;
+  request_host: string;
+}
+
+export interface PlatformTLSStatus {
+  domain: string;
+  dns: { ok: boolean; addresses: string[] | null; expected: string; error?: string };
+  certificate: {
+    ok: boolean;
+    cert?: { issuer: string; not_after: string };
+    error?: string;
+  };
+  ready: boolean;
+}
+
+export const getPlatformTLS = () => request<PlatformTLS>("GET", "/platform/tls");
+export const updatePlatformTLS = (body: {
+  domain: string;
+  force_https: boolean;
+  hsts: boolean;
+}) => request<{ ok: true; domain: string }>("PUT", "/platform/tls", body);
+export const checkPlatformTLS = (domain?: string) =>
+  request<PlatformTLSStatus>("POST", "/platform/tls/check", domain === undefined ? {} : { domain });

@@ -46,7 +46,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.loginLimiter.Allow("enroll|" + ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return

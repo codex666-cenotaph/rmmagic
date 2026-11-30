@@ -10,6 +10,9 @@
 //	    creates the first tenant + owner; password read from
 //	    RMM_BOOTSTRAP_PASSWORD. Requires a privileged DB connection
 //	    (RMM_APP_ROLE empty), since RLS blocks tenant creation otherwise.
+//	rmmserver set-domain DOMAIN
+//	    sets the public domain served over HTTPS (same as Settings →
+//	    Domain & HTTPS in the dashboard). Privileged DB connection.
 package main
 
 import (
@@ -25,6 +28,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/api"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/bootstrap"
@@ -42,6 +47,10 @@ func main() {
 
 	if len(os.Args) > 1 && os.Args[1] == "bootstrap" {
 		runBootstrap(log, os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "set-domain" {
+		runSetDomain(log, os.Args[2:])
 		return
 	}
 	runServe(log)
@@ -94,6 +103,28 @@ func runBootstrap(log *slog.Logger, args []string) {
 		os.Exit(1)
 	}
 	log.Info("tenant bootstrapped", "tenant_id", id.String(), "owner", *email)
+}
+
+func runSetDomain(log *slog.Logger, args []string) {
+	if len(args) != 1 {
+		log.Error("usage: rmmserver set-domain DOMAIN   (empty string clears it)")
+		os.Exit(2)
+	}
+	domain, msg := api.NormalizeDomain(args[0])
+	if msg != "" {
+		log.Error("invalid domain", "error", msg)
+		os.Exit(2)
+	}
+	ctx := context.Background()
+	st := openStore(ctx, log, "")
+	defer st.Close()
+	if err := st.System(ctx, func(tx pgx.Tx) error {
+		return store.SetPlatformDomain(ctx, tx, domain)
+	}); err != nil {
+		log.Error("set-domain failed", "error", err)
+		os.Exit(1)
+	}
+	log.Info("public domain set", "domain", domain)
 }
 
 // openBlobs builds the release blob store. Defaults to a filesystem backend
@@ -172,8 +203,28 @@ func runServe(log *slog.Logger) {
 				log.Error("RMM_MASTER_KEY invalid", "error", err)
 				os.Exit(2)
 			}
-			cookieSecure := envOr("RMM_COOKIE_SECURE", "true") != "false"
+			// "true" forces Secure cookies; otherwise they are Secure
+			// whenever the request arrived over HTTPS.
+			cookieSecure := os.Getenv("RMM_COOKIE_SECURE") == "true"
 			srv := api.NewServer(st, box, log, cookieSecure)
+			proxies, err := api.ParseTrustedProxies(os.Getenv("RMM_TRUSTED_PROXIES"))
+			if err != nil {
+				log.Error("RMM_TRUSTED_PROXIES invalid", "error", err)
+				os.Exit(2)
+			}
+			srv.Proxies = proxies
+			// Endpoints the TLS edge (Caddy) calls: certificate approval
+			// and the HTTP→HTTPS gate. Internal network only.
+			if addr := os.Getenv("RMM_INTERNAL_LISTEN"); addr != "" {
+				edge := &http.Server{Addr: addr, Handler: srv.EdgeHandler(), ReadHeaderTimeout: 5 * time.Second}
+				go func() {
+					log.Info("edge endpoints listening", "listen", addr)
+					if err := edge.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						log.Error("edge listener failed", "error", err)
+					}
+				}()
+				go func() { <-ctx.Done(); _ = edge.Close() }()
+			}
 			srv.Gateway = gw
 			srv.Blobs = openBlobs(log)
 			// How often agents re-run software discovery (Docker,

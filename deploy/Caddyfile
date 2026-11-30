@@ -1,0 +1,42 @@
+# TLS edge for rmmagic (docker-compose.prod.yml mounts this file).
+#
+# Nothing here needs editing: the public domain is set in the dashboard
+# (Settings → Domain & HTTPS) or with `rmmserver set-domain`. Caddy gets a
+# free Let's Encrypt certificate (ZeroSSL as fallback) the first time the
+# domain is visited over HTTPS, and renews it automatically. Before every
+# issuance it asks the server whether the name is the configured domain,
+# so no certificates are requested for stray host names.
+#
+# Plain HTTP stays available (http://<server-ip>) for the first login,
+# until "Redirect HTTP to HTTPS" is switched on in the dashboard; the
+# server answers that through the /http-gate check below.
+{
+	on_demand_tls {
+		ask http://server:8081/tls/ask
+	}
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	header -Server
+	# web (nginx) routes /api, /agent (incl. the agent WebSocket),
+	# /releases and /install; Caddy proxies WebSockets transparently.
+	reverse_proxy web:80 {
+		# Stream agent binaries and long-lived connections unbuffered.
+		flush_interval -1
+	}
+}
+
+http:// {
+	# 2xx: serve over HTTP; otherwise the server's 308 to
+	# https://<domain> goes back to the client.
+	forward_auth server:8081 {
+		uri /http-gate
+	}
+	reverse_proxy web:80 {
+		flush_interval -1
+	}
+}

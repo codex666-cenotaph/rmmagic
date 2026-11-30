@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -34,6 +33,14 @@ type Server struct {
 	CookieSecure bool
 	SessionTTL   time.Duration
 	TOTPIssuer   string
+	// CookieSecure (above) forces the Secure flag on session cookies;
+	// when false it is set per request for HTTPS clients (cookieSecure).
+	//
+	// Proxies are the reverse proxies whose X-Forwarded-* headers are
+	// trusted for the client IP and scheme.
+	Proxies TrustedProxies
+	// TLSProbe overrides how the platform TLS status is checked (tests).
+	TLSProbe TLSProber
 	// BlastRadius is the device count above which dispatches and
 	// schedules require a confirmation token (mass-action safeguard).
 	BlastRadius int
@@ -57,6 +64,11 @@ type Server struct {
 	// Updates so a refused registration doesn't go unnoticed.
 	bundledMu sync.Mutex
 	bundled   *BundledStatus
+
+	platformMu    sync.Mutex
+	platformCache platformCacheEntry
+	publicIPCache string
+	publicIPAt    time.Time
 
 	internalOnce    sync.Once
 	internalHandler http.Handler
@@ -128,6 +140,12 @@ func (s *Server) Routes() []Route {
 		// Remote access (ScreenConnect) link template for device buttons.
 		{Method: "GET", Pattern: "/api/v1/settings/remote-access", Perm: auth.PermDevicesRead, Handler: s.handleGetRemoteAccess},
 		{Method: "PUT", Pattern: "/api/v1/settings/remote-access", Perm: auth.PermTenantManage, Handler: s.handleUpdateRemoteAccess},
+
+		// Platform domain & HTTPS: installation-wide, so additionally limited
+		// to the operator tenant's Owners inside the handlers.
+		{Method: "GET", Pattern: "/api/v1/platform/tls", Perm: auth.PermTenantManage, Handler: s.handleGetPlatformTLS},
+		{Method: "PUT", Pattern: "/api/v1/platform/tls", Perm: auth.PermTenantManage, Handler: s.handleUpdatePlatformTLS},
+		{Method: "POST", Pattern: "/api/v1/platform/tls/check", Perm: auth.PermTenantManage, Handler: s.handleCheckPlatformTLS},
 
 		{Method: "GET", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleListEnrollmentTokens},
 		{Method: "POST", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleCreateEnrollmentToken},
@@ -247,15 +265,20 @@ func (s *Server) Handler() http.Handler {
 		if !rt.Public {
 			h = s.requireAuth(rt, h)
 		}
-		mux.Handle(rt.Method+" "+rt.Pattern, securityHeaders(h))
+		mux.Handle(rt.Method+" "+rt.Pattern, s.securityHeaders(h))
 	}
 	return mux
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		// HSTS once the operator switched it on; only meaningful (and only
+		// honoured by browsers) on HTTPS responses.
+		if s.Proxies.IsHTTPS(r) && s.platform(r.Context()).HSTS {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -281,12 +304,17 @@ func sessionFrom(ctx context.Context) (*sessionInfo, bool) {
 	return si, ok
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// clientIP is the originating client address (see TrustedProxies).
+func (s *Server) clientIP(r *http.Request) string {
+	return s.Proxies.ClientIP(r)
+}
+
+// cookieSecure decides the Secure flag of the session cookie: always when
+// forced (RMM_COOKIE_SECURE=true), otherwise whenever the client reached
+// us over HTTPS — so the same install works on http://<ip> during first
+// setup and on https://<domain> afterwards.
+func (s *Server) cookieSecure(r *http.Request) bool {
+	return s.CookieSecure || s.Proxies.IsHTTPS(r)
 }
 
 // requireAuth authenticates the request (session cookie or bearer API
@@ -295,7 +323,7 @@ func clientIP(r *http.Request) string {
 // the fine-grained scope check against the specific resource.
 func (s *Server) requireAuth(rt Route, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), ctxIP, clientIP(r))
+		ctx := context.WithValue(r.Context(), ctxIP, s.clientIP(r))
 
 		if tok := bearerToken(r); tok != "" && auth.IsAPIToken(tok) {
 			p, err := s.authAPIToken(ctx, tok)

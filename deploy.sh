@@ -6,6 +6,7 @@ ENV_FILE=".env"
 BUILD=false
 BOOTSTRAP=false
 SETUP_CODESIGN=false
+DOMAIN_ARG=""
 
 usage() {
   cat <<EOF
@@ -14,6 +15,9 @@ Usage: $0 [OPTIONS]
 Options:
   --build       rebuild Docker images from source before deploying
   --bootstrap   re-run tenant bootstrap (use when database was wiped)
+  --domain=NAME set the public domain served over HTTPS (free Let's Encrypt
+                certificate, renewed automatically). Can also be set later
+                in the dashboard: Settings → Domain & HTTPS
   --setup-codesign
                 configure Authenticode signing of the Windows agent with a
                 code-signing certificate in Azure Key Vault (same values as
@@ -39,6 +43,7 @@ for arg in "$@"; do
     --build)     BUILD=true ;;
     --bootstrap) BOOTSTRAP=true ;;
     --setup-codesign) SETUP_CODESIGN=true; BUILD=true ;;
+    --domain=*)  DOMAIN_ARG="${arg#--domain=}" ;;
     --help|-h)   usage ;;
     *) echo "Unknown argument: $arg"; usage ;;
   esac
@@ -90,8 +95,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
   echo ""
   prompt POSTGRES_PASSWORD   "Postgres password" "$GENERATED_PG_PASS"
   prompt MINIO_ROOT_PASSWORD "MinIO password"    "$GENERATED_MINIO_PASS"
-  prompt HTTP_PORT          "HTTP port" "80"
-  prompt RMM_COOKIE_SECURE  "Use secure cookies? (true for HTTPS, false for plain HTTP)" "false"
+  echo "  HTTPS: rmmagic gets a free Let's Encrypt certificate for your domain."
+  echo "  Point an A record for it at this server and open ports 80 and 443."
+  echo "  You can also leave this empty and set it later in the dashboard"
+  echo "  (Settings → Domain & HTTPS)."
+  read -rp "Public domain (e.g. rmm.example.com) [none]: " DOMAIN_ARG_PROMPT
+  [[ -z "$DOMAIN_ARG" ]] && DOMAIN_ARG="${DOMAIN_ARG_PROMPT:-}"
 
   GENERATED_KEY=$(gen_key)
   echo ""
@@ -103,8 +112,6 @@ if [[ ! -f "$ENV_FILE" ]]; then
     printf "POSTGRES_PASSWORD='%s'\n"    "${POSTGRES_PASSWORD}"
     printf "MINIO_ROOT_PASSWORD='%s'\n"  "${MINIO_ROOT_PASSWORD}"
     printf "RMM_MASTER_KEY='%s'\n"       "${GENERATED_KEY}"
-    printf "RMM_COOKIE_SECURE='%s'\n"    "${RMM_COOKIE_SECURE}"
-    printf "HTTP_PORT='%s'\n"            "${HTTP_PORT}"
   } > "$ENV_FILE"
   ok ".env created"
   BUILD=true
@@ -274,21 +281,64 @@ if $FIRST_RUN || $BOOTSTRAP; then
   ok "Tenant bootstrapped — you can now log in"
 fi
 
+# ── public domain (HTTPS) ─────────────────────────────────────────────────────
+
+public_ip() {
+  curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null \
+    || hostname -I | awk '{print $1}'
+}
+
+if [[ -n "$DOMAIN_ARG" ]]; then
+  DOMAIN_ARG="${DOMAIN_ARG#http://}"; DOMAIN_ARG="${DOMAIN_ARG#https://}"; DOMAIN_ARG="${DOMAIN_ARG%%/*}"
+  info "Setting public domain: $DOMAIN_ARG"
+  PUB_IP=$(public_ip)
+  DNS_IPS=$(getent ahostsv4 "$DOMAIN_ARG" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
+  if [[ -z "$DNS_IPS" ]]; then
+    echo "  Warning: $DOMAIN_ARG has no DNS record yet. Add an A record pointing to"
+    echo "           ${PUB_IP:-the public IP of this server}; the certificate is issued once it resolves."
+  elif [[ -n "$PUB_IP" && " $DNS_IPS" != *" $PUB_IP "* ]]; then
+    echo "  Warning: $DOMAIN_ARG points to ${DNS_IPS}but this server is $PUB_IP."
+    echo "           Fix the A record; the certificate is issued once it points here."
+  fi
+  docker compose -f "$COMPOSE_FILE" run --rm --no-deps \
+    -e RMM_DATABASE_URL="postgres://rmm:${POSTGRES_PASSWORD}@postgres:5432/rmm?sslmode=disable" \
+    --entrypoint /app/rmmserver \
+    server set-domain "$DOMAIN_ARG"
+  ok "Domain set — Caddy requests the certificate on the first HTTPS visit"
+  # First visit now, so the certificate is ready when the operator logs in.
+  if curl -fsS --max-time 60 -o /dev/null --resolve "$DOMAIN_ARG:443:127.0.0.1" \
+       "https://$DOMAIN_ARG/" 2>/dev/null; then
+    ok "Certificate active for https://$DOMAIN_ARG"
+  else
+    echo "  Certificate not issued yet: check the DNS record and that ports 80/443"
+    echo "  are open (Azure: Network Security Group). Status and a re-check are in"
+    echo "  Settings → Domain & HTTPS; logs: docker compose -f $COMPOSE_FILE logs caddy"
+  fi
+fi
+
 # ── summary ───────────────────────────────────────────────────────────────────
 
-PORT="${HTTP_PORT:-80}"
-HOST=$(hostname -I | awk '{print $1}')
+HOST=$(public_ip)
+PORT_SUFFIX=""
+[[ "${HTTP_PORT:-80}" != "80" ]] && PORT_SUFFIX=":${HTTP_PORT}"
 
 echo ""
 docker compose -f "$COMPOSE_FILE" ps
 echo ""
-echo "  Dashboard    : http://${HOST}:${PORT}"
+if [[ -n "$DOMAIN_ARG" ]]; then
+  echo "  Dashboard    : https://${DOMAIN_ARG}"
+else
+  echo "  Dashboard    : http://${HOST}${PORT_SUFFIX}"
+  echo "  HTTPS        : log in, then Settings → Domain & HTTPS to add your domain"
+  echo "                 (free Let's Encrypt certificate, renewed automatically)."
+fi
 echo "  Agent install: create a token on the Enrollment page and run the install"
 echo "                 command it shows on the device (agents built by this deploy"
 echo "                 are registered automatically — see Agent Updates)."
 echo ""
-if [[ "${RMM_COOKIE_SECURE:-false}" != "true" ]]; then
-  echo "  Note: RMM_COOKIE_SECURE=false (plain HTTP). Put this behind TLS and set"
-  echo "        RMM_COOKIE_SECURE=true before exposing it to untrusted networks."
+if [[ -z "$DOMAIN_ARG" ]]; then
+  echo "  Note: until a domain is set the dashboard is plain HTTP. On a public"
+  echo "        server, limit port 80 to your own IP until HTTPS is active, or"
+  echo "        re-run with --domain=rmm.example.com."
   echo ""
 fi

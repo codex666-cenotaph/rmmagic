@@ -58,6 +58,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "enroll requires --server and --token")
 			os.Exit(2)
 		}
+		if conn.PlainHTTPToPublicHost(*server) {
+			log.Warn("server URL is plain http:// over the internet: the enrollment token and device traffic are not encrypted. Use the https:// URL shown on the Enrollment page.",
+				"server", *server)
+		}
 		if err := conn.Enroll(context.Background(), *server, *token, *stateDir); err != nil {
 			log.Error("enrollment failed", "error", err)
 			os.Exit(1)
