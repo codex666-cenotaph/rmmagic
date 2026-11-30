@@ -217,41 +217,17 @@ if [[ -z "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
   fi
 fi
 
-# Public half, embedded into the bundled agents at build time.
-update_public_key() {
-  local k="$1"
-  if [[ "$k" == *"-----BEGIN"* ]]; then
-    printf '%b' "$k" | openssl pkey -pubout -outform DER
-  else
-    printf '%s' "$k" | base64 -d | openssl pkey -inform DER -pubout -outform DER
-  fi | tail -c 32 | base64 | tr -d '\n'
-}
-
-if [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]] && command -v openssl >/dev/null 2>&1; then
-  TRUSTED_UPDATE_KEYS=$(update_public_key "$RMM_UPDATE_SIGNING_KEY") \
-    || die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid Ed25519 key"
-  export TRUSTED_UPDATE_KEYS
-fi
-
-# Version stamped into the bundled agents: the git tag/commit of this
-# checkout ("0.1.0-12-gabc1234"); dirty trees get a timestamp so each
-# rebuild registers as a new release instead of colliding.
-agent_version() {
-  local raw
-  raw=$(git describe --tags --always --dirty 2>/dev/null || echo "")
-  raw="${raw#v}"
-  [[ -z "$raw" ]] && raw="dev"
-  [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]] || raw="0.0.0-$raw"
-  [[ "$raw" == *-dirty ]] && raw="${raw}.$(date -u +%Y%m%d%H%M%S)"
-  printf '%s' "$raw"
-}
+# Agent build args (version, commit, update public key) — shared with
+# deploy/redeploy.sh so both build identical, registrable agents.
+# shellcheck source=deploy/lib/agent-build.sh
+source "$(dirname "${BASH_SOURCE[0]}")/deploy/lib/agent-build.sh"
 
 # ── build or pull ─────────────────────────────────────────────────────────────
 
 if $BUILD; then
-  export AGENT_VERSION AGENT_COMMIT
-  AGENT_VERSION=$(agent_version)
-  AGENT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+  if ! export_agent_build_args && [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
+    die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid Ed25519 key"
+  fi
   info "Building images from source (agent ${AGENT_VERSION})..."
   if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then
     info "Windows agent will be Authenticode-signed with '${CODESIGN_AZURE_CERT}' from ${CODESIGN_AZURE_VAULT}"

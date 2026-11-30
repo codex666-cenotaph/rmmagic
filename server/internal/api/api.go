@@ -52,6 +52,12 @@ type Server struct {
 
 	loginLimiter *rateLimiter
 
+	// bundled is the outcome of registering the agent binaries compiled
+	// into this server image (see bundled_agents.go), shown on Agent
+	// Updates so a refused registration doesn't go unnoticed.
+	bundledMu sync.Mutex
+	bundled   *BundledStatus
+
 	internalOnce    sync.Once
 	internalHandler http.Handler
 }

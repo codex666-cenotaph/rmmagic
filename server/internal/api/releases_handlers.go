@@ -74,7 +74,12 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	for _, rel := range releases {
 		out = append(out, toReleaseJSON(rel))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"releases": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"releases": out,
+		// Registration outcome of the agent built into this server image
+		// (null when the image bundles none).
+		"bundled": s.BundledAgentStatus(),
+	})
 }
 
 type createReleaseReq struct {

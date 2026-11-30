@@ -1145,8 +1145,15 @@ export interface AgentUpgradeResult {
 export const upgradeAgents = (body: { device_ids: string[]; confirm_token?: string }) =>
   request<{ results: AgentUpgradeResult[]; queued: number }>("POST", "/agent-upgrades", body);
 
+// Registration outcome of the agent built into the running server image.
+export interface BundledAgentStatus {
+  version: string;
+  status: "registered" | "registering" | "untrusted" | "no_signing_key" | "error";
+  message?: string;
+}
+
 export const listReleases = (channel?: ReleaseChannel) =>
-  request<{ releases: AgentRelease[] }>(
+  request<{ releases: AgentRelease[]; bundled: BundledAgentStatus | null }>(
     "GET",
     `/agent-releases${channel ? `?channel=${channel}` : ""}`,
   );

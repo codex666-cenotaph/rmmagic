@@ -96,7 +96,48 @@ const bundledAgentsLock = "rmmagic.bundled_agents"
 // alone. It never rolls anything out. It refuses to register when the
 // signing key is not one the binaries trust, since agents would reject
 // every update signed with it.
+// BundledStatus reports what happened to this image's bundled agents.
+type BundledStatus struct {
+	Version string `json:"version"`
+	// Status: "registered" (now or on an earlier start), "untrusted" (the
+	// binaries don't trust RMM_UPDATE_SIGNING_KEY), "no_signing_key", or
+	// "error".
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
+func (s *Server) setBundled(version, status, msg string) {
+	s.bundledMu.Lock()
+	defer s.bundledMu.Unlock()
+	s.bundled = &BundledStatus{Version: version, Status: status, Message: msg}
+}
+
+// BundledAgentStatus returns the last registration outcome, or nil when
+// the image bundles no agents.
+func (s *Server) BundledAgentStatus() *BundledStatus {
+	s.bundledMu.Lock()
+	defer s.bundledMu.Unlock()
+	if s.bundled == nil {
+		return nil
+	}
+	b := *s.bundled
+	return &b
+}
+
 func (s *Server) RegisterBundledAgents(ctx context.Context, dir, signingKey, channel string) error {
+	err := s.registerBundledAgents(ctx, dir, signingKey, channel)
+	if err != nil {
+		s.bundledMu.Lock()
+		if s.bundled == nil || s.bundled.Status == "registered" {
+			s.bundled = &BundledStatus{}
+		}
+		s.bundled.Status, s.bundled.Message = "error", err.Error()
+		s.bundledMu.Unlock()
+	}
+	return err
+}
+
+func (s *Server) registerBundledAgents(ctx context.Context, dir, signingKey, channel string) error {
 	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		s.Log.Debug("no bundled agents", "dir", dir)
@@ -115,9 +156,12 @@ func (s *Server) RegisterBundledAgents(ctx context.Context, dir, signingKey, cha
 	if !validChannels[channel] {
 		return fmt.Errorf("invalid channel %q", channel)
 	}
+	s.setBundled(m.Version, "registering", "")
 	if strings.TrimSpace(signingKey) == "" {
 		s.Log.Info("bundled agents not registered: RMM_UPDATE_SIGNING_KEY is not set",
 			"version", m.Version)
+		s.setBundled(m.Version, "no_signing_key",
+			"RMM_UPDATE_SIGNING_KEY is not set on the server, so the agent built into this image can't be signed or offered to devices.")
 		return nil
 	}
 	key, err := ParseUpdateSigningKey(signingKey)
@@ -130,6 +174,9 @@ func (s *Server) RegisterBundledAgents(ctx context.Context, dir, signingKey, cha
 		s.Log.Warn("bundled agents not registered: they do not trust RMM_UPDATE_SIGNING_KEY "+
 			"(rebuild the server image with TRUSTED_UPDATE_KEYS set to this key's public key; deploy.sh --build does this)",
 			"version", m.Version, "signing_public_key", pubB64)
+		s.setBundled(m.Version, "untrusted",
+			"The agent built into this image doesn't trust this server's update key, so it wasn't added as a release and devices keep their current agent. "+
+				"The image was built without TRUSTED_UPDATE_KEYS — rebuild with ./deploy.sh --build or deploy/redeploy.sh --build, which set it from RMM_UPDATE_SIGNING_KEY.")
 		return nil
 	}
 	if s.Blobs == nil {
@@ -198,6 +245,7 @@ func (s *Server) RegisterBundledAgents(ctx context.Context, dir, signingKey, cha
 	if registered == 0 {
 		s.Log.Info("bundled agents already registered", "version", m.Version, "channel", channel)
 	}
+	s.setBundled(m.Version, "registered", "")
 	return nil
 }
 
