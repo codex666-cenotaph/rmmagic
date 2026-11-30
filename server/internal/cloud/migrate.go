@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"encoding/json"
 	"net"
+	path_ "path"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +60,13 @@ const (
 	liveRepeatAbove = 60 // seconds
 	migrationLogMax = 64 << 10
 	cancelledMarker = "cancelled"
+)
+
+// Migration kinds.
+const (
+	KindMove      = "move"
+	KindCopy      = "copy"
+	KindPreflight = "preflight" // test of the transfer path, the tenant is untouched
 )
 
 // ErrNoMasterKey: the migration engine needs the master key to open the
@@ -117,7 +126,11 @@ func AdvanceMigration(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 			logLine(&m, "cancelled before it started")
 			return nil, finishMigration(ctx, tx, &m)
 		}
+		// Tests are short and only move a test payload: no slot needed.
 		for _, sid := range []uuid.UUID{m.SourceServerID, m.TargetServerID} {
+			if m.Kind == KindPreflight {
+				break
+			}
 			n, err := store.CountRunningMigrationsOn(ctx, tx, sid)
 			if err != nil {
 				return nil, err
@@ -214,9 +227,15 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 			return Task{}, stageError{"the transfer key can't be decrypted (master key changed?)"}
 		}
 		params["SECRET_SSH_KEY"] = string(key)
+		if m.Kind == KindPreflight {
+			name, folder := preflightFolder(*m)
+			params["NAME"], params["DATA_PATH"] = name, folder
+			params["PREFLIGHT"] = "1"
+			params["CHECK_PATH"] = m.TargetPath
+		}
 		// A move takes the tenant's backup policy along: check its
-		// destination from the target now.
-		if m.Kind == "move" && m.BackupPolicyID != nil && m.CloudTenantID != nil {
+		// destination from the target now (a test checks it too).
+		if (m.Kind == KindMove || m.Kind == KindPreflight) && m.BackupPolicyID != nil && m.CloudTenantID != nil {
 			bp, err := backupCheckParams(ctx, tx, box, tenantID, *m.BackupPolicyID, *m.CloudTenantID)
 			if err != nil {
 				// No check possible: the policy is detached at cutover.
@@ -245,6 +264,10 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 			"TARGET_HOSTS": strings.Join(transferCandidates(*m), " "), "TARGET_PORT": strconv.Itoa(*m.SSHPort),
 			"TARGET_PATH": m.TargetPath, "HOST_KEY": *m.TargetHostKey,
 			"WAS_RUNNING": wasRunning, "SECRET_SSH_KEY": string(key),
+		}
+		if m.Kind == KindPreflight {
+			_, folder := preflightFolder(*m)
+			params["MODE"], params["TARGET_PATH"] = "test", folder
 		}
 	case StageFinalize:
 		srv = dst
@@ -280,6 +303,15 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		srv = dst
 		params = map[string]string{"NAME": m.TargetName, "DATA_PATH": m.TargetPath,
 			"MIGRATION_ID": m.ID.String(), "PURGE": "1"}
+		if m.Kind == KindPreflight {
+			name, folder := preflightFolder(*m)
+			params["NAME"], params["DATA_PATH"] = name, folder
+			if m.FailedStage == nil { // the test copy went through: verify it
+				params["VERIFY_SHA"] = checkValue(*m, "copy")
+				params["NEED_KB"] = checkValue(*m, "size")
+				params["CHECK_PATH"] = m.TargetPath
+			}
+		}
 		// A transfer failed: collect the target sshd's view of it.
 		if m.FailedStage != nil && (*m.FailedStage == StageSync || *m.FailedStage == StageFinal) && m.StartedAt != nil {
 			params["SSHD_LOG_SINCE"] = strconv.FormatInt(m.StartedAt.Add(-time.Minute).Unix(), 10)
@@ -298,6 +330,97 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		logLine(m, "%s queued on %s", stageLabel(m.Stage), srv.Name)
 	}
 	return t, err
+}
+
+// Check is one item of a migration's checklist, reported by its steps
+// ("CM:check=id|status|label|detail", "CM:check_value=id|value").
+type Check struct {
+	ID     string `json:"id"`
+	Status string `json:"status"` // ok | warn | fail
+	Label  string `json:"label"`
+	Detail string `json:"detail"`
+	// Data later steps need (test payload checksum, tenant size).
+	Value string `json:"value,omitempty"`
+}
+
+func decodeChecks(raw json.RawMessage) []Check {
+	var cs []Check
+	_ = json.Unmarshal(raw, &cs)
+	return cs
+}
+
+// mergeChecks adds a step's checks, replacing earlier ones with the same ID.
+func mergeChecks(m *store.CloudMigration, kvs []KV) {
+	cs := decodeChecks(m.Checks)
+	find := func(id string) int {
+		for i, c := range cs {
+			if c.ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, line := range allValues(kvs, "check") {
+		f := strings.SplitN(line, "|", 4)
+		if len(f) < 4 || f[0] == "" {
+			continue
+		}
+		switch f[1] {
+		case "ok", "warn", "fail":
+		default:
+			continue
+		}
+		c := Check{ID: f[0], Status: f[1], Label: f[2], Detail: strings.TrimSpace(f[3])}
+		if i := find(c.ID); i >= 0 {
+			c.Value = cs[i].Value
+			cs[i] = c
+		} else {
+			cs = append(cs, c)
+		}
+	}
+	for _, line := range allValues(kvs, "check_value") {
+		id, v, ok := strings.Cut(line, "|")
+		if i := find(id); ok && i >= 0 {
+			cs[i].Value = strings.TrimSpace(v)
+		}
+	}
+	if raw, err := json.Marshal(cs); err == nil {
+		m.Checks = raw
+	}
+}
+
+// SetChecks replaces a migration's checklist (server-side checks made
+// before any step runs).
+func SetChecks(m *store.CloudMigration, cs []Check) {
+	if raw, err := json.Marshal(cs); err == nil {
+		m.Checks = raw
+	}
+}
+
+func checkValue(m store.CloudMigration, id string) string {
+	for _, c := range decodeChecks(m.Checks) {
+		if c.ID == id {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+func failedChecks(m store.CloudMigration) []Check {
+	var out []Check
+	for _, c := range decodeChecks(m.Checks) {
+		if c.Status == "fail" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// preflightFolder is a pre-flight's scratch folder next to where the
+// tenant would go (Clean up removes it if the test is abandoned).
+func preflightFolder(m store.CloudMigration) (name, path string) {
+	name = "rmmagic-preflight-" + m.ID.String()[:8]
+	return name, path_.Dir(m.TargetPath) + "/" + name
 }
 
 // transferCandidates: the transfer host, then the addresses the target
@@ -380,10 +503,16 @@ func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *
 	t store.CloudTask, ok bool, kvs []KV, out string) (any, error) {
 	m := *mp
 	defer func() { *mp = m }()
+	mergeChecks(&m, kvs)
 	m.ActiveJobID = nil
 
 	if !ok {
 		msg := errorSummary(t.Status, out)
+		// A step that died without naming a failed check (timeout, expiry,
+		// a missing tool) still shows up in the checklist.
+		if len(failedChecks(m)) == 0 && m.FailedStage == nil {
+			mergeChecks(&m, []KV{{Key: "check", Value: "step_" + m.Stage + "|fail|" + stageLabel(m.Stage) + "|" + msg}})
+		}
 		switch m.Stage {
 		case StageRollback:
 			m.Warnings = append(m.Warnings, "the source stack could not be restarted: "+msg)
@@ -438,6 +567,10 @@ func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *
 		}
 		m.Stage = StageSync
 	case StageSync:
+		if m.Kind == KindPreflight {
+			m.Stage = StageRevoke // verify, check disk space, clean up
+			break
+		}
 		m.LivePasses++
 		secs := intPtr(firstValue(kvs, "pass_seconds"))
 		m.LastPassSeconds = secs
@@ -536,6 +669,18 @@ func finishMigration(ctx context.Context, tx pgx.Tx, m *store.CloudMigration) er
 	m.FinishedAt = &now
 	m.SSHKeySealed = nil
 	m.Stage = StageDone
+	if m.Kind == KindPreflight && m.FailedStage == nil {
+		if fails := failedChecks(*m); len(fails) > 0 {
+			labels := make([]string, len(fails))
+			for i, c := range fails {
+				labels[i] = c.Label
+			}
+			msg := "failed checks: " + strings.Join(labels, ", ")
+			m.Error = &msg
+			st := StageRevoke
+			m.FailedStage = &st
+		}
+	}
 	switch {
 	case m.FailedStage == nil:
 		m.Status = "succeeded"
@@ -546,7 +691,7 @@ func finishMigration(ctx context.Context, tx pgx.Tx, m *store.CloudMigration) er
 		m.Status = "failed"
 	}
 	if m.Status != "succeeded" {
-		if m.Kind == "move" && m.CloudTenantID != nil {
+		if m.Kind == KindMove && m.CloudTenantID != nil {
 			var lastErr *string
 			if m.Status == "failed" && m.Error != nil {
 				msg := "move to " + m.TargetServerName + " failed: " + *m.Error
@@ -560,7 +705,7 @@ func finishMigration(ctx context.Context, tx pgx.Tx, m *store.CloudMigration) er
 				return err
 			}
 		}
-		if m.Kind == "copy" && m.TargetTenantID != nil {
+		if m.Kind == KindCopy && m.TargetTenantID != nil {
 			id := *m.TargetTenantID
 			m.TargetTenantID = nil
 			if err := store.SaveCloudMigration(ctx, tx, *m); err != nil {

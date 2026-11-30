@@ -6,6 +6,12 @@
 #  - the stack's images are pulled now so the cutover doesn't wait for them
 #  - optionally: the tenant's backup destination is checked from here
 # Reports the host key and sshd port the source needs.
+#
+# PREFLIGHT=1: a test run. DATA_PATH is a scratch folder for the test
+# payload; CHECK_PATH is where the tenant would go. Nothing is installed
+# beyond rsync/sshd, no images are pulled, and problems with the real
+# target folder are reported as checks instead of stopping.
+PREFLIGHT=$(param PREFLIGHT)
 NAME=$(param NAME)
 P=$(param DATA_PATH)
 ID=$(param MIGRATION_ID)
@@ -16,8 +22,15 @@ case "$KEY" in "ssh-ed25519 "*) ;; *) die "bad transfer key" ;; esac
 case "$KEY" in *[!A-Za-z0-9+/=\ -]*) die "bad transfer key" ;; esac
 
 MARK="$P/.rmmagic-migration"
-if [ -f "$P/docker-compose.yml" ] && [ "$(cat "$MARK" 2>/dev/null)" != "$ID" ]; then
-	die "$P already holds a tenant stack on this server; remove it (Clean up) or pick another server"
+CP=$P
+[ "$PREFLIGHT" = 1 ] && CP=$(param CHECK_PATH)
+if [ -f "$CP/docker-compose.yml" ] && [ "$(cat "$CP/.rmmagic-migration" 2>/dev/null)" != "$ID" ]; then
+	msg="$CP already holds a tenant stack on this server; remove it (Clean up) or pick another server"
+	[ "$PREFLIGHT" = 1 ] && check target_folder fail "Target folder" "$msg" || fatal target_folder "Target folder" "$msg"
+elif [ -e "$CP" ] && [ "$PREFLIGHT" = 1 ] && [ -n "$(ls -A "$CP" 2>/dev/null)" ]; then
+	check target_folder warn "Target folder" "$CP exists and is not empty (files there are replaced by the copy)"
+else
+	check target_folder ok "Target folder" "$CP is free"
 fi
 mkdir -p "$P"
 chmod 755 "$P"
@@ -30,7 +43,7 @@ if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
 	command -v apt-get >/dev/null 2>&1 && apt-get install -y -qq openssh-server >/dev/null
 fi
 SSHD=$(command -v sshd || echo /usr/sbin/sshd)
-[ -x "$SSHD" ] || die "openssh-server could not be installed"
+[ -x "$SSHD" ] || fatal sshd "SSH server" "openssh-server could not be installed"
 [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1
 systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
 # sshd -T needs its privilege separation dir, which socket-activated
@@ -40,25 +53,25 @@ CFG=$("$SSHD" -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null || "$SSH
 [ -n "$CFG" ] || echo "WARNING: could not read the effective sshd configuration (sshd -T failed); relying on the login test below"
 PRL=$(printf '%s\n' "$CFG" | awk '$1=="permitrootlogin"{print $2; exit}')
 case "$PRL" in
-	no) die "sshd on this server does not allow root logins (PermitRootLogin no); the transfer needs a forced-command root key" ;;
+	no) fatal sshd "SSH server" "sshd on this server does not allow root logins (PermitRootLogin no); the transfer needs a forced-command root key" ;;
 esac
 PORT=$(printf '%s\n' "$CFG" | awk '$1=="port"{print $2; exit}')
 # Other sshd settings that would refuse the transfer key for root.
 cfgval() { printf '%s\n' "$CFG" | awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}'; }
-[ "$(cfgval pubkeyauthentication)" = no ] && die "sshd on this server has PubkeyAuthentication no; the transfer needs a key login"
+[ "$(cfgval pubkeyauthentication)" = no ] && fatal sshd "SSH server" "sshd on this server has PubkeyAuthentication no; the transfer needs a key login"
 AU=$(cfgval allowusers)
 if [ -n "$AU" ] && ! printf ' %s ' "$AU" | grep -Eq ' root(@[^ ]*)? '; then
-	die "sshd on this server only allows users '$AU' (AllowUsers); add root for the transfer"
+	fatal sshd "SSH server" "sshd on this server only allows users '$AU' (AllowUsers); add root for the transfer"
 fi
 DU=$(cfgval denyusers)
 if [ -n "$DU" ] && printf ' %s ' "$DU" | grep -Eq ' root(@[^ ]*)? '; then
-	die "sshd on this server denies root (DenyUsers $DU)"
+	fatal sshd "SSH server" "sshd on this server denies root (DenyUsers $DU)"
 fi
 AG=$(cfgval allowgroups)
 if [ -n "$AG" ]; then
 	ok=0
 	for g in $(id -Gn root 2>/dev/null); do printf ' %s ' "$AG" | grep -q " $g " && ok=1; done
-	[ "$ok" = 1 ] || die "sshd on this server only allows groups '$AG' (AllowGroups); root is in none of them"
+	[ "$ok" = 1 ] || fatal sshd "SSH server" "sshd on this server only allows groups '$AG' (AllowGroups); root is in none of them"
 fi
 case " $(cfgval authorizedkeysfile) " in
 	*" .ssh/authorized_keys "* | *" %h/.ssh/authorized_keys "* | *" /root/.ssh/authorized_keys "* | "  ") ;;
@@ -70,9 +83,14 @@ for ip in $(hostname -I 2>/dev/null); do
 	case "$ip" in *:* | 127.* | 169.254.*) ;; *) addrs="$addrs $ip" ;; esac
 done
 cm addresses "${addrs# }"
+if [ -n "$CFG" ]; then
+	check sshd ok "SSH server" "sshd on port ${PORT:-22}; root key logins allowed"
+else
+	check sshd warn "SSH server" "sshd configuration unreadable; assuming port 22 (the login test below decides)"
+fi
 cm ssh_port "${PORT:-22}"
 HK=$(awk '{print $1" "$2}' /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)
-[ -n "$HK" ] || die "no ed25519 host key in /etc/ssh"
+[ -n "$HK" ] || fatal sshd "SSH server" "no ed25519 host key in /etc/ssh"
 cm host_key "$HK"
 
 echo "==> Authorizing the one-off transfer key"
@@ -118,32 +136,46 @@ rc=$?
 if [ $rc != 255 ]; then
 	echo "Key login works locally."
 	cm key_test ok
+	check key_login ok "Transfer key" "accepted by this server's sshd, restricted to rsync into the target folder"
 else
 	case "$out" in
 		*"Permission denied"*)
 			sleep 1
 			why=$(sshd_log_since "$t0" | tr '\n' ' ')
-			die "sshd on this server refuses the transfer key for root: ${why:-$out}"
+			fatal key_login "Transfer key" "sshd on this server refuses the transfer key for root: ${why:-$out}"
 			;;
-		*) echo "WARNING: local login test inconclusive ($(printf '%s' "$out" | tail -n 1)); continuing" ;;
+		*) check key_login warn "Transfer key" "local login test inconclusive ($(printf '%s' "$out" | tail -n 1)); the source's login decides" ;;
 	esac
 fi
 
-echo "==> Checking Docker and pre-pulling images"
-ensure_docker
-for img in "$(param NC_IMAGE)" "$(param OO_IMAGE)" "$(param DB_IMAGE)"; do
-	[ -n "$img" ] || continue
-	docker pull --quiet "$img" >/dev/null 2>&1 && echo "pulled $img" || echo "WARNING: could not pre-pull $img"
-done
+if [ "$PREFLIGHT" = 1 ]; then
+	dv=$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -n1)
+	if [ -n "$dv" ] && docker compose version >/dev/null 2>&1; then
+		check docker ok "Docker" "Docker $dv with compose"
+	elif [ -n "$dv" ]; then
+		check docker warn "Docker" "Docker $dv; the compose plugin is installed during the move"
+	else
+		check docker warn "Docker" "not installed or not running; installed during the move"
+	fi
+else
+	echo "==> Checking Docker and pre-pulling images"
+	ensure_docker
+	for img in "$(param NC_IMAGE)" "$(param OO_IMAGE)" "$(param DB_IMAGE)"; do
+		[ -n "$img" ] || continue
+		docker pull --quiet "$img" >/dev/null 2>&1 && echo "pulled $img" || echo "WARNING: could not pre-pull $img"
+	done
+fi
 
-df -Pk "$(existing_ancestor "$P")" 2>/dev/null | awk 'NR==2{print "CM:free_kb=" $4}'
+df -Pk "$(existing_ancestor "$CP")" 2>/dev/null | awk 'NR==2{print "CM:free_kb=" $4}'
 
 if [ -n "$(param BACKUP_KIND)" ]; then
 	echo "==> Checking the backup destination from this server"
 	if restic_setup && restic_reachable; then
 		cm backup_ok 1
+		check backup ok "Backup destination" "reachable from this server; the backup policy moves with the tenant"
 	else
 		cm backup_ok 0
+		check backup warn "Backup destination" "not reachable from this server; the tenant's backup policy would be detached"
 	fi
 fi
 echo "PREPARE_OK"

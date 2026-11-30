@@ -425,7 +425,8 @@ func NextCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, s CloudS
 			FROM cloud_tenants WHERE server_id = $1
 			UNION ALL
 			SELECT target_nextcloud_port, target_onlyoffice_port, target_db_port
-			FROM cloud_migrations WHERE target_server_id = $1 AND status IN ('queued','running'))
+			FROM cloud_migrations WHERE target_server_id = $1 AND status IN ('queued','running')
+			  AND kind <> 'preflight')
 		SELECT GREATEST(COALESCE(max(nc) + 1, $2), $2),
 		       GREATEST(COALESCE(max(oo) + 1, $3), $3),
 		       GREATEST(COALESCE(max(db) + 1, $4), $4)

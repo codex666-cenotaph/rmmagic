@@ -422,6 +422,65 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		t.Fatalf("tenant after cancel: %v", back)
 	}
 
+	// --- pre-flight test: the real transfer path, the tenant untouched ---
+	pf := alpha.post(t, "/api/v1/cloud/migrations/preflight", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 202)
+	pfID := pf["migration_ids"].([]any)[0].(string)
+	if tn := tenant(tid); tn["status"] != "running" || tn["migration_id"] != nil {
+		t.Fatalf("a test must not touch the tenant: %v", tn)
+	}
+	for _, x := range alpha.get(t, "/api/v1/cloud/migrations", 200)["migrations"].([]any) {
+		if x.(map[string]any)["id"] == pfID {
+			t.Fatal("tests are not listed with real migrations")
+		}
+	}
+	folder := "/srv/a/rmmagic-preflight-" + pfID[:8]
+	prep = src.next("preflight prepare", "PREPARE_OK")
+	if prep.Params["PREFLIGHT"] != "1" || prep.Params["DATA_PATH"] != folder || prep.Params["CHECK_PATH"] != "/srv/a/initech" ||
+		prep.Params["BACKUP_REPO"] != repo {
+		t.Fatalf("preflight prepare params: %v", prep.Params)
+	}
+	src.reply(prep, true, "CM:check=target_folder|ok|Target folder|free\nCM:check=sshd|ok|SSH server|port 22\n"+
+		"CM:ssh_port=22\nCM:host_key="+hostKey+"\nCM:check=key_login|ok|Transfer key|accepted\nCM:backup_ok=1\nPREPARE_OK\n")
+	sync = dst.next("preflight copy", "TEST_OK")
+	if sync.Params["MODE"] != "test" || sync.Params["TARGET_PATH"] != folder || sync.Params["DATA_PATH"] != "/srv/b/initech" {
+		t.Fatalf("preflight sync params: %v", sync.Params)
+	}
+	dst.reply(sync, true, "CM:check=ssh|ok|SSH from the source|logged in\nCM:check=size|ok|Tenant size|2 GB\n"+
+		"CM:check_value=size|2097152\nCM:check=copy|ok|Test copy|16 MB in 0.2 s\nCM:check_value=copy|abc123\nTEST_OK\n")
+	rv = src.next("preflight verify", "REVOKE_OK")
+	if rv.Params["VERIFY_SHA"] != "abc123" || rv.Params["NEED_KB"] != "2097152" || rv.Params["DATA_PATH"] != folder ||
+		rv.Params["CHECK_PATH"] != "/srv/a/initech" || rv.Params["PURGE"] != "1" {
+		t.Fatalf("preflight verify params: %v", rv.Params)
+	}
+	src.reply(rv, true, "CM:check=integrity|ok|Copy integrity|preserved\nCM:check=disk|ok|Disk space|plenty\nREVOKE_OK\n")
+	waitFor("preflight passed", func() bool { return migration(pfID)["status"] == "succeeded" })
+	ids := []string{}
+	for _, c := range migration(pfID)["checks"].([]any) {
+		c := c.(map[string]any)
+		if c["status"] != "ok" {
+			t.Fatalf("check %v", c)
+		}
+		ids = append(ids, c["id"].(string))
+	}
+	if strings.Join(ids, ",") != "source_online,target_online,target_folder,sshd,key_login,ssh,size,copy,integrity,disk" {
+		t.Fatalf("checks = %v", ids)
+	}
+	// A test of a copy whose name is taken, with too little disk: failed,
+	// listing what failed.
+	pf = alpha.post(t, "/api/v1/cloud/migrations/preflight", obj{"tenant_ids": []string{tid}, "target_server_id": srcID,
+		"mode": "copy", "target_names": obj{tid: "initech-dr"}}, 202)
+	pf2 := pf["migration_ids"].([]any)[0].(string)
+	prep = src.next("preflight 2 prepare", "PREPARE_OK")
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nPREPARE_OK\n")
+	sync = dst.next("preflight 2 copy", "TEST_OK")
+	dst.reply(sync, true, "CM:check=copy|ok|Test copy|ok\nCM:check_value=copy|abc\nTEST_OK\n")
+	rv = src.next("preflight 2 verify", "REVOKE_OK")
+	src.reply(rv, true, "CM:check=disk|fail|Disk space|needs 2 GB, only 1 GB free\nREVOKE_OK\n")
+	waitFor("preflight 2 failed", func() bool { return migration(pf2)["status"] == "failed" })
+	if e := fmt.Sprint(migration(pf2)["error"]); !strings.Contains(e, "Copy's tenant ID") || !strings.Contains(e, "Disk space") {
+		t.Fatalf("preflight 2 error: %s", e)
+	}
+
 	// --- a refused transfer: the target's sshd log ends up in the error ---
 	mv = alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 202)
 	refusedID := mv["migration_ids"].([]any)[0].(string)

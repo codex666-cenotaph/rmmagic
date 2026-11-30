@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -29,6 +30,8 @@ type CloudMigration struct {
 	TargetDBPort         int
 	TransferHost         string
 	TargetAddresses      []string
+	// Checks reported by the steps: [{id, status, label, detail, value}].
+	Checks json.RawMessage
 	SSHPort              *int
 	TargetHostKey        *string
 	SSHKeySealed         []byte
@@ -68,7 +71,7 @@ const cloudMigrationSelect = `
 	SELECT m.id, m.kind, m.cloud_tenant_id, m.target_tenant_id, m.tenant_name, m.target_name,
 	       m.source_server_id, ss.name, m.target_server_id, ts.name, m.source_path, m.target_path,
 	       m.target_nextcloud_port, m.target_onlyoffice_port, m.target_db_port,
-	       m.transfer_host, m.target_addresses, m.ssh_port, m.target_host_key, m.ssh_key_sealed, m.ssh_public_key,
+	       m.transfer_host, m.target_addresses, m.checks, m.ssh_port, m.target_host_key, m.ssh_key_sealed, m.ssh_public_key,
 	       m.source_status, m.auto_cutover, m.remove_source, m.start_target,
 	       m.backup_policy_id, m.backup_reachable, m.status, m.stage, m.failed_stage,
 	       m.live_passes, m.last_pass_seconds, m.transferred_bytes, m.cancel_requested, m.cutover_requested,
@@ -84,7 +87,7 @@ func scanCloudMigration(row pgx.Row) (CloudMigration, error) {
 	err := row.Scan(&m.ID, &m.Kind, &m.CloudTenantID, &m.TargetTenantID, &m.TenantName, &m.TargetName,
 		&m.SourceServerID, &m.SourceServerName, &m.TargetServerID, &m.TargetServerName, &m.SourcePath, &m.TargetPath,
 		&m.TargetNextcloudPort, &m.TargetOnlyofficePort, &m.TargetDBPort,
-		&m.TransferHost, &m.TargetAddresses, &m.SSHPort, &m.TargetHostKey, &m.SSHKeySealed, &m.SSHPublicKey,
+		&m.TransferHost, &m.TargetAddresses, &m.Checks, &m.SSHPort, &m.TargetHostKey, &m.SSHKeySealed, &m.SSHPublicKey,
 		&m.SourceStatus, &m.AutoCutover, &m.RemoveSource, &m.StartTarget,
 		&m.BackupPolicyID, &m.BackupReachable, &m.Status, &m.Stage, &m.FailedStage,
 		&m.LivePasses, &m.LastPassSeconds, &m.TransferredBytes, &m.CancelRequested, &m.CutoverRequested,
@@ -103,18 +106,21 @@ func InsertCloudMigration(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, m 
 	if m.ID == uuid.Nil {
 		m.ID = uuid.New()
 	}
+	if len(m.Checks) == 0 {
+		m.Checks = json.RawMessage("[]")
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO cloud_migrations (id, tenant_id, kind, cloud_tenant_id, target_tenant_id, tenant_name, target_name,
 		    source_server_id, target_server_id, source_path, target_path,
 		    target_nextcloud_port, target_onlyoffice_port, target_db_port, transfer_host,
 		    ssh_key_sealed, ssh_public_key, source_status, auto_cutover, remove_source, start_target,
-		    backup_policy_id, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+		    backup_policy_id, created_by, checks)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
 		m.ID, tenantID, m.Kind, m.CloudTenantID, m.TargetTenantID, m.TenantName, m.TargetName,
 		m.SourceServerID, m.TargetServerID, m.SourcePath, m.TargetPath,
 		m.TargetNextcloudPort, m.TargetOnlyofficePort, m.TargetDBPort, m.TransferHost,
 		m.SSHKeySealed, m.SSHPublicKey, m.SourceStatus, m.AutoCutover, m.RemoveSource, m.StartTarget,
-		m.BackupPolicyID, m.CreatedBy)
+		m.BackupPolicyID, m.CreatedBy, m.Checks)
 	return m.ID, err
 }
 
@@ -135,8 +141,13 @@ func GetCloudMigrationByJob(ctx context.Context, tx pgx.Tx, jobID uuid.UUID) (Cl
 
 // ListCloudMigrations returns migrations newest first: active ones plus
 // those finished within `recent`, optionally of one tenant.
-func ListCloudMigrations(ctx context.Context, tx pgx.Tx, cloudTenantID *uuid.UUID, recent time.Duration, limit int) ([]CloudMigration, error) {
+// Pre-flight tests are left out unless includePreflight.
+func ListCloudMigrations(ctx context.Context, tx pgx.Tx, cloudTenantID *uuid.UUID, recent time.Duration, limit int,
+	includePreflight bool) ([]CloudMigration, error) {
 	q := cloudMigrationSelect + ` WHERE (m.status IN ('queued','running') OR m.finished_at > $1)`
+	if !includePreflight {
+		q += ` AND m.kind <> 'preflight'`
+	}
 	args := []any{time.Now().Add(-recent)}
 	if cloudTenantID != nil {
 		q += ` AND (m.cloud_tenant_id = $2 OR m.target_tenant_id = $2)`
@@ -190,7 +201,7 @@ func CountRunningMigrationsOn(ctx context.Context, tx pgx.Tx, serverID uuid.UUID
 	var n int
 	err := tx.QueryRow(ctx, `
 		SELECT count(*) FROM cloud_migrations
-		WHERE status = 'running' AND (source_server_id = $1 OR target_server_id = $1)`, serverID).Scan(&n)
+		WHERE status = 'running' AND kind <> 'preflight' AND (source_server_id = $1 OR target_server_id = $1)`, serverID).Scan(&n)
 	return n, err
 }
 
@@ -202,6 +213,9 @@ func SaveCloudMigration(ctx context.Context, tx pgx.Tx, m CloudMigration) error 
 	if m.TargetAddresses == nil {
 		m.TargetAddresses = []string{}
 	}
+	if len(m.Checks) == 0 {
+		m.Checks = json.RawMessage("[]")
+	}
 	_, err := tx.Exec(ctx, `
 		UPDATE cloud_migrations SET
 			target_tenant_id = $2, ssh_port = $3, target_host_key = $4, ssh_key_sealed = $5,
@@ -210,14 +224,14 @@ func SaveCloudMigration(ctx context.Context, tx pgx.Tx, m CloudMigration) error 
 			cancel_requested = $13, cutover_requested = $14, frozen_at = $15, unfrozen_at = $16,
 			error = $17, warnings = $18, log = $19, active_job_id = $20,
 			started_at = $21, finished_at = $22, backup_policy_id = $23,
-			transfer_host = $24, target_addresses = $25, updated_at = now()
+			transfer_host = $24, target_addresses = $25, checks = $26, updated_at = now()
 		WHERE id = $1`,
 		m.ID, m.TargetTenantID, m.SSHPort, m.TargetHostKey, m.SSHKeySealed,
 		m.BackupReachable, m.Status, m.Stage, m.FailedStage,
 		m.LivePasses, m.LastPassSeconds, m.TransferredBytes,
 		m.CancelRequested, m.CutoverRequested, m.FrozenAt, m.UnfrozenAt,
 		m.Error, m.Warnings, m.Log, m.ActiveJobID,
-		m.StartedAt, m.FinishedAt, m.BackupPolicyID, m.TransferHost, m.TargetAddresses)
+		m.StartedAt, m.FinishedAt, m.BackupPolicyID, m.TransferHost, m.TargetAddresses, m.Checks)
 	return err
 }
 
@@ -225,6 +239,7 @@ func SaveCloudMigration(ctx context.Context, tx pgx.Tx, m CloudMigration) error 
 func ActiveMigrationOf(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UUID) (CloudMigration, error) {
 	return scanCloudMigration(tx.QueryRow(ctx, cloudMigrationSelect+`
 		WHERE (m.cloud_tenant_id = $1 OR m.target_tenant_id = $1) AND m.status IN ('queued','running')
+		  AND m.kind <> 'preflight'
 		ORDER BY m.created_at DESC LIMIT 1`, cloudTenantID))
 }
 

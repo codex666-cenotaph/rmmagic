@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -50,12 +51,13 @@ type cloudMigrationJSON struct {
 	FrozenAt         *time.Time `json:"frozen_at"`
 	UnfrozenAt       *time.Time `json:"unfrozen_at"`
 	// Seconds the tenant was (or has so far been) unavailable.
-	DowntimeSeconds *float64   `json:"downtime_seconds"`
-	Error           *string    `json:"error"`
-	Warnings        []string   `json:"warnings"`
-	Log             string     `json:"log,omitempty"`
-	ActiveTaskID    *uuid.UUID `json:"active_task_id"`
-	ActiveTaskState *string    `json:"active_task_status"`
+	DowntimeSeconds *float64        `json:"downtime_seconds"`
+	Error           *string         `json:"error"`
+	Warnings        []string        `json:"warnings"`
+	Log             string          `json:"log,omitempty"`
+	ActiveTaskID    *uuid.UUID      `json:"active_task_id"`
+	ActiveTaskState *string         `json:"active_task_status"`
+	Checks          json.RawMessage `json:"checks"`
 	// Why the current step may be aborted ("" = it is progressing).
 	StuckReason string     `json:"stuck_reason"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -78,6 +80,10 @@ func toCloudMigrationJSON(m store.CloudMigration, withLog bool) cloudMigrationJS
 		CancelRequested: m.CancelRequested, FrozenAt: m.FrozenAt, UnfrozenAt: m.UnfrozenAt,
 		Error: m.Error, Warnings: m.Warnings, ActiveTaskID: m.ActiveJobID, ActiveTaskState: m.ActiveJobState,
 		CreatedAt: m.CreatedAt, StartedAt: m.StartedAt, FinishedAt: m.FinishedAt,
+		Checks: m.Checks,
+	}
+	if len(j.Checks) == 0 {
+		j.Checks = json.RawMessage("[]")
 	}
 	if m.FrozenAt != nil && m.SourceStatus == "running" {
 		end := time.Now()
@@ -128,6 +134,20 @@ type createMigrationReq struct {
 }
 
 func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Request) {
+	s.createCloudMigrations(w, r, false)
+}
+
+// handlePreflightCloudMigrations runs the same request as a test: per
+// tenant, the target is prepared (sshd, key, folder, Docker, backup
+// destination), the source logs in with the transfer key and copies a test
+// payload, the target verifies it and checks disk space, and everything is
+// cleaned up. The tenants are not touched; results are the migrations'
+// checks.
+func (s *Server) handlePreflightCloudMigrations(w http.ResponseWriter, r *http.Request) {
+	s.createCloudMigrations(w, r, true)
+}
+
+func (s *Server) createCloudMigrations(w http.ResponseWriter, r *http.Request, preflight bool) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req createMigrationReq
@@ -196,21 +216,29 @@ func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Requ
 			if src.ID == dst.ID && req.Mode == "move" {
 				return errCloudConflict{t.DisplayName + " already runs on " + dst.Name}
 			}
-			if t.Status != "running" && t.Status != "stopped" {
+			if preflight {
+				// nothing below applies: the tenant is left alone
+			} else if t.Status != "running" && t.Status != "stopped" {
 				return errCloudConflict{t.DisplayName + " is " + t.Status + "; only running or stopped tenants can be moved or copied"}
 			}
-			if taskActive(t) {
+			if preflight {
+				// skip the in-flight checks
+			} else if taskActive(t) {
 				return errCloudConflict{"another task is still running for " + t.DisplayName}
 			}
-			if _, err := store.ActiveMigrationOf(ctx, tx, t.ID); err == nil {
+			if preflight {
+				// tests may run beside anything
+			} else if _, err := store.ActiveMigrationOf(ctx, tx, t.ID); err == nil {
 				return errCloudConflict{t.DisplayName + " is already being moved or copied"}
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			if busy, err := store.HasRunningCloudBackup(ctx, tx, t.ID); err != nil {
-				return err
-			} else if busy {
-				return errCloudConflict{"a backup or restore of " + t.DisplayName + " is running"}
+			if !preflight {
+				if busy, err := store.HasRunningCloudBackup(ctx, tx, t.ID); err != nil {
+					return err
+				} else if busy {
+					return errCloudConflict{"a backup or restore of " + t.DisplayName + " is running"}
+				}
 			}
 			targetName := t.Name
 			if req.Mode == "copy" {
@@ -222,9 +250,11 @@ func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Requ
 					return errBadRequest{"copy name " + targetName + " must be 2-41 lowercase letters, digits or dashes"}
 				}
 			}
-			nc, oo, db, err := store.NextCloudPorts(ctx, tx, dst.ID, set)
-			if err != nil {
-				return err
+			var nc, oo, db int
+			if !preflight { // a test reserves no ports
+				if nc, oo, db, err = store.NextCloudPorts(ctx, tx, dst.ID, set); err != nil {
+					return err
+				}
 			}
 			priv, pub, err := cloud.NewSSHKey()
 			if err != nil {
@@ -243,8 +273,15 @@ func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Requ
 				TransferHost: host, SSHKeySealed: sealedKey, SSHPublicKey: pub,
 				SourceStatus: t.Status, AutoCutover: auto, CreatedBy: userIDPtr(p),
 			}
-			switch req.Mode {
-			case "move":
+			switch {
+			case preflight:
+				m.Kind = cloud.KindPreflight
+				m.StartTarget = false
+				cloud.SetChecks(&m, preflightServerChecks(ctx, tx, req.Mode, t, src, dst, targetName))
+				if req.Mode == "move" {
+					m.BackupPolicyID = t.BackupPolicyID // checked from the target
+				}
+			case req.Mode == "move":
 				m.RemoveSource = req.RemoveSource
 				m.StartTarget = t.Status == "running"
 				m.BackupPolicyID = t.BackupPolicyID
@@ -252,7 +289,7 @@ func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Requ
 				if err := store.SetCloudTenantStatus(ctx, tx, t.ID, "migrating", nil); err != nil {
 					return err
 				}
-			case "copy":
+			case req.Mode == "copy":
 				// The copy is a new tenant record from the start: it holds the
 				// ports and name, and shares the source's credentials (its
 				// database carries them).
@@ -283,7 +320,11 @@ func (s *Server) handleCreateCloudMigrations(w http.ResponseWriter, r *http.Requ
 				return err
 			}
 			ids = append(ids, migID)
-			if err := recordAudit(ctx, tx, "cloud.tenant."+req.Mode, "cloud_tenant", t.ID, map[string]any{
+			action := "cloud.tenant." + req.Mode
+			if preflight {
+				action = "cloud.tenant.preflight"
+			}
+			if err := recordAudit(ctx, tx, action, "cloud_tenant", t.ID, map[string]any{
 				"name": t.Name, "from": src.Name, "to": dst.Name, "migration_id": migID, "target_name": targetName,
 			}); err != nil {
 				return err
@@ -334,7 +375,7 @@ func (s *Server) handleListCloudMigrations(w http.ResponseWriter, r *http.Reques
 	}
 	out := []cloudMigrationJSON{}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		list, err := store.ListCloudMigrations(ctx, tx, tenantFilter, recent, 100)
+		list, err := store.ListCloudMigrations(ctx, tx, tenantFilter, recent, 100, false)
 		if err != nil {
 			return err
 		}
@@ -504,4 +545,37 @@ func (s *Server) handleAbortCloudMigration(w http.ResponseWriter, r *http.Reques
 	}
 	s.deliverCloudTasks(ctx, p.TenantID, tasks)
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+// preflightServerChecks are the checks the control plane can make itself:
+// both agents online, and for a copy, its tenant ID still free.
+func preflightServerChecks(ctx context.Context, tx pgx.Tx, mode string, t store.CloudTenant,
+	src, dst store.CloudServer, targetName string) []cloud.Check {
+	var cs []cloud.Check
+	for _, x := range []struct {
+		id, role string
+		srv      store.CloudServer
+	}{{"source_online", "Source", src}, {"target_online", "Target", dst}} {
+		c := cloud.Check{ID: x.id, Label: x.role + " server", Status: "ok", Detail: x.srv.Name + "'s agent is online"}
+		if x.srv.DeviceLastSeen == nil || time.Since(*x.srv.DeviceLastSeen) > onlineWindow {
+			c.Status, c.Detail = "warn", x.srv.Name+"'s agent is offline; the test waits until it reconnects"
+		}
+		cs = append(cs, c)
+	}
+	if mode == "copy" {
+		c := cloud.Check{ID: "copy_name", Label: "Copy's tenant ID", Status: "ok", Detail: targetName + " is available"}
+		if all, err := store.ListCloudTenants(ctx, tx, nil); err == nil {
+			for _, o := range all {
+				if o.Name == targetName {
+					c.Status, c.Detail = "fail", "a tenant named "+targetName+" already exists"
+				}
+			}
+		}
+		cs = append(cs, c)
+	}
+	if t.Status != "running" && t.Status != "stopped" {
+		cs = append(cs, cloud.Check{ID: "tenant_state", Label: "Tenant state", Status: "fail",
+			Detail: t.DisplayName + " is " + t.Status + "; only running or stopped tenants can be moved or copied"})
+	}
+	return cs
 }

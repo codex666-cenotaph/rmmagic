@@ -235,3 +235,11 @@ sshd_log_since() {
 		done
 	} | grep -E "$pat" | sed 's/^.*sshd\[[0-9]*\]: //' | awk '!seen[$0]++' | tail -n 6
 }
+
+# Pre-flight / migration checks: one result line per check, shown as a
+# checklist. check ID STATUS(ok|warn|fail) LABEL DETAIL
+check() { cm check "$1|$2|$3|$4"; [ "$2" = fail ] && echo "CHECK FAILED: $3: $4" || echo "check $2: $3: $4"; }
+# A failed check that ends the step.
+fatal() { check "$1" fail "$2" "$3"; die "$3"; }
+check_value() { cm check_value "$1|$2"; }
+human_kb() { awk -v k="$1" 'BEGIN{ if (k>=1048576) printf "%.1f GB", k/1048576; else printf "%.0f MB", k/1024 }'; }

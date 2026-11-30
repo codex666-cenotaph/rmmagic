@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { ErrorText, fmtBytes, fmtRelative, fmtTime, Modal } from "../../components/ui";
@@ -70,6 +70,96 @@ export function MigrationSteps({ m }: { m: api.CloudMigration }) {
         );
       })}
     </ol>
+  );
+}
+
+const CHECK_ICON: Record<api.MigrationCheck["status"], string> = { ok: "✓", warn: "!", fail: "✕" };
+
+/** A migration's checks (pre-flight results, or what a real move saw). */
+export function Checklist({ checks }: { checks: api.MigrationCheck[] }) {
+  if (checks.length === 0) return null;
+  return (
+    <ul className="checklist">
+      {checks.map((c) => (
+        <li key={c.id} className={`check-${c.status}`}>
+          <span className="check-icon" aria-label={c.status}>
+            {CHECK_ICON[c.status]}
+          </span>
+          <span>
+            <strong>{c.label}</strong> <span className="muted">{c.detail}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const PREFLIGHT_STEPS: Partial<Record<api.CloudMigrationStage, string>> = {
+  queued: "Waiting for the servers…",
+  prepare: "Preparing the target (sshd, transfer key, folder, Docker)…",
+  sync: "Logging in from the source and copying a test payload…",
+  revoke: "Verifying the copy, checking disk space, cleaning up…",
+};
+
+/** Live results of the pre-flight tests started from the dialog. */
+function PreflightResults({ ids, tenants }: { ids: string[]; tenants: api.CloudTenant[] }) {
+  const results = useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ["cloud-migrations", id],
+      queryFn: () => api.getCloudMigration(id),
+      refetchInterval: (q: { state: { data?: api.CloudMigration } }) =>
+        q.state.data && !MIGRATION_ACTIVE(q.state.data) ? (false as const) : 1500,
+    })),
+  });
+  const done = results.filter((r) => r.data && !MIGRATION_ACTIVE(r.data));
+  const failed = done.filter((r) => r.data!.status !== "succeeded").length;
+  const warns = done.filter((r) => r.data!.checks.some((c) => c.status === "warn")).length;
+  return (
+    <fieldset>
+      <legend>
+        Pre-flight test{" "}
+        {done.length < ids.length ? (
+          <span className="muted">
+            ({done.length}/{ids.length} done)
+          </span>
+        ) : failed ? (
+          <span className="badge badge-crit">{failed} failed</span>
+        ) : warns ? (
+          <span className="badge badge-warn">passed with warnings</span>
+        ) : (
+          <span className="badge badge-ok">all passed</span>
+        )}
+      </legend>
+      <div style={{ display: "grid", gap: 10, maxHeight: 300, overflow: "auto" }}>
+        {results.map((r, i) => {
+          const m = r.data;
+          const t = tenants.find((x) => x.id === m?.cloud_tenant_id);
+          return (
+            <div key={ids[i]}>
+              <div style={{ fontSize: 13, marginBottom: 4 }}>
+                <strong>{t?.display_name ?? m?.tenant_name ?? "…"}</strong>{" "}
+                {m && MIGRATION_ACTIVE(m) && (
+                  <span className="muted">
+                    {m.stuck_reason ? `stuck: ${m.stuck_reason}` : PREFLIGHT_STEPS[m.stage] ?? m.stage}
+                  </span>
+                )}
+                {m && !MIGRATION_ACTIVE(m) && (
+                  <span className={`badge ${m.status === "succeeded" ? "badge-ok" : "badge-crit"}`}>
+                    {m.status === "succeeded" ? "passed" : m.status}
+                  </span>
+                )}
+              </div>
+              {m && <Checklist checks={m.checks} />}
+              {m?.status === "failed" && m.error && !m.checks.some((c) => c.status === "fail") && (
+                <p className="error" style={{ margin: 0 }}>
+                  {m.error}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }
 
@@ -308,6 +398,7 @@ export function MigrationModal({ id, onClose }: { id: string; onClose: () => voi
               </tr>
             </tbody>
           </table>
+          <Checklist checks={m.checks} />
           {m.error && <p className="error">{m.error}</p>}
           {m.warnings.map((w) => (
             <p key={w} className="muted" style={{ margin: 0 }}>
@@ -392,6 +483,25 @@ export function MoveTenantsModal({
   }, [mode, tenants, policies.data, destinations.data, target, tgt?.name]);
 
   const qc = useQueryClient();
+  const body = (): api.CreateMigrationBody => ({
+    tenant_ids: tenants.map((t) => t.id),
+    target_server_id: target,
+    mode,
+    auto_cutover: autoCutover,
+    remove_source: mode === "move" ? removeSource : undefined,
+    start_copy: mode === "copy" ? startCopy : undefined,
+    target_names: mode === "copy" && tenants.length === 1 ? { [tenants[0].id]: copyName } : undefined,
+    name_suffix: mode === "copy" ? suffix : undefined,
+    transfer_host: transferHost.trim() || undefined,
+  });
+  // Pre-flight results belong to the settings they were run with.
+  const [preflight, setPreflight] = useState<{ key: string; ids: string[] } | null>(null);
+  const settingsKey = JSON.stringify([target, mode, copyName, suffix, transferHost.trim()]);
+  const shownPreflight = preflight?.key === settingsKey ? preflight : null;
+  const test = useMutation({
+    mutationFn: () => api.preflightCloudMigrations(body()),
+    onSuccess: (r) => setPreflight({ key: settingsKey, ids: r.migration_ids }),
+  });
   const submit = useMutation({
     mutationFn: () =>
       api.createCloudMigrations({
@@ -569,10 +679,24 @@ export function MoveTenantsModal({
             {sameHost.map((t) => t.display_name).join(", ")} already run{sameHost.length > 1 ? "" : "s"} on {tgt?.name}.
           </p>
         )}
-        <ErrorText error={submit.error} />
+        {shownPreflight && <PreflightResults ids={shownPreflight.ids} tenants={tenants} />}
+        {preflight && !shownPreflight && (
+          <p className="muted" style={{ margin: 0 }}>
+            Settings changed since the last pre-flight test — run it again.
+          </p>
+        )}
+        <ErrorText error={submit.error || test.error} />
         <div className="form-actions">
           <button type="button" onClick={onClose}>
             Cancel
+          </button>
+          <button
+            type="button"
+            disabled={test.isPending || !target || sameHost.length > 0}
+            title="Checks network, SSH access, a test copy, integrity and disk space without touching the tenants"
+            onClick={() => test.mutate()}
+          >
+            {shownPreflight ? "Test again" : "Run pre-flight test"}
           </button>
           <button
             type="submit"

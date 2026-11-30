@@ -1473,9 +1473,16 @@ export type CloudMigrationStage =
   | "remove_source"
   | "done";
 
+export interface MigrationCheck {
+  id: string;
+  status: "ok" | "warn" | "fail";
+  label: string;
+  detail: string;
+}
+
 export interface CloudMigration {
   id: string;
-  kind: "move" | "copy";
+  kind: "move" | "copy" | "preflight";
   cloud_tenant_id: string | null;
   target_tenant_id: string | null;
   tenant_name: string;
@@ -1507,6 +1514,7 @@ export interface CloudMigration {
   log?: string;
   active_task_id: string | null;
   active_task_status: JobStatus | null;
+  checks: MigrationCheck[];
   /** Why the current step may be aborted; "" while it progresses. */
   stuck_reason: string;
   created_at: string;
@@ -1528,6 +1536,10 @@ export interface CreateMigrationBody {
 
 export const createCloudMigrations = (body: CreateMigrationBody) =>
   request<{ migration_ids: string[] }>("POST", "/cloud/migrations", body);
+/** Test the transfer path (prepare, SSH, test copy, verify, clean up)
+ * for the same request without touching the tenants. */
+export const preflightCloudMigrations = (body: CreateMigrationBody) =>
+  request<{ migration_ids: string[] }>("POST", "/cloud/migrations/preflight", body);
 export const listCloudMigrations = (tenantId?: string) =>
   request<{ migrations: CloudMigration[] }>(
     "GET",

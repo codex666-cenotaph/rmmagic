@@ -8,6 +8,9 @@
 #             restarts the source right after; a move leaves it stopped for
 #             the target to take over. If the delta fails, a stack we
 #             stopped is started again.
+# MODE=test   pre-flight: measure the tenant, prove the SSH route and copy
+#             a test payload into TARGET_PATH (a scratch folder); the
+#             tenant's files are not sent.
 NAME=$(param NAME)
 P=$(param DATA_PATH)
 MODE=$(param MODE)
@@ -23,7 +26,7 @@ for h in $HOSTS; do
 	case "$h" in -* | *[!A-Za-z0-9.:-]*) die "bad target host" ;; esac
 done
 case "$TPORT" in "" | *[!0-9]*) die "bad target port" ;; esac
-case "$MODE" in live | final) ;; *) die "unknown mode $MODE" ;; esac
+case "$MODE" in live | final | test) ;; *) die "unknown mode $MODE" ;; esac
 [ -d "$P" ] || die "no tenant folder at $P"
 
 ensure_pkg rsync rsync
@@ -64,8 +67,9 @@ for h in $HOSTS; do
 	echo "ssh to $h:$TPORT failed: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
 	why="$why; $h: $(ssh_hint "$out")"
 done
-[ -n "$TH" ] || die "cannot reach the target over SSH from this server — ${why#; }. Set the move's transfer address to one this server can reach."
+[ -n "$TH" ] || fatal ssh "SSH from the source" "cannot reach the target over SSH from this server — ${why#; }. Set the move's transfer address to one this server can reach."
 cm transfer_host "$TH"
+check ssh ok "SSH from the source" "$(hostname) logged in to $TH:$TPORT with the transfer key${why:+ (after: ${why#; })}"
 
 sync_once() { # extra rsync args...
 	local start rc
@@ -80,6 +84,47 @@ sync_once() { # extra rsync args...
 	cm bytes "$(awk -F': ' '/^Total bytes sent/{gsub(/[^0-9]/,"",$2); print $2}' "$d/out")"
 	return $rc
 }
+
+if [ "$MODE" = test ]; then
+	# Tenant size, for the target's disk check and a time estimate.
+	kb=$(timeout 300 du -sk "$P" 2>/dev/null | awk '{print $1}')
+	if [ -n "$kb" ]; then
+		check size ok "Tenant size" "$(human_kb "$kb") in $P"
+		check_value size "$kb"
+	else
+		check size warn "Tenant size" "could not measure $P within 5 minutes"
+	fi
+	# Test payload: random data plus a www-data-owned file, so the target
+	# can verify content and ownership survived (as for Nextcloud data).
+	pl="$d/payload"
+	mkdir -p "$pl"
+	head -c $((16 * 1024 * 1024)) /dev/urandom >"$pl/rmmagic-test.bin"
+	printf 'owned by uid 33\n' >"$pl/rmmagic-owner.txt"
+	chown 33:33 "$pl/rmmagic-owner.txt" 2>/dev/null || true
+	sha=$(sha256sum "$pl/rmmagic-test.bin" | awk '{print $1}')
+	P_SAVE=$P
+	P=$pl
+	t0=$(date +%s.%N)
+	sync_once
+	rc=$?
+	t1=$(date +%s.%N)
+	P=$P_SAVE
+	if [ $rc != 0 ]; then
+		fatal copy "Test copy" "rsync of the test payload failed (exit $rc): $(grep -E '^(rsync|rmmagic|ssh)' "$d/out" | tail -n 2 | tr '\n' ' ')"
+	fi
+	rate=$(awk -v a="$t0" -v b="$t1" 'BEGIN{ s=b-a; if (s<0.05) s=0.05; printf "%.0f", 16*1024/s }')  # KB/s
+	check copy ok "Test copy" "16 MB in $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b-a}') s ($(awk -v r="$rate" 'BEGIN{printf "%.0f", r*8/1000}') Mbit/s)"
+	check_value copy "$sha"
+	if [ -n "$kb" ] && [ "$rate" -gt 0 ]; then
+		secs=$((kb / rate))
+		if [ $secs -lt 60 ]; then est="under a minute"; elif [ $secs -lt 120 ]; then est="about $secs s"; elif [ $secs -lt 7200 ]; then est="about $((secs / 60)) min"; else est="about $((secs / 3600)) h"; fi
+		lvl=ok
+		[ $secs -gt 86400 ] && lvl=warn
+		check estimate $lvl "Copy time" "first live copy $est at the measured rate (the tenant stays online); the frozen final delta is usually far shorter"
+	fi
+	echo "TEST_OK"
+	exit 0
+fi
 
 if [ "$MODE" = live ]; then
 	echo "==> Live copy of $P to $TH:$TP (tenant stays online)"

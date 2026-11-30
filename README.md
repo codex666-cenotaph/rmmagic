@@ -112,7 +112,11 @@ freeze plus the restart. Copies create new tenants (standby/test). A
 move can wait for a manual cutover, can delete the old stack, and keeps
 the tenant's backup policy when the target can reach its destination.
 The target's sshd must accept root key logins from the source (a
-one-off key, restricted to rsync into the tenant's folder).
+one-off key, restricted to rsync into the tenant's folder). **Run
+pre-flight test** in the same dialog checks all of it first — both
+agents online, target folder free, sshd and the key, SSH from the source,
+a 16 MB test copy (throughput and a copy-time estimate), integrity, disk
+space and the backup destination — without touching the tenants.
 
 **Backups:** Cloud Settings → *Backup destinations* (folder/NFS mount,
 SFTP or S3) and *Backup policies* (schedule + retention); assign a

@@ -150,7 +150,9 @@ func CreateTask(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, srv store.Cl
 	case ActionMigrateRollback:
 		params["OP"] = ActionStart
 	case ActionMigrateSync:
-		params["MODE"] = "live"
+		if params["MODE"] == "" { // pre-flight tests pass MODE=test
+			params["MODE"] = "live"
+		}
 	case ActionMigrateFinal:
 		params["MODE"] = "final"
 	}

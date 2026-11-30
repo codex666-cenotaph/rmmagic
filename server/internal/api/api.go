@@ -225,6 +225,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudSettings},
 		// Moving / copying tenants between servers.
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudMigrations},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/preflight", Perm: auth.PermCloudManage, Handler: s.handlePreflightCloudMigrations},
 		{Method: "GET", Pattern: "/api/v1/cloud/migrations", Perm: auth.PermCloudRead, Handler: s.handleListCloudMigrations},
 		{Method: "GET", Pattern: "/api/v1/cloud/migrations/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudMigration},
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/cancel", Perm: auth.PermCloudManage, Handler: s.handleCancelCloudMigration},

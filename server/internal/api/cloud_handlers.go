@@ -154,7 +154,7 @@ func loadTenantExtras(ctx context.Context, tx pgx.Tx) (tenantExtras, error) {
 	if x.backups, err = store.LatestCloudBackups(ctx, tx); err != nil {
 		return x, err
 	}
-	migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 500)
+	migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 500, false)
 	if err != nil {
 		return x, err
 	}
@@ -694,7 +694,7 @@ func (s *Server) handleCloudServerCleanup(w http.ResponseWriter, r *http.Request
 		}
 		// Migrations in flight: their target folders (a moving tenant has no
 		// record on the target until cutover) and their transfer keys stay.
-		migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 1000)
+		migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 1000, true)
 		if err != nil {
 			return nil, err
 		}

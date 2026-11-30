@@ -433,11 +433,31 @@ queued migrations and schedules backups (without it, neither happens).
 | Method/Path | Permission | Notes |
 |---|---|---|
 | POST /cloud/migrations | cloud.manage at both servers | `{tenant_ids: [..], target_server_id, mode: move\|copy, auto_cutover?: true, remove_source?: false, start_copy?: false, target_names?: {tenant_id: slug}, name_suffix?: "-copy", transfer_host?}` → `202 {migration_ids}`. Tenants must be `running` or `stopped`, with no other task, backup or migration in flight |
+| POST /cloud/migrations/preflight | cloud.manage at both servers | same body as above → `202 {migration_ids}` of `kind: preflight` migrations: a **pre-flight test** per tenant (see below); the tenants are not touched |
 | GET /cloud/migrations?tenant_id= | cloud.read | active ones plus those finished in the last 7 days (any age with `tenant_id`) |
 | GET /cloud/migrations/{id} | cloud.read | adds `log`; `downtime_seconds` from freeze to running on the target |
 | POST /cloud/migrations/{id}/cancel | cloud.manage | until the freeze; cleans up the target |
 | POST /cloud/migrations/{id}/cutover | cloud.manage | starts the cutover of a `ready` migration (earlier: turns on automatic cutover) |
 | POST /cloud/migrations/{id}/abort | cloud.manage | gives up on a **stuck** step (`stuck_reason` set: the server is decommissioned, its agent is offline, or the step ran past its timeout without reporting); 409 while the step progresses. The step's job is completed as failed (a late result is ignored) and the migration takes its recovery path; aborting a recovery step skips it with a warning, so repeated aborts always end the migration |
+
+**Pre-flight tests** run the real transfer path without the tenant's
+data: the target is prepared in test mode (sshd and the transfer key,
+tested with a login over its own sshd; the tenant's target folder;
+Docker; the backup destination — nothing is installed beyond
+rsync/sshd and no images are pulled), the source logs in with the key
+(trying the transfer host, then the target's addresses), measures the
+tenant and rsyncs a 16 MB test payload into a scratch folder
+(`rmmagic-preflight-<id>` next to the target folder), and the target
+verifies checksum and file ownership, checks free disk space against
+the tenant's size, then revokes the key and removes the scratch folder.
+Results are the migration's `checks`
+(`[{id, status: ok|warn|fail, label, detail}]`, e.g. `target_online`,
+`target_folder`, `sshd`, `key_login`, `ssh`, `size`, `copy` (with the
+measured rate), `estimate`, `integrity`, `disk`, `backup`, `copy_name`);
+the test `succeeded` when nothing failed. Tests need no migration slot,
+reserve no ports, may run beside a real migration and are left out of
+`GET /cloud/migrations` (read them by ID). Real moves and copies report
+the same checks from their prepare/sync steps.
 
 **Failed and stuck migrations.** A failed step needs nothing from you:
 the recovery path restarts a frozen source, removes the partial copy and
