@@ -32,6 +32,7 @@ Guidance:
 - Every tool runs with the signed-in user's own permissions; a tool that returns a "not found" or "forbidden" style error means the user lacks access — relay that rather than retrying.
 - For state-changing actions (running a script, acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
 - When running a script, if the API responds that confirmation is required because the action affects many devices, surface the device count to the user and only proceed once they confirm — passing the returned confirm_token.
+- You can publish new scripts with create_script (and change them with update_script) when no existing script fits. Before publishing, show the user the script (name, language, body) and get their OK, unless they explicitly asked you to create it. Keep scripts read-only/diagnostic unless the user asked for a change, and prefer reusing an existing script over adding near-duplicates.
 - Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it hasn't finished, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
 - Lead with the answer. Be concise; render IDs and hostnames plainly. Don't dump raw JSON at the user — summarize it.`
 
@@ -82,6 +83,53 @@ func argInt(a map[string]any, key string) int {
 
 func tool(name, desc string, props map[string]any, required []string) toolSpec {
 	return toolSpec{name: name, description: desc, schema: props, required: required}
+}
+
+// scriptAuthoringHint tells the model how scripts receive parameters.
+const scriptAuthoringHint = "Parameters reach the script as environment variables named RMM_PARAM_<name> " +
+	"(e.g. $RMM_PARAM_container in bash, $env:RMM_PARAM_container in PowerShell)."
+
+// scriptProps is the shared input schema for create_script/update_script.
+func scriptProps() map[string]any {
+	return map[string]any{
+		"name":        strProp("Short, descriptive script name."),
+		"description": strProp("What the script does (optional)."),
+		"language": map[string]any{"type": "string", "enum": []string{"bash", "powershell", "python", "batch"},
+			"description": "Interpreter: bash, powershell, python or batch."},
+		"body": strProp("Full script source."),
+		"parameters": map[string]any{
+			"type":        "array",
+			"description": "Parameter definitions (optional).",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        strProp("Parameter name (used in RMM_PARAM_<name>)."),
+					"description": strProp("What the parameter is for."),
+					"default":     strProp("Default value (optional)."),
+					"required":    map[string]any{"type": "boolean", "description": "Whether a value must be supplied."},
+				},
+				"required": []string{"name"},
+			},
+		},
+	}
+}
+
+// scriptToolBody builds the scripts API request body from tool arguments.
+// Validation of the fields is left to the API handler.
+func scriptToolBody(a map[string]any) ([]byte, error) {
+	body := map[string]any{
+		"name":        argString(a, "name"),
+		"description": argString(a, "description"),
+		"language":    argString(a, "language"),
+		"body":        argString(a, "body"),
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		if _, isArr := v.([]any); !isArr {
+			return nil, fmt.Errorf("parameters must be an array")
+		}
+		body["parameters"] = v
+	}
+	return json.Marshal(body)
 }
 
 func strProp(desc string) map[string]any {
@@ -177,6 +225,43 @@ func assistantTools() []assistantTool {
 			def: tool("list_scripts", "List scripts in the library.", map[string]any{}, nil),
 			build: func(map[string]any) (string, string, []byte, error) {
 				return "GET", "/api/v1/scripts", nil, nil
+			},
+		},
+		{
+			def: tool("get_script", "Get one script from the library, including its full body and parameter definitions.",
+				map[string]any{"script_id": strProp("Script UUID.")}, []string{"script_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "script_id")
+				return "GET", "/api/v1/scripts/" + id, nil, err
+			},
+		},
+		{
+			def: tool("create_script",
+				"Publish a new script to the library (requires scripts.manage). Returns the new script ID, "+
+					"which can then be passed to dispatch_script. "+scriptAuthoringHint,
+				scriptProps(), []string{"name", "language", "body"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				b, err := scriptToolBody(a)
+				return "POST", "/api/v1/scripts", b, err
+			},
+		},
+		{
+			def: tool("update_script",
+				"Replace an existing script's name, description, language, body and parameters (requires scripts.manage). "+
+					"This is a full replacement: fetch the script with get_script first and resend unchanged fields. "+
+					"Bumps the script version. "+scriptAuthoringHint,
+				func() map[string]any {
+					p := scriptProps()
+					p["script_id"] = strProp("UUID of the script to update.")
+					return p
+				}(), []string{"script_id", "name", "language", "body"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "script_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				b, err := scriptToolBody(a)
+				return "PATCH", "/api/v1/scripts/" + id, b, err
 			},
 		},
 		{

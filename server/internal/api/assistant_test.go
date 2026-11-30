@@ -98,3 +98,51 @@ func TestAssistantToolsAreUniqueAndValid(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantCreateScriptBuildsBody(t *testing.T) {
+	tl := findTool(t, "create_script")
+	method, path, body, err := tl.build(map[string]any{
+		"name":     "docker logs",
+		"language": "bash",
+		"body":     "docker logs --tail 200 \"$RMM_PARAM_container\"",
+		"parameters": []any{
+			map[string]any{"name": "container", "required": true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "POST" || path != "/api/v1/scripts" {
+		t.Fatalf("got %s %s", method, path)
+	}
+	var got scriptBody
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("body not JSON: %s", body)
+	}
+	if msg := got.validate(); msg != "" {
+		t.Errorf("body fails API validation: %s (%s)", msg, body)
+	}
+	if got.Name != "docker logs" || got.Language != "bash" {
+		t.Errorf("unexpected body: %s", body)
+	}
+}
+
+func TestAssistantUpdateScriptBuildsPath(t *testing.T) {
+	tl := findTool(t, "update_script")
+	method, path, _, err := tl.build(map[string]any{
+		"script_id": "66666666-6666-6666-6666-666666666666",
+		"name":      "x", "language": "bash", "body": "echo hi",
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "PATCH" || path != "/api/v1/scripts/66666666-6666-6666-6666-666666666666" {
+		t.Fatalf("got %s %s", method, path)
+	}
+	if _, _, _, err := tl.build(map[string]any{"name": "x"}); err == nil {
+		t.Error("expected error without script_id")
+	}
+	if _, _, _, err := findTool(t, "create_script").build(map[string]any{"parameters": "nope"}); err == nil {
+		t.Error("expected error for non-array parameters")
+	}
+}
