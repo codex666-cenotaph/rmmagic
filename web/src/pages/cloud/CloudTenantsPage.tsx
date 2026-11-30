@@ -7,6 +7,8 @@ import { StatCard } from "../../components/charts";
 import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "../../components/ui";
 import { MetricCard } from "../DeviceDetailPage";
 import { TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
+import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
+import { MIGRATION_ACTIVE, MigrationsPanel, MoveTenantsModal } from "./CloudMigrations";
 
 function useTenantActions() {
   const qc = useQueryClient();
@@ -115,29 +117,57 @@ function TenantActions({ t, onOpen }: { t: api.CloudTenant; onOpen?: () => void 
 export function TenantTable({
   tenants,
   showServer = true,
+  selected,
+  onSelect,
 }: {
   tenants: api.CloudTenant[];
   showServer?: boolean;
+  /** With selection: a checkbox column (for Move / copy). */
+  selected?: Set<string>;
+  onSelect?: (ids: string[], on: boolean) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const selectable = !!selected && !!onSelect;
+  const allOn = selectable && tenants.length > 0 && tenants.every((t) => selected!.has(t.id));
   return (
     <>
       <div className="card table-card">
         <table className="data">
           <thead>
             <tr>
+              {selectable && (
+                <th style={{ width: 36 }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Select all tenants"
+                    checked={allOn}
+                    onChange={(e) => onSelect!(tenants.map((t) => t.id), e.target.checked)}
+                  />
+                </th>
+              )}
               <th>Tenant</th>
               {showServer && <th>Server</th>}
               <th>Nextcloud</th>
               <th>Status</th>
               <th>Health</th>
+              <th>Backup</th>
               <th>Updated</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {tenants.map((t) => (
-              <tr key={t.id}>
+              <tr key={t.id} className={selected?.has(t.id) ? "row-selected" : undefined}>
+                {selectable && (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${t.display_name}`}
+                      checked={selected!.has(t.id)}
+                      onChange={(e) => onSelect!([t.id], e.target.checked)}
+                    />
+                  </td>
+                )}
                 <td>
                   <button type="button" className="link" onClick={() => setOpen(t.id)}>
                     {t.display_name}
@@ -175,6 +205,13 @@ export function TenantTable({
                 </td>
                 <td>
                   <TenantHealthBadge tenant={t} />
+                </td>
+                <td>
+                  {t.backup_policy_id || t.last_backup ? (
+                    <BackupBadge b={t.last_backup} />
+                  ) : (
+                    <span className="muted">none</span>
+                  )}
                 </td>
                 <td className="muted">{fmtRelative(t.updated_at)}</td>
                 <td>
@@ -341,7 +378,15 @@ function slugify(s: string): string {
     .slice(0, 41);
 }
 
-type TenantTab = "overview" | "log" | "health";
+type TenantTab = "overview" | "log" | "health" | "backups" | "moves";
+
+const TAB_LABEL: Record<TenantTab, string> = {
+  overview: "Overview",
+  log: "Provisioning log",
+  health: "Health",
+  backups: "Backups",
+  moves: "Moves",
+};
 
 function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
   const [tab, setTab] = useState<TenantTab>("overview");
@@ -359,7 +404,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
       {t && (
         <>
           <div className="tabs" role="tablist" style={{ marginTop: 0 }}>
-            {(["overview", "log", "health"] as TenantTab[]).map((x) => (
+            {(["overview", "log", "health", "backups", "moves"] as TenantTab[]).map((x) => (
               <button
                 key={x}
                 type="button"
@@ -368,7 +413,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                 className={tab === x ? "tab active" : "tab"}
                 onClick={() => setTab(x)}
               >
-                {x === "log" ? "Provisioning log" : x.charAt(0).toUpperCase() + x.slice(1)}
+                {TAB_LABEL[x]}
               </button>
             ))}
           </div>
@@ -445,6 +490,8 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
             </pre>
           )}
           {tab === "health" && <TenantHealth tenant={t} />}
+          {tab === "backups" && <TenantBackups tenant={t} />}
+          {tab === "moves" && <TenantMigrations tenant={t} />}
         </>
       )}
     </Modal>
@@ -534,6 +581,19 @@ export function CloudTenantsPage() {
       q.state.data?.tenants.some((t) => TENANT_BUSY.includes(t.status)) ? 3_000 : 15_000,
   });
   const servers = useQuery({ queryKey: ["cloud-servers"], queryFn: api.listCloudServers });
+  const migrations = useQuery({
+    queryKey: ["cloud-migrations"],
+    queryFn: () => api.listCloudMigrations(),
+    refetchInterval: (q) => (q.state.data?.migrations.some(MIGRATION_ACTIVE) ? 2_500 : 20_000),
+  });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const onSelect = (ids: string[], on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+      return next;
+    });
 
   const list = useMemo(() => tenants.data?.tenants ?? [], [tenants.data]);
   const filtered = useMemo(() => {
@@ -555,6 +615,12 @@ export function CloudTenantsPage() {
   const errors = list.filter((t) => t.status === "error").length;
   const serverList = servers.data?.servers ?? [];
 
+  // Active migrations plus those that ended in the last day.
+  const dayAgo = Date.now() - 24 * 3600_000;
+  const shownMigrations = (migrations.data?.migrations ?? []).filter(
+    (m) => MIGRATION_ACTIVE(m) || (m.finished_at && new Date(m.finished_at).getTime() > dayAgo),
+  );
+  const selectedTenants = list.filter((t) => selected.has(t.id));
   const openProvision = () => setParams({ provision: "1" }, { replace: true });
   const clearParams = () => setParams({}, { replace: true });
 
@@ -565,9 +631,19 @@ export function CloudTenantsPage() {
         description="Nextcloud + Euro-Office stacks, one per customer, provisioned through each server's RMM agent."
         actions={
           canManage && (
-            <button type="button" className="primary" onClick={openProvision} disabled={serverList.length === 0}>
-              Provision tenant
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setMoving(true)}
+                disabled={selectedTenants.length === 0 || serverList.length < 1}
+                title={selectedTenants.length === 0 ? "Select one or more tenants in the table first" : undefined}
+              >
+                Move / copy{selectedTenants.length > 0 ? ` (${selectedTenants.length})` : "…"}
+              </button>
+              <button type="button" className="primary" onClick={openProvision} disabled={serverList.length === 0}>
+                Provision tenant
+              </button>
+            </>
           )
         }
       />
@@ -615,7 +691,7 @@ export function CloudTenantsPage() {
             />
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status">
               <option value="">All statuses</option>
-              {["running", "stopped", "provisioning", "error", "deprovisioned"].map((s) => (
+              {["running", "stopped", "provisioning", "migrating", "restoring", "error", "deprovisioned"].map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -625,7 +701,25 @@ export function CloudTenantsPage() {
               {filtered.length === list.length ? `${list.length} tenants` : `${filtered.length} of ${list.length}`}
             </span>
           </div>
-          <TenantTable tenants={filtered} />
+          <MigrationsPanel migrations={shownMigrations} />
+          {canManage && selectedTenants.length > 0 && (
+            <div className="bulk-bar" role="region" aria-label="Selection">
+              <span>
+                <strong>{selectedTenants.length}</strong> selected
+              </span>
+              <button type="button" className="btn-sm primary" onClick={() => setMoving(true)}>
+                Move / copy to another server…
+              </button>
+              <button type="button" className="btn-sm" onClick={() => setSelected(new Set())}>
+                Clear
+              </button>
+            </div>
+          )}
+          <TenantTable
+            tenants={filtered}
+            selected={canManage ? selected : undefined}
+            onSelect={canManage ? onSelect : undefined}
+          />
         </>
       )}
 
@@ -641,6 +735,17 @@ export function CloudTenantsPage() {
         />
       )}
       {focus && <TenantModal id={focus} onClose={clearParams} />}
+      {moving && selectedTenants.length > 0 && (
+        <MoveTenantsModal
+          tenants={selectedTenants}
+          servers={serverList}
+          onClose={() => setMoving(false)}
+          onDone={() => {
+            setMoving(false);
+            setSelected(new Set());
+          }}
+        />
+      )}
     </div>
   );
 }
