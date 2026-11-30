@@ -13,6 +13,7 @@ import {
   PageHeader,
 } from "../components/ui";
 import { CHART, Donut, StatCard } from "../components/charts";
+import { RemoteControlButton } from "../components/RemoteControl";
 
 export function DevicesPage() {
   const { can } = useAuth();
@@ -260,22 +261,25 @@ export function DevicesPage() {
                       </td>
                       <td className="muted">{fmtRelative(d.last_seen_at)}</td>
                       <td>
-                        {canManage && d.status !== "decommissioned" && (
-                          <button
-                            type="button"
-                            className="danger"
-                            onClick={() => {
-                              if (
-                                confirm(
-                                  `Decommission "${d.hostname}"? The agent will be disconnected and its identity revoked. This cannot be undone.`,
+                        <div className="row-actions">
+                          <RemoteControlButton device={d} compact />
+                          {canManage && d.status !== "decommissioned" && (
+                            <button
+                              type="button"
+                              className="danger"
+                              onClick={() => {
+                                if (
+                                  confirm(
+                                    `Decommission "${d.hostname}"? The agent will be disconnected and its identity revoked. This cannot be undone.`,
+                                  )
                                 )
-                              )
-                                decommissionMut.mutate(d.id);
-                            }}
-                          >
-                            Decommission
-                          </button>
-                        )}
+                                  decommissionMut.mutate(d.id);
+                              }}
+                            >
+                              Decommission
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

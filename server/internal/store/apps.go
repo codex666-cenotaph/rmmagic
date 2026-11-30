@@ -25,11 +25,57 @@ type AppPackage struct {
 	Archived    bool            `json:"archived"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
+	// ScriptName is filled in by the API for script-based packages.
+	ScriptName string `json:"script_name,omitempty"`
 }
 
-// AppDetection is the typed view of AppPackage.Detection. Method is the
-// only supported method today ("package_name"); an empty Names list means
-// "detect by the install package names" (i.e. by app name).
+// Install methods of an AppPackage.
+const (
+	// InstallPackages installs OS packages via the host package manager
+	// (a package_install job). Rows written before install methods existed
+	// carry no method and mean this.
+	InstallPackages = "packages"
+	// InstallScript runs a script from the script library (a script job),
+	// e.g. a vendor installer such as the ScreenConnect client.
+	InstallScript = "script"
+)
+
+// AppInstall is the typed view of AppPackage.Install.
+type AppInstall struct {
+	Method     string            `json:"method"`
+	Packages   []string          `json:"packages,omitempty"`
+	ScriptID   *uuid.UUID        `json:"script_id,omitempty"`
+	Parameters map[string]string `json:"parameters,omitempty"`
+}
+
+// ParseAppInstall decodes an install spec, defaulting the method.
+func ParseAppInstall(raw json.RawMessage) (AppInstall, error) {
+	var in AppInstall
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return in, err
+	}
+	if in.Method == "" {
+		in.Method = InstallPackages
+	}
+	return in, nil
+}
+
+// Detection methods: how inventory proves an app is installed.
+const (
+	// DetectPackageName: every name is an installed package (exact,
+	// case-insensitive).
+	DetectPackageName = "package_name"
+	// DetectPackageContains: for every name, some installed software name
+	// contains it (case-insensitive), e.g. "ScreenConnect Client".
+	DetectPackageContains = "package_contains"
+	// DetectServiceContains: for every name, some service name contains it
+	// (case-insensitive), e.g. "ScreenConnect Client" / "connectwisecontrol".
+	DetectServiceContains = "service_contains"
+)
+
+// AppDetection is the typed view of AppPackage.Detection (see the Detect*
+// methods). For package installs an empty Names list means "detect by the
+// install package names"; script installs must name what to look for.
 type AppDetection struct {
 	Method string   `json:"method"`
 	Names  []string `json:"names"`
@@ -322,4 +368,75 @@ func DeviceHasInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID
 			      )
 		)`, deviceID, packages).Scan(&exists)
 	return exists, err
+}
+
+// DeviceHasScriptInstallInFlight is DeviceHasInstallInFlight for
+// script-based packages: a run of the script on the device that is queued,
+// running, or succeeded within the last day.
+func DeviceHasScriptInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID, scriptID uuid.UUID) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM jobs
+			WHERE device_id = $1
+			  AND kind = 'script'
+			  AND script_id = $2
+			  AND (
+			        status IN ('pending', 'sent', 'running')
+			        OR (status = 'succeeded' AND finished_at > now() - interval '24 hours')
+			      )
+		)`, deviceID, scriptID).Scan(&exists)
+	return exists, err
+}
+
+// ScriptLanguageFits reports whether the agent can run a script language
+// on a package's target OS.
+func ScriptLanguageFits(language, os string) bool {
+	switch language {
+	case "python":
+		return true
+	case "powershell", "batch":
+		return os == "windows"
+	case "bash":
+		return os == "linux" || os == "darwin"
+	}
+	return false
+}
+
+// ScriptParamDef is one entry of Script.Parameters.
+type ScriptParamDef struct {
+	Name     string `json:"name"`
+	Default  string `json:"default"`
+	Required bool   `json:"required"`
+}
+
+// ResolveScriptParams merges per-package values over the script's
+// parameter defaults. It reports unknown value names and required
+// parameters that end up empty.
+func ResolveScriptParams(defsRaw json.RawMessage, values map[string]string) (resolved map[string]string, unknown, missing []string) {
+	var defs []ScriptParamDef
+	_ = json.Unmarshal(defsRaw, &defs)
+	resolved = map[string]string{}
+	known := map[string]bool{}
+	for _, d := range defs {
+		known[d.Name] = true
+		if d.Default != "" {
+			resolved[d.Name] = d.Default
+		}
+	}
+	for k, v := range values {
+		if !known[k] {
+			unknown = append(unknown, k)
+			continue
+		}
+		if v != "" {
+			resolved[k] = v
+		}
+	}
+	for _, d := range defs {
+		if d.Required && resolved[d.Name] == "" {
+			missing = append(missing, d.Name)
+		}
+	}
+	return resolved, unknown, missing
 }

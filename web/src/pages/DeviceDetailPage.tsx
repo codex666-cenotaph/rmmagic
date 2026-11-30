@@ -12,6 +12,7 @@ import {
   HealthBadge,
 } from "../components/ui";
 import { StatCard } from "../components/charts";
+import { RemoteControlButton } from "../components/RemoteControl";
 
 type Tab = "stats" | "inventory" | "health" | "alerts";
 
@@ -106,36 +107,41 @@ export function DeviceDetailPage() {
             <MetaItem label="Enrolled" value={fmtRelative(d.created_at)} />
           </div>
         </div>
-        {canManage && !decommissioned && (
+        {!decommissioned && (
           <div className="hero-actions">
-            <label className="inline-label">
-              Channel
-              <select
-                value={d.update_channel}
-                disabled={channelMut.isPending}
-                onChange={(e) =>
-                  channelMut.mutate(e.target.value as api.ReleaseChannel)
-                }
-              >
-                <option value="stable">stable</option>
-                <option value="beta">beta</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              className="danger"
-              disabled={decommissionMut.isPending}
-              onClick={() => {
-                if (
-                  confirm(
-                    `Decommission "${d.hostname}"? The agent will be disconnected and its identity revoked. This cannot be undone.`,
-                  )
-                )
-                  decommissionMut.mutate();
-              }}
-            >
-              Decommission
-            </button>
+            <RemoteControlButton device={d} />
+            {canManage && (
+              <>
+                <label className="inline-label">
+                  Channel
+                  <select
+                    value={d.update_channel}
+                    disabled={channelMut.isPending}
+                    onChange={(e) =>
+                      channelMut.mutate(e.target.value as api.ReleaseChannel)
+                    }
+                  >
+                    <option value="stable">stable</option>
+                    <option value="beta">beta</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={decommissionMut.isPending}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        `Decommission "${d.hostname}"? The agent will be disconnected and its identity revoked. This cannot be undone.`,
+                      )
+                    )
+                      decommissionMut.mutate();
+                  }}
+                >
+                  Decommission
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -783,7 +789,7 @@ function StatsTab({
   );
 }
 
-function MetricCard({
+export function MetricCard({
   title,
   current,
   values,

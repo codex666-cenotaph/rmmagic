@@ -140,7 +140,9 @@ function jobTitle(j: Job) {
         ? "Remove package"
         : j.kind === "agent_upgrade"
           ? "Upgrade agent"
-          : "Script run")
+          : j.kind === "cloud_task"
+            ? "CloudManager task"
+            : "Script run")
   );
 }
 

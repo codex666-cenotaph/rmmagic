@@ -14,6 +14,7 @@ import {
   AlertsIcon,
   AppsIcon,
   AuditIcon,
+  CloudIcon,
   CustomersIcon,
   DashboardIcon,
   DevicesIcon,
@@ -21,10 +22,13 @@ import {
   HealthIcon,
   JobsIcon,
   PoliciesIcon,
+  RmmIcon,
   RocketIcon,
   SchedulesIcon,
   ScriptsIcon,
+  ServerIcon,
   SettingsIcon,
+  TenantIcon,
   TokensIcon,
   UpdatesIcon,
   UsersIcon,
@@ -134,6 +138,57 @@ const NAV: NavGroup[] = [
   },
 ];
 
+// CloudManager's own sidebar: hosted Nextcloud + Euro-Office tenants on
+// RMM-managed servers.
+const CLOUD_NAV: NavGroup[] = [
+  {
+    title: "Overview",
+    items: [{ to: "/cloud", label: "Cloud Dashboard", icon: DashboardIcon }],
+  },
+  {
+    title: "Hosting",
+    items: [
+      { to: "/cloud/servers", label: "Servers", icon: ServerIcon },
+      { to: "/cloud/tenants", label: "Tenants", icon: TenantIcon },
+    ],
+  },
+  {
+    title: "System",
+    items: [{ to: "/cloud/settings", label: "Cloud Settings", icon: SettingsIcon }],
+  },
+];
+
+// Top-level apps, switched with the tabs in the top bar. Each app has its
+// own sidebar; the shell, account menu, search and assistant are shared.
+interface AppDef {
+  id: "rmm" | "cloud";
+  label: string;
+  home: string;
+  icon: ComponentType<{ size?: number }>;
+  nav: NavGroup[];
+  // Permission for every page of the app; RMM pages gate individually.
+  perm?: string;
+  // Items always pinned to the rail bottom.
+  bottom: Set<string>;
+}
+
+const APPS: AppDef[] = [
+  { id: "rmm", label: "RMM", home: "/dashboard", icon: RmmIcon, nav: NAV, bottom: new Set(["/settings"]) },
+  {
+    id: "cloud",
+    label: "CloudManager",
+    home: "/cloud",
+    icon: CloudIcon,
+    nav: CLOUD_NAV,
+    perm: "cloud.read",
+    bottom: new Set(["/cloud/settings"]),
+  },
+];
+
+function appForPath(pathname: string): AppDef {
+  return pathname === "/cloud" || pathname.startsWith("/cloud/") ? APPS[1] : APPS[0];
+}
+
 const SunIcon = () => (
   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
     <circle cx="12" cy="12" r="4" />
@@ -217,7 +272,8 @@ export function AppShell() {
   const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const isDashboard = pathname === "/dashboard";
+  const isDashboard = pathname === "/dashboard" || pathname === "/cloud";
+  const activeApp = appForPath(pathname);
   const qc = useQueryClient();
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -254,16 +310,38 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const groups = NAV.map((g) => ({
-    ...g,
-    items: g.items.filter((item) => !item.perm || can(item.perm)),
-  })).filter((g) => g.items.length > 0);
+  const visibleGroups = (nav: NavGroup[]) =>
+    nav
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((item) => !item.perm || can(item.perm)),
+      }))
+      .filter((g) => g.items.length > 0);
+  const apps = APPS.filter((a) => !a.perm || can(a.perm));
+  const groups = visibleGroups(activeApp.nav);
+  const bottomPaths = activeApp.bottom;
 
-  const paletteNav: PaletteNavItem[] = groups.flatMap((g) =>
-    g.items.map((i) => ({ to: i.to, label: i.label, group: g.title, icon: i.icon })),
+  // Search covers every app the user can open, not just the active one.
+  const paletteNav: PaletteNavItem[] = apps.flatMap((a) =>
+    visibleGroups(a.nav).flatMap((g) =>
+      g.items.map((i) => ({
+        to: i.to,
+        label: i.label,
+        group: a.id === "rmm" ? g.title : `${a.label} · ${g.title}`,
+        icon: i.icon,
+      })),
+    ),
   );
   const paletteActions: PaletteAction[] = [
     { id: "assistant", label: "Ask the AI assistant", hint: "Assistant", run: () => setAssistantOpen(true) },
+    ...apps
+      .filter((a) => a.id !== activeApp.id)
+      .map((a) => ({
+        id: `app-${a.id}`,
+        label: `Switch to ${a.label}`,
+        hint: "Apps",
+        run: () => navigate(a.home),
+      })),
     {
       id: "theme",
       label: `Switch to ${theme === "dark" ? "light" : "dark"} theme`,
@@ -273,18 +351,10 @@ export function AppShell() {
     { id: "logout", label: "Log out", hint: "Account", run: () => void onLogout() },
   ];
 
-  // UniFi-style quick tabs in the top bar: the most-used sections.
-  const TAB_PATHS = ["/dashboard", "/devices", "/scripts", "/alerts"];
-  const allItems = groups.flatMap((g) => g.items);
-  const tabs = TAB_PATHS.map((p) => allItems.find((i) => i.to === p)).filter(
-    (i): i is NavItem => !!i,
-  );
-  const bottomPaths = new Set(["/settings"]);
-
   return (
     <div className={`shell ${navOpen ? "nav-open" : ""}`}>
       <header className="topbar">
-        <Link to="/dashboard" className="topbar-brand" aria-label={`rmmagic — ${me.tenant.name}`}>
+        <Link to={activeApp.home} className="topbar-brand" aria-label={`rmmagic — ${me.tenant.name}`}>
           <span className="brand-mark">
             <ZapIcon size={15} />
           </span>
@@ -301,20 +371,21 @@ export function AppShell() {
         >
           <MenuIcon />
         </button>
-        <nav className="app-tabs" aria-label="Quick sections">
-          {tabs.map((item) => {
-            const Icon = item.icon;
+        <nav className="app-tabs" aria-label="Apps">
+          {apps.map((app) => {
+            const Icon = app.icon;
+            const active = app.id === activeApp.id;
             return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                aria-label={item.label}
-                title={item.label}
-                className={({ isActive }) => (isActive ? "active" : "")}
+              <Link
+                key={app.id}
+                to={app.home}
+                title={app.label}
+                aria-current={active ? "page" : undefined}
+                className={active ? "active" : ""}
               >
                 <Icon />
-                <span className="tab-label">{item.label}</span>
-              </NavLink>
+                <span className="tab-label">{app.label}</span>
+              </Link>
             );
           })}
         </nav>
@@ -355,7 +426,7 @@ export function AppShell() {
       </header>
       <div className="shell-body">
         <aside className="rail">
-          <nav aria-label="Main">
+          <nav aria-label={`${activeApp.label} navigation`}>
             {groups.map((group, gi) => (
               <Fragment key={group.title}>
                 {gi > 0 && group.items.some((i) => !bottomPaths.has(i.to)) && (
@@ -367,6 +438,7 @@ export function AppShell() {
                     <NavLink
                       key={item.to}
                       to={item.to}
+                      end={item.to === activeApp.home}
                       aria-label={item.label}
                       data-label={item.label}
                       onClick={() => setNavOpen(false)}

@@ -93,6 +93,7 @@ func TestAPIIntegration(t *testing.T) {
 	mux.Handle("/api/v1/", srv.Handler())
 	mux.Handle("/agent/v1/enroll", srv.Handler())
 	mux.Handle("/agent/v1/stats", srv.Handler())
+	mux.Handle("/agent/v1/inventory", srv.Handler())
 	mux.Handle("/agent/v1/releases/", srv.Handler())
 	mux.Handle("/releases/", srv.Handler())
 	mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
@@ -228,6 +229,10 @@ func TestAPIIntegration(t *testing.T) {
 	testTargetsAndSchedulesFlow(t, ts.URL, alpha, beta, siteID, srv, appStore, priv)
 	testAppsAndUpdatesFlow(t, ts.URL, alpha, beta, siteID)
 	testPolicyJSONShape(t, alpha)
+	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
+	// Earlier flows used up the per-IP enrollment budget.
+	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	testRemoteAccessFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 }
 
 // testPolicyJSONShape guards the wire contract of the policy endpoints: the
