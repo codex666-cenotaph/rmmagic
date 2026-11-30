@@ -281,12 +281,20 @@ exit 0
 	for _, want := range []string{
 		"config:system:delete trusted_domains",
 		"trusted_domains 0 --value=localhost",
-		"trusted_domains 1 --value=cloud01.example.nl",
+		"trusted_domains 2 --value=cloud01.example.nl",
 		"--value=" + host,
+		"--value=nextcloud",
+		"DocumentServerUrl --value=http://cloud01.example.nl:8200/",
+		"DocumentServerInternalUrl --value=http://onlyoffice/",
+		"StorageUrl --value=http://nextcloud/",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("missing occ call %q\n%s", want, calls)
 		}
+	}
+	compose, _ := os.ReadFile(filepath.Join(path, "docker-compose.yml"))
+	if !strings.Contains(string(compose), `ALLOW_PRIVATE_IP_ADDRESS: "true"`) {
+		t.Error("document server must accept private IPs to fetch files from Nextcloud")
 	}
 	if strings.Contains(string(calls), "adminpw") {
 		t.Error("admin password reached a docker command line")

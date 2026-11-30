@@ -120,6 +120,9 @@ services:
       JWT_SECRET: ${OO_JWT_SECRET}
       JWT_HEADER: Authorization
       JWT_IN_BODY: "true"
+      # The document server fetches files from Nextcloud over the internal
+      # Docker network (private IPs), which it refuses by default.
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
     volumes:
       - ./onlyoffice-data:/var/www/onlyoffice/Data
       - ./logs:/var/log/onlyoffice
@@ -170,7 +173,8 @@ fail=0
 # configured public host, the server's own host names and its IPv4
 # addresses - so opening Nextcloud by IP or short name doesn't hit
 # "Access through untrusted domain". Rewritten on every (re)deploy.
-domains="localhost $PUBLIC_HOST $(hostname 2>/dev/null) $(hostname -f 2>/dev/null)"
+# "nextcloud" is how the document server reaches Nextcloud internally.
+domains="localhost nextcloud $PUBLIC_HOST $(hostname 2>/dev/null) $(hostname -f 2>/dev/null)"
 for ip in $(hostname -I 2>/dev/null); do
 	case "$ip" in *:*) ;; *) domains="$domains $ip" ;; esac  # IPv4 only
 done
@@ -192,7 +196,12 @@ else
 	fail=1
 fi
 # jwt_header must match JWT_HEADER on the Euro-Office container.
+# Browsers load the editor from the public URL; server-to-server traffic
+# stays on the stack's Docker network (service names), so it doesn't
+# depend on the server resolving or reaching its own public address.
 $NC config:app:set onlyoffice DocumentServerUrl --value="http://$PUBLIC_HOST:$OO_PORT/" || fail=1
+$NC config:app:set onlyoffice DocumentServerInternalUrl --value="http://onlyoffice/" || fail=1
+$NC config:app:set onlyoffice StorageUrl --value="http://nextcloud/" || fail=1
 $NC config:app:set onlyoffice jwt_secret --value="$(param SECRET_JWT_SECRET)" >/dev/null || fail=1
 $NC config:app:set onlyoffice jwt_header --value=Authorization || fail=1
 $NC config:app:set onlyoffice sameTab --value=true || true
