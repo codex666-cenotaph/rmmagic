@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +18,11 @@ import (
 // maxAssistantTurns bounds the agentic loop so a misbehaving model can't
 // spin forever; each turn is one model call plus any tool executions.
 const maxAssistantTurns = 8
+
+// assistantTurnTimeout bounds one chat request end to end. It must stay
+// below the reverse proxy's read timeout for /api/v1/assistant/chat (300s
+// in web/nginx.conf) so the user gets a readable reply, not a 504.
+const assistantTurnTimeout = 270 * time.Second
 
 const assistantStepLimitMsg = "I wasn't able to finish that within the allowed number of steps. Please narrow the request and try again."
 
@@ -137,7 +145,19 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		return string(respBody), false
 	}
 
-	reply, calls, err := prov.chat(ctx, assistantSystemPrompt, tools, req.Messages, exec)
+	turnCtx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
+	defer cancel()
+	reply, calls, err := prov.chat(turnCtx, assistantSystemPrompt, tools, req.Messages, exec)
+	if err != nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// The turn ran out of time, but tools may already have had effects
+		// (e.g. a dispatched script). Report what happened instead of failing.
+		s.Log.Warn("assistant turn timed out", "tool_calls", len(calls))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"reply":      assistantTimeoutReply(calls),
+			"tool_calls": calls,
+		})
+		return
+	}
 	if err != nil {
 		s.Log.Error("assistant chat failed", "error", err)
 		// Surface a trimmed upstream detail so the operator can tell a rate
@@ -149,6 +169,21 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		"reply":      reply,
 		"tool_calls": calls,
 	})
+}
+
+// assistantTimeoutReply explains a timed-out turn, naming the tools that
+// already ran so the user knows whether e.g. a script was dispatched.
+func assistantTimeoutReply(calls []assistantToolCall) string {
+	if len(calls) == 0 {
+		return "Sorry — the AI provider took too long to respond. Please try again."
+	}
+	names := make([]string, len(calls))
+	for i, c := range calls {
+		names[i] = c.Name
+	}
+	return fmt.Sprintf("That took longer than allowed, so I stopped before finishing. "+
+		"Steps already completed: %s. If a script was dispatched it keeps running on the device — "+
+		"ask me to check the job output in a moment.", strings.Join(names, ", "))
 }
 
 // clip truncates s to at most n characters for safe inclusion in an error.

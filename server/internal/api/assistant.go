@@ -32,6 +32,7 @@ Guidance:
 - Every tool runs with the signed-in user's own permissions; a tool that returns a "not found" or "forbidden" style error means the user lacks access — relay that rather than retrying.
 - For state-changing actions (running a script, acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
 - When running a script, if the API responds that confirmation is required because the action affects many devices, surface the device count to the user and only proceed once they confirm — passing the returned confirm_token.
+- Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it hasn't finished, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
 - Lead with the answer. Be concise; render IDs and hostnames plainly. Don't dump raw JSON at the user — summarize it.`
 
 // toolSpec is the provider-neutral description of a tool. Each provider
