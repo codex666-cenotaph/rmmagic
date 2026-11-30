@@ -126,7 +126,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tools {
 		byName[t.def.name] = t
 	}
-	exec := func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
+	var exec toolExecutor = func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
 		t, ok := byName[name]
 		if !ok {
 			return "unknown tool: " + name, true
@@ -153,6 +153,33 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return string(respBody), false
 	}
+	// Report each tool run to the progress stream (no-op when not streaming).
+	run := exec
+	exec = func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
+		reportProgress(ctx, assistantEvent{Type: "tool_start", Name: name, Input: input})
+		out, isErr := run(ctx, name, input)
+		reportProgress(ctx, assistantEvent{Type: "tool_end", Name: name, IsError: boolPtr(isErr)})
+		return out, isErr
+	}
+
+	// Responders for the final result: one JSON body, or the last event of
+	// the progress stream.
+	finish := func(reply string, calls []assistantToolCall) {
+		writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "tool_calls": calls})
+	}
+	fail := func(status int, msg string) { writeError(w, status, msg) }
+	if wantsAssistantStream(r) {
+		st := startAssistantStream(w)
+		ctx = withProgress(ctx, st.send)
+		finish = func(reply string, calls []assistantToolCall) {
+			st.close()
+			st.send(assistantEvent{Type: "done", Reply: reply, ToolCalls: calls})
+		}
+		fail = func(status int, msg string) {
+			st.close()
+			st.send(assistantEvent{Type: "error", Status: status, Error: msg})
+		}
+	}
 
 	turnCtx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
 	defer cancel()
@@ -161,10 +188,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		// The turn ran out of time, but tools may already have had effects
 		// (e.g. a dispatched script). Report what happened instead of failing.
 		s.Log.Warn("assistant turn timed out", "tool_calls", len(calls))
-		writeJSON(w, http.StatusOK, map[string]any{
-			"reply":      assistantIncompleteReply("That took longer than allowed", calls),
-			"tool_calls": calls,
-		})
+		finish(assistantIncompleteReply("That took longer than allowed", calls), calls)
 		return
 	}
 	if err == nil && reply == assistantStepLimitMsg {
@@ -175,13 +199,10 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		s.Log.Error("assistant chat failed", "error", err)
 		// Surface a trimmed upstream detail so the operator can tell a rate
 		// limit from a bad key from a model error.
-		writeError(w, http.StatusBadGateway, "assistant request failed: "+clip(err.Error(), 300))
+		fail(http.StatusBadGateway, "assistant request failed: "+clip(err.Error(), 300))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"reply":      reply,
-		"tool_calls": calls,
-	})
+	finish(reply, calls)
 }
 
 // assistantIncompleteReply explains a turn that stopped early (time or

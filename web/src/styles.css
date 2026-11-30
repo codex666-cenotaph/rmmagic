@@ -3491,6 +3491,56 @@ button.tab.active::after {
   font-family: var(--font-mono);
 }
 
+.assistant-tool-chip.running,
+.assistant-tool-chip.ok,
+.assistant-tool-chip.error {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.assistant-tool-chip.error {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.assistant-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+}
+
+.assistant-elapsed {
+  margin-left: auto;
+  padding-left: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.assistant-spinner {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: assistantSpin 0.8s linear infinite;
+}
+
+@keyframes assistantSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assistant-spinner {
+    animation-duration: 2.4s;
+  }
+}
+
 .assistant-input {
   display: flex;
   gap: 8px;

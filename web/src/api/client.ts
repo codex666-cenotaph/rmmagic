@@ -27,20 +27,24 @@ async function request<T>(
       body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) {
-    let message = res.statusText || `Request failed (${res.status})`;
-    let data: unknown;
-    try {
-      data = await res.json();
-      const err = data as { error?: string };
-      if (err && typeof err.error === "string") message = err.error;
-    } catch {
-      // body wasn't JSON; keep default message
-    }
-    throw new ApiError(res.status, message, data);
-  }
+  if (!res.ok) throw await apiErrorFrom(res);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+// apiErrorFrom builds an ApiError from a failed response, preferring the
+// server's {"error": "..."} message over the HTTP status text.
+async function apiErrorFrom(res: Response): Promise<ApiError> {
+  let message = res.statusText || `Request failed (${res.status})`;
+  let data: unknown;
+  try {
+    data = await res.json();
+    const err = data as { error?: string };
+    if (err && typeof err.error === "string") message = err.error;
+  } catch {
+    // body wasn't JSON; keep default message
+  }
+  return new ApiError(res.status, message, data);
 }
 
 // ---- Types ----
@@ -742,6 +746,82 @@ export interface AssistantReply {
 // full message history each call.
 export const chatAssistant = (messages: AssistantMessage[]) =>
   request<AssistantReply>("POST", "/assistant/chat", { messages });
+
+// AssistantProgress is one live progress event while the assistant works.
+export type AssistantProgress =
+  | { type: "step"; step: number }
+  | { type: "tool_start"; name: string; input?: unknown }
+  | { type: "tool_end"; name: string; is_error?: boolean };
+
+type AssistantStreamEvent =
+  | AssistantProgress
+  | { type: "ping" }
+  | { type: "done"; reply: string; tool_calls?: AssistantToolCall[] | null }
+  | { type: "error"; status?: number; error: string };
+
+// chatAssistantStream is chatAssistant with live progress: the server
+// streams newline-delimited JSON events (model steps, tool runs) and ends
+// with the final reply. onProgress is called for each progress event.
+// Falls back to a plain JSON reply if the server doesn't stream.
+export async function chatAssistantStream(
+  messages: AssistantMessage[],
+  onProgress: (ev: AssistantProgress) => void,
+  signal?: AbortSignal,
+): Promise<AssistantReply> {
+  const res = await fetch(BASE + "/assistant/chat", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/x-ndjson",
+    },
+    body: JSON.stringify({ messages }),
+    signal,
+  });
+  if (!res.ok) throw await apiErrorFrom(res);
+  const ct = res.headers.get("Content-Type") ?? "";
+  if (!ct.includes("application/x-ndjson") || !res.body) {
+    return (await res.json()) as AssistantReply;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const handle = (line: string): AssistantReply | undefined => {
+    if (!line.trim()) return undefined;
+    const ev = JSON.parse(line) as AssistantStreamEvent;
+    switch (ev.type) {
+      case "done":
+        return { reply: ev.reply ?? "", tool_calls: ev.tool_calls ?? null };
+      case "error":
+        throw new ApiError(ev.status ?? 502, ev.error, ev);
+      case "ping":
+        return undefined;
+      default:
+        onProgress(ev);
+        return undefined;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    buf += decoder.decode(value, { stream: !done });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      const result = handle(line);
+      if (result) {
+        void reader.cancel();
+        return result;
+      }
+    }
+    if (done) {
+      const result = handle(buf);
+      if (result) return result;
+      throw new ApiError(502, "the assistant connection closed before replying");
+    }
+  }
+}
 
 export type AssistantProvider = "anthropic" | "mistral";
 

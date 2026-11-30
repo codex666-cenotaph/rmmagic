@@ -93,6 +93,7 @@ func (p *anthropicProvider) chat(ctx context.Context, system string, tools []ass
 
 	var calls []assistantToolCall
 	for turn := 0; turn < maxAssistantTurns; turn++ {
+		reportProgress(ctx, assistantEvent{Type: "step", Step: turn + 1})
 		resp, err := p.client.Messages.New(ctx, anthropic.MessageNewParams{
 			Model:     p.model,
 			MaxTokens: 8000,
@@ -235,6 +236,7 @@ func (p *mistralProvider) chat(ctx context.Context, system string, tools []assis
 
 	var calls []assistantToolCall
 	for turn := 0; turn < maxAssistantTurns; turn++ {
+		reportProgress(ctx, assistantEvent{Type: "step", Step: turn + 1})
 		msg, err := p.complete(ctx, msgs, toolDefs)
 		if err != nil {
 			return "", calls, err

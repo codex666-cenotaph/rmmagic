@@ -2,9 +2,67 @@ import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   AssistantMessage,
+  AssistantProgress,
   AssistantToolCall,
-  chatAssistant,
+  chatAssistantStream,
 } from "../api/client";
+
+// LiveTool is a tool run shown while the assistant is still working.
+interface LiveTool {
+  name: string;
+  state: "running" | "ok" | "error";
+}
+
+interface LiveProgress {
+  step: number;
+  tools: LiveTool[];
+  startedAt: number;
+}
+
+// toolLabel turns a tool name into a short human description.
+const TOOL_LABELS: Record<string, string> = {
+  list_devices: "Listing devices",
+  get_device: "Reading device",
+  get_device_inventory: "Reading inventory",
+  list_scripts: "Listing scripts",
+  get_script: "Reading script",
+  create_script: "Publishing script",
+  update_script: "Updating script",
+  dispatch_script: "Running script",
+  list_jobs: "Listing jobs",
+  get_job: "Checking job",
+  get_job_output: "Reading job output",
+  list_alerts: "Listing alerts",
+  ack_alert: "Acknowledging alert",
+  list_customers: "Listing customers",
+  list_sites: "Listing sites",
+  list_policies: "Listing policies",
+  set_device_tags: "Updating tags",
+};
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name.replace(/_/g, " ");
+}
+
+function applyProgress(p: LiveProgress, ev: AssistantProgress): LiveProgress {
+  switch (ev.type) {
+    case "step":
+      return { ...p, step: ev.step };
+    case "tool_start":
+      return { ...p, tools: [...p.tools, { name: ev.name, state: "running" }] };
+    case "tool_end": {
+      // Mark the most recent running call of this tool as finished.
+      const tools = [...p.tools];
+      for (let i = tools.length - 1; i >= 0; i--) {
+        if (tools[i].name === ev.name && tools[i].state === "running") {
+          tools[i] = { ...tools[i], state: ev.is_error ? "error" : "ok" };
+          break;
+        }
+      }
+      return { ...p, tools };
+    }
+  }
+}
 
 // Turn extends a chat message with the tool calls the assistant made on
 // that turn, so the UI can show what it did under the hood.
@@ -28,13 +86,26 @@ export function Assistant({
   ]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<LiveProgress | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const bodyRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [turns, busy, open]);
+  }, [turns, busy, open, progress]);
+
+  // Tick once a second while working so the elapsed time stays current.
+  useEffect(() => {
+    if (!busy) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [busy]);
+
+  // Abort an in-flight request if the panel unmounts.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   async function send() {
     const text = input.trim();
@@ -49,8 +120,18 @@ export function Assistant({
       .filter((t, i) => !(i === 0 && t.role === "assistant"))
       .map((t) => ({ role: t.role, content: t.content }));
 
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const started = Date.now();
+    setNow(started);
+    setProgress({ step: 0, tools: [], startedAt: started });
+
     try {
-      const res = await chatAssistant(history);
+      const res = await chatAssistantStream(
+        history,
+        (ev) => setProgress((p) => (p ? applyProgress(p, ev) : p)),
+        ctrl.signal,
+      );
       setTurns((prev) => [
         ...prev,
         {
@@ -60,6 +141,7 @@ export function Assistant({
         },
       ]);
     } catch (err) {
+      if (ctrl.signal.aborted) return;
       if (err instanceof ApiError && err.status === 503) {
         setDisabled(true);
         setTurns((prev) => [
@@ -78,6 +160,8 @@ export function Assistant({
         ]);
       }
     } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+      setProgress(null);
       setBusy(false);
     }
   }
@@ -121,8 +205,32 @@ export function Assistant({
           </div>
         ))}
         {busy && (
-          <div className="assistant-msg assistant">
-            <div className="assistant-bubble assistant-typing">…</div>
+          <div className="assistant-msg assistant" aria-live="polite">
+            {progress && progress.tools.length > 0 && (
+              <div className="assistant-tools">
+                {progress.tools.map((tl, j) => (
+                  <span
+                    key={j}
+                    className={`assistant-tool-chip ${tl.state}`}
+                    title={tl.state === "error" ? "returned an error" : undefined}
+                  >
+                    {tl.state === "running" && (
+                      <span className="assistant-spinner" aria-hidden="true" />
+                    )}
+                    {tl.name}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="assistant-bubble assistant-progress">
+              <span className="assistant-spinner" aria-hidden="true" />
+              <span>{progressLabel(progress)}</span>
+              {progress && (
+                <span className="assistant-elapsed">
+                  {Math.max(0, Math.floor((now - progress.startedAt) / 1000))}s
+                </span>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -148,4 +256,13 @@ export function Assistant({
       </div>
     </div>
   );
+}
+
+// progressLabel describes what the assistant is doing right now.
+function progressLabel(p: LiveProgress | null): string {
+  if (!p) return "Working…";
+  const running = [...p.tools].reverse().find((t) => t.state === "running");
+  if (running) return `${toolLabel(running.name)}…`;
+  if (p.step <= 1 && p.tools.length === 0) return "Thinking…";
+  return `Thinking… (step ${p.step})`;
 }
