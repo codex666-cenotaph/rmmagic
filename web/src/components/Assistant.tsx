@@ -38,6 +38,8 @@ const TOOL_LABELS: Record<string, string> = {
   list_sites: "Listing sites",
   list_policies: "Listing policies",
   set_device_tags: "Updating tags",
+  list_software: "Listing software",
+  get_device_software: "Reading device software",
 };
 
 function toolLabel(name: string): string {
