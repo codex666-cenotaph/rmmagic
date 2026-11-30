@@ -58,9 +58,9 @@ type cloudMigrationJSON struct {
 	ActiveTaskState *string    `json:"active_task_status"`
 	// Why the current step may be aborted ("" = it is progressing).
 	StuckReason string     `json:"stuck_reason"`
-	CreatedAt       time.Time  `json:"created_at"`
-	StartedAt       *time.Time `json:"started_at"`
-	FinishedAt      *time.Time `json:"finished_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	StartedAt   *time.Time `json:"started_at"`
+	FinishedAt  *time.Time `json:"finished_at"`
 }
 
 func toCloudMigrationJSON(m store.CloudMigration, withLog bool) cloudMigrationJSON {

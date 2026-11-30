@@ -235,8 +235,8 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		!strings.HasPrefix(prep.Params["AUTH_KEY"], "ssh-ed25519 ") || prep.Params["BACKUP_REPO"] != repo {
 		t.Fatalf("prepare params: %v", prep.Params)
 	}
-	if strings.Contains(prep.Params["AUTH_KEY"], "PRIVATE") {
-		t.Fatal("prepare must only get the public key")
+	if strings.Contains(prep.Params["AUTH_KEY"], "PRIVATE") || !strings.Contains(prep.Params["SECRET_SSH_KEY"], "OPENSSH PRIVATE KEY") {
+		t.Fatal("prepare gets the public key to authorize, and the private key only as a secret for its login test")
 	}
 	dst.reply(prep, true, "CM:ssh_port=2222\nCM:host_key="+hostKey+"\nCM:addresses=10.0.0.12 dst.example.test bogus\nCM:backup_ok=1\nPREPARE_OK\n")
 
@@ -392,7 +392,8 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	}
 	dst.reply(rb, true, "LIFECYCLE_OK\n")
 	rv := src.next("revoke", "REVOKE_OK")
-	if rv.Params["PURGE"] != "1" || rv.Params["MIGRATION_ID"] != failID || rv.Params["DATA_PATH"] != "/srv/a/initech" {
+	if rv.Params["PURGE"] != "1" || rv.Params["MIGRATION_ID"] != failID || rv.Params["DATA_PATH"] != "/srv/a/initech" ||
+		rv.Params["SSHD_LOG_SINCE"] != "" {
 		t.Fatalf("revoke params: %v", rv.Params)
 	}
 	src.reply(rv, true, "REVOKE_OK\n")
@@ -419,6 +420,23 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	waitFor("cancelled", func() bool { return migration(cancelID)["status"] == "cancelled" })
 	if back := tenant(tid); back["status"] != "running" || back["last_error"] != nil {
 		t.Fatalf("tenant after cancel: %v", back)
+	}
+
+	// --- a refused transfer: the target's sshd log ends up in the error ---
+	mv = alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID, "mode": "move"}, 202)
+	refusedID := mv["migration_ids"].([]any)[0].(string)
+	prep = src.next("prepare 6", "PREPARE_OK")
+	src.reply(prep, true, "CM:ssh_port=22\nCM:host_key="+hostKey+"\nCM:key_test=ok\nPREPARE_OK\n")
+	sync = dst.next("sync 6", "SYNC_OK")
+	dst.reply(sync, false, "ERROR: cannot reach the target over SSH from this server — src.example.test: sshd refused the transfer key for root\n")
+	rv = src.next("revoke 6", "REVOKE_OK")
+	if rv.Params["SSHD_LOG_SINCE"] == "" {
+		t.Fatalf("revoke after a refused transfer must collect the sshd log: %v", rv.Params)
+	}
+	src.reply(rv, true, "CM:sshd_log=User root from 10.0.1.12 not allowed because not listed in AllowUsers\nREVOKE_OK\n")
+	waitFor("refused move failed", func() bool { return migration(refusedID)["status"] == "failed" })
+	if e := fmt.Sprint(migration(refusedID)["error"]); !strings.Contains(e, "not listed in AllowUsers") {
+		t.Fatalf("error lacks the sshd reason: %s", e)
 	}
 
 	// --- a stuck migration: abort only once its server stops answering ---

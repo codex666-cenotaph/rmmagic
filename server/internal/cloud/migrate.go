@@ -208,6 +208,12 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 			"AUTH_KEY": m.SSHPublicKey,
 			"NC_IMAGE": set.NextcloudImage, "OO_IMAGE": set.OnlyofficeImage, "DB_IMAGE": set.DBImage,
 		}
+		// The target tests the key against its own sshd before any copying.
+		key, err := box.Open(m.SSHKeySealed, migrationKeyAD(tenantID, m.ID))
+		if err != nil {
+			return Task{}, stageError{"the transfer key can't be decrypted (master key changed?)"}
+		}
+		params["SECRET_SSH_KEY"] = string(key)
 		// A move takes the tenant's backup policy along: check its
 		// destination from the target now.
 		if m.Kind == "move" && m.BackupPolicyID != nil && m.CloudTenantID != nil {
@@ -274,6 +280,10 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		srv = dst
 		params = map[string]string{"NAME": m.TargetName, "DATA_PATH": m.TargetPath,
 			"MIGRATION_ID": m.ID.String(), "PURGE": "1"}
+		// A transfer failed: collect the target sshd's view of it.
+		if m.FailedStage != nil && (*m.FailedStage == StageSync || *m.FailedStage == StageFinal) && m.StartedAt != nil {
+			params["SSHD_LOG_SINCE"] = strconv.FormatInt(m.StartedAt.Add(-time.Minute).Unix(), 10)
+		}
 		taskTenant = nil
 	case StageRemoveSource:
 		srv = src
@@ -475,6 +485,11 @@ func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *
 	case StageRollback:
 		m.Stage = StageRevoke
 	case StageRevoke, StageRemoveSource:
+		if lines := allValues(kvs, "sshd_log"); m.Stage == StageRevoke && len(lines) > 0 && m.Error != nil {
+			msg := *m.Error + " — the target's sshd logged: " + strings.Join(lines, " | ")
+			m.Error = &msg
+			logLine(&m, "target sshd log: %s", strings.Join(lines, " | "))
+		}
 		m.Stage = StageDone
 	}
 	return map[string]any{"ok": true}, nil

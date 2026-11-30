@@ -219,3 +219,19 @@ restic_reachable() {
 	rerr "backup destination unreachable: $(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
 	return 1
 }
+
+# sshd's own log lines since an epoch time that explain refused logins
+# (journald, else auth.log / secure). Prints up to 6 lines.
+sshd_log_since() {
+	local since="$1"
+	# sshd's reasons for refusing a login (OpenSSH wording).
+	local pat='not allowed because|Authentication refused|ROOT LOGIN REFUSED|refused connect|Invalid user|bad ownership|AuthorizedKeysCommand|authorized_keys|Failed publickey for root|maximum authentication attempts'
+	{
+		if command -v journalctl >/dev/null 2>&1; then
+			journalctl -q --no-pager -o cat --since "@$since" -u ssh -u sshd -u 'ssh@*' 2>/dev/null
+		fi
+		for f in /var/log/auth.log /var/log/secure; do
+			[ -r "$f" ] && tail -n 400 "$f"
+		done
+	} | grep -E "$pat" | sed 's/^.*sshd\[[0-9]*\]: //' | awk '!seen[$0]++' | tail -n 6
+}

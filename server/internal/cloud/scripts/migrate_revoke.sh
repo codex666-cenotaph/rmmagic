@@ -7,6 +7,13 @@ P=$(param DATA_PATH)
 ID=$(param MIGRATION_ID)
 safe_tenant_path "$P" "$NAME"
 revoke_migration_key "$ID"
+# Failed transfer: what this server's sshd said about the source's logins.
+if [ -n "$(param SSHD_LOG_SINCE)" ]; then
+	sshd_log_since "$(param SSHD_LOG_SINCE)" | while IFS= read -r l; do
+		echo "sshd: $l"
+		cm sshd_log "$l"
+	done
+fi
 if [ "$(param PURGE)" = 1 ] && [ -d "$P" ]; then
 	if [ "$(cat "$P/.rmmagic-migration" 2>/dev/null)" = "$ID" ]; then
 		echo "Removing the partial copy at $P"

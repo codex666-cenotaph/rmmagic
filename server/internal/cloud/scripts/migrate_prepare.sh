@@ -33,7 +33,11 @@ SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 [ -x "$SSHD" ] || die "openssh-server could not be installed"
 [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null 2>&1
 systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+# sshd -T needs its privilege separation dir, which socket-activated
+# setups (Ubuntu 22.10+) only create while a connection is being served.
+mkdir -p /run/sshd && chmod 755 /run/sshd
 CFG=$("$SSHD" -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null || "$SSHD" -T 2>/dev/null || true)
+[ -n "$CFG" ] || echo "WARNING: could not read the effective sshd configuration (sshd -T failed); relying on the login test below"
 PRL=$(printf '%s\n' "$CFG" | awk '$1=="permitrootlogin"{print $2; exit}')
 case "$PRL" in
 	no) die "sshd on this server does not allow root logins (PermitRootLogin no); the transfer needs a forced-command root key" ;;
@@ -98,6 +102,32 @@ chmod 700 /root/.ssh
 touch /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
 printf 'restrict,command="%s" %s rmmagic-migrate-%s\n' "$W" "$KEY" "$ID" >>/root/.ssh/authorized_keys
+
+# Prove the key works here: log in over local sshd as the source will.
+# The forced command refusing the probe means the login itself worked.
+echo "==> Testing the transfer key against this server's sshd"
+kd=$(mktemp -d /tmp/rmmagic-keytest.XXXXXX)
+on_exit "rm -rf -- '$kd'"
+printf '%s\n' "$(param SECRET_SSH_KEY)" >"$kd/key"
+chmod 600 "$kd/key"
+t0=$(date +%s)
+sleep 1
+out=$(ssh -i "$kd/key" -p "${PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+	-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 rmmagic-probe 2>&1 </dev/null)
+rc=$?
+if [ $rc != 255 ]; then
+	echo "Key login works locally."
+	cm key_test ok
+else
+	case "$out" in
+		*"Permission denied"*)
+			sleep 1
+			why=$(sshd_log_since "$t0" | tr '\n' ' ')
+			die "sshd on this server refuses the transfer key for root: ${why:-$out}"
+			;;
+		*) echo "WARNING: local login test inconclusive ($(printf '%s' "$out" | tail -n 1)); continuing" ;;
+	esac
+fi
 
 echo "==> Checking Docker and pre-pulling images"
 ensure_docker
