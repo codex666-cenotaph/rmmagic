@@ -140,7 +140,10 @@ func AdvanceMigration(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 	}
 	if m.Stage == StageReady {
 		if !m.CutoverRequested {
-			return nil, store.SaveCloudMigration(ctx, tx, m) // waits for the operator
+			if m.Status == "running" && m.StartedAt != nil {
+				return nil, nil // waits for the operator
+			}
+			return nil, store.SaveCloudMigration(ctx, tx, m)
 		}
 		m.Stage = StageSync
 	}
@@ -208,7 +211,9 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		if m.Kind == "move" && m.BackupPolicyID != nil && m.CloudTenantID != nil {
 			bp, err := backupCheckParams(ctx, tx, box, tenantID, *m.BackupPolicyID, *m.CloudTenantID)
 			if err != nil {
-				return Task{}, err
+				// No check possible: the policy is detached at cutover.
+				logLine(m, "backup destination can't be checked: %v", err)
+				bp = nil
 			}
 			for k, v := range bp {
 				params[k] = v
@@ -221,7 +226,7 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		}
 		key, err := box.Open(m.SSHKeySealed, migrationKeyAD(tenantID, m.ID))
 		if err != nil {
-			return Task{}, err
+			return Task{}, stageError{"the transfer key can't be decrypted (master key changed?)"}
 		}
 		wasRunning := "0"
 		if m.SourceStatus == "running" {
@@ -250,7 +255,7 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		}
 		sec, err := OpenSecrets(box, tenantID, t.ID, t.SecretsSealed)
 		if err != nil {
-			return Task{}, err
+			return Task{}, stageError{"the tenant's credentials can't be decrypted (master key changed?)"}
 		}
 		t.Name, t.DataPath = m.TargetName, m.TargetPath
 		t.NextcloudPort, t.OnlyofficePort, t.DBPort = m.TargetNextcloudPort, m.TargetOnlyofficePort, m.TargetDBPort

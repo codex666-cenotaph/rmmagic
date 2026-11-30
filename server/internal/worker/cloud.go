@@ -58,9 +58,19 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 				return err
 			}
 			for _, id := range ids {
-				more, err := cloud.AdvanceMigration(ctx, tx, w.Box, tenantID, id)
+				// One migration that can't advance must not hold up the rest.
+				sp, err := tx.Begin(ctx)
 				if err != nil {
-					return fmt.Errorf("advance migration %s: %w", id, err)
+					return err
+				}
+				more, err := cloud.AdvanceMigration(ctx, sp, w.Box, tenantID, id)
+				if err != nil {
+					_ = sp.Rollback(ctx)
+					w.Log.Error("cloud migration not advanced", "migration_id", id, "error", err)
+					continue
+				}
+				if err := sp.Commit(ctx); err != nil {
+					return err
 				}
 				created = append(created, more...)
 			}

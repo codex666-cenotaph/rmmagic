@@ -196,7 +196,18 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 	if migID == nil || box == nil {
 		return nil, nil
 	}
-	return AdvanceMigration(ctx, tx, box, tenantID, *migID)
+	// Advancing is best effort here: in a savepoint, so a failure can never
+	// undo the job's completion. The worker retries idle migrations.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := AdvanceMigration(ctx, sp, box, tenantID, *migID)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return nil, nil
+	}
+	return tasks, sp.Commit(ctx)
 }
 
 func errIf(cond bool, status, out string) any {
