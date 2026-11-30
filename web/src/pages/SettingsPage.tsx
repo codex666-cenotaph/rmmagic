@@ -4,6 +4,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
+import { screenConnectURL } from "../components/RemoteControl";
 
 export function SettingsPage() {
   const { me, can } = useAuth();
@@ -27,6 +28,7 @@ export function SettingsPage() {
       </SettingsSection>
       <MfaSection />
       {can("tenant.manage") && <AssistantSection />}
+      {can("tenant.manage") && <RemoteAccessSection />}
       {can("devices.read") && (
         <SettingsSection
           title="Code signing"
@@ -64,6 +66,88 @@ const PROVIDER_MODELS: Record<api.AssistantProvider, string> = {
   anthropic: "claude-opus-4-8",
   mistral: "mistral-large-latest",
 };
+
+function RemoteAccessSection() {
+  const qc = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: ["remote-access"],
+    queryFn: api.getRemoteAccess,
+  });
+  const [url, setUrl] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (data) setUrl(data.screenconnect_url);
+  }, [data]);
+
+  const saveMut = useMutation({
+    mutationFn: (value: string) => api.updateRemoteAccess(value),
+    onSuccess: () => {
+      setSaved(true);
+      void qc.invalidateQueries({ queryKey: ["remote-access"] });
+    },
+  });
+
+  function onSave(e: FormEvent) {
+    e.preventDefault();
+    setSaved(false);
+    saveMut.mutate(url.trim());
+  }
+
+  const placeholder = data?.placeholder ?? "{$INVENTORY_NUMBER}";
+  const preview = url.trim() ? screenConnectURL(url.trim(), "EXAMPLE-PC01") : "";
+
+  return (
+    <SettingsSection
+      title="Remote control"
+      description={
+        <>
+          The ScreenConnect link behind the “Remote control” button on
+          devices. The button appears when the ScreenConnect client service
+          is found in a device's inventory; otherwise it points to App
+          Deployment to push the client.
+        </>
+      }
+    >
+      {isLoading ? (
+        <p className="muted">Loading…</p>
+      ) : (
+        <form className="form" onSubmit={onSave}>
+          <label>
+            ScreenConnect URL
+            <input
+              className="mono"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder={data?.screenconnect_url_default}
+            />
+            <span className="hint">
+              <span className="mono">{placeholder}</span> is replaced by the
+              device's name in ScreenConnect (its hostname). Leave empty to
+              hide the buttons.
+            </span>
+          </label>
+          {preview && (
+            <p className="hint" style={{ margin: 0, wordBreak: "break-all" }}>
+              Example: <span className="mono">{preview}</span>
+            </p>
+          )}
+          <div className="form-actions">
+            <button type="submit" className="primary" disabled={saveMut.isPending}>
+              {saveMut.isPending ? "Saving…" : "Save changes"}
+            </button>
+            {data && url !== data.screenconnect_url_default && (
+              <button type="button" onClick={() => setUrl(data.screenconnect_url_default)}>
+                Reset to default
+              </button>
+            )}
+            {saved && !saveMut.isPending && <span className="badge on">saved</span>}
+          </div>
+          <ErrorText error={saveMut.error} />
+        </form>
+      )}
+    </SettingsSection>
+  );
+}
 
 function AssistantSection() {
   const qc = useQueryClient();

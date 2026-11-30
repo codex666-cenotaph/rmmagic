@@ -34,9 +34,12 @@ type deviceJSON struct {
 	Online        bool      `json:"online"`
 	// Health is the worst of the device's health checks: healthy /
 	// warning / critical, or "unknown" when no check has reported.
-	Health     string     `json:"health"`
-	LastSeenAt *time.Time `json:"last_seen_at"`
-	CreatedAt  time.Time  `json:"created_at"`
+	Health string `json:"health"`
+	// ScreenConnect: installed / missing (per the services inventory) or
+	// unknown when no services were reported.
+	ScreenConnect string     `json:"screenconnect"`
+	LastSeenAt    *time.Time `json:"last_seen_at"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 func toDeviceJSON(d store.Device, health string) deviceJSON {
@@ -54,7 +57,8 @@ func toDeviceJSON(d store.Device, health string) deviceJSON {
 		Hostname: d.Hostname, OS: d.OS, Arch: d.Arch,
 		AgentVersion: d.AgentVersion, Status: d.Status, Tags: tags,
 		UpdateChannel: d.UpdateChannel, Online: online, Health: health,
-		LastSeenAt: d.LastSeenAt, CreatedAt: d.CreatedAt,
+		ScreenConnect: store.ScreenConnectUnknown,
+		LastSeenAt:    d.LastSeenAt, CreatedAt: d.CreatedAt,
 	}
 }
 
@@ -72,6 +76,16 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		sc, err := store.ScreenConnectStates(ctx, tx)
+		if err != nil {
+			return err
+		}
+		withSC := func(j deviceJSON) deviceJSON {
+			if st, ok := sc[j.ID]; ok {
+				j.ScreenConnect = st
+			}
+			return j
+		}
 		all := p.HasTenantWide(auth.PermDevicesRead)
 		allowedCustomers := map[uuid.UUID]bool{}
 		if !all {
@@ -81,12 +95,12 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, d := range devices {
 			if all || allowedCustomers[d.CustomerID] {
-				out = append(out, toDeviceJSON(d, health[d.ID]))
+				out = append(out, withSC(toDeviceJSON(d, health[d.ID])))
 				continue
 			}
 			// Site-scoped grants.
 			if requireInTx(ctx, tx, auth.PermDevicesRead, auth.Scope{Type: auth.ScopeSite, ID: d.SiteID}) == nil {
-				out = append(out, toDeviceJSON(d, health[d.ID]))
+				out = append(out, withSC(toDeviceJSON(d, health[d.ID])))
 			}
 		}
 		return nil
@@ -120,20 +134,26 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	var d store.Device
 	var checks []store.DeviceHealthCheck
+	var sc string
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
 		d, err = getAuthorizedDevice(r, tx, auth.PermDevicesRead, id)
 		if err != nil {
 			return err
 		}
-		checks, err = store.ListDeviceHealth(ctx, tx, id)
+		if checks, err = store.ListDeviceHealth(ctx, tx, id); err != nil {
+			return err
+		}
+		sc, err = store.ScreenConnectState(ctx, tx, id)
 		return err
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toDeviceJSON(d, worstHealth(checks)))
+	out := toDeviceJSON(d, worstHealth(checks))
+	out.ScreenConnect = sc
+	writeJSON(w, http.StatusOK, out)
 }
 
 // worstHealth reduces a device's checks to a single overall status.

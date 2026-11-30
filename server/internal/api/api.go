@@ -116,6 +116,10 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleGetAssistantSettings},
 		{Method: "PUT", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleUpdateAssistantSettings},
 
+		// Remote access (ScreenConnect) link template for device buttons.
+		{Method: "GET", Pattern: "/api/v1/settings/remote-access", Perm: auth.PermDevicesRead, Handler: s.handleGetRemoteAccess},
+		{Method: "PUT", Pattern: "/api/v1/settings/remote-access", Perm: auth.PermTenantManage, Handler: s.handleUpdateRemoteAccess},
+
 		{Method: "GET", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleListEnrollmentTokens},
 		{Method: "POST", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleCreateEnrollmentToken},
 		{Method: "DELETE", Pattern: "/api/v1/enrollment-tokens/{id}", Perm: auth.PermDevicesEnroll, Handler: s.handleRevokeEnrollmentToken},

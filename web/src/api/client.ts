@@ -137,6 +137,8 @@ export interface Device {
   update_channel: ReleaseChannel;
   online: boolean;
   health: HealthStatus;
+  // From the services inventory; "unknown" until services are reported.
+  screenconnect: "installed" | "missing" | "unknown";
   last_seen_at: string | null;
   created_at: string;
 }
@@ -1240,3 +1242,17 @@ export const getCloudSettings = () =>
   request<{ settings: CloudSettings; defaults: CloudSettings }>("GET", "/cloud/settings");
 export const updateCloudSettings = (body: CloudSettings) =>
   request<{ ok: true }>("PUT", "/cloud/settings", body);
+
+// ---- Remote access (ScreenConnect) ----
+
+export interface RemoteAccessSettings {
+  // "" disables the remote control buttons.
+  screenconnect_url: string;
+  screenconnect_url_default: string;
+  placeholder: string;
+}
+
+export const getRemoteAccess = () =>
+  request<RemoteAccessSettings>("GET", "/settings/remote-access");
+export const updateRemoteAccess = (screenconnect_url: string) =>
+  request<{ ok: true }>("PUT", "/settings/remote-access", { screenconnect_url });

@@ -4160,3 +4160,12 @@ table.data tr.row-detail > td {
     align-items: stretch;
   }
 }
+
+/* ScreenConnect remote control button (device list + detail) */
+.remote-control-btn svg {
+  flex-shrink: 0;
+}
+.remote-control-hint {
+  font-size: 12.5px;
+  align-self: center;
+}

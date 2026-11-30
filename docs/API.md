@@ -62,6 +62,21 @@ Requested permissions must be a subset of the caller's own.
 | GET /devices/{id}/health | devices.read | `{health, checks: [{schedule_id, name, status, message, job_id, checked_at}]}` — latest result of each health check, worst first |
 | POST /devices/{id}/decommission | devices.manage | 200 `{}` — revokes the device identity and disconnects a live agent |
 
+## Remote access (ScreenConnect)
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /settings/remote-access | devices.read | `{screenconnect_url, screenconnect_url_default, placeholder}` |
+| PUT /settings/remote-access | tenant.manage | `{screenconnect_url}`: absolute http(s) URL containing `{$INVENTORY_NUMBER}`, or `""` to hide the buttons |
+
+The dashboard builds each device's link by replacing `{$INVENTORY_NUMBER}`
+with the URL-encoded hostname (the device's name in ScreenConnect). Device
+objects carry `screenconnect`: `installed` when a service named
+`ScreenConnect Client (…)` / `connectwisecontrol-…` / `screenconnect-…` is
+in the device's services inventory, `missing` when services were reported
+without it (the UI then links to App Deployment), `unknown` when no
+services were reported (e.g. macOS, whose agent doesn't collect services).
+
 ## Enrollment tokens
 
 | Method/Path | Permission | Body / Response |
