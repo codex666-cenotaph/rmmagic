@@ -70,9 +70,9 @@ every discovery interval, and monitor active software every minute. See
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /devices/{id}/software | devices.read | `{discovered_at\|null, rules: [name], interval_s, software: [{name, display_name, category, active, version, variants, evidence, monitor, first_seen_at, updated_at}], monitors: {name: {status: "ok"\|"error", error?, data, collected_at}}}` |
+| GET /devices/{id}/software | devices.read | `{discovered_at\|null, rules: [name], interval_s, software: [{name, display_name, category, active, version, variants, evidence, monitor, first_seen_at, updated_at}], monitors: {name: {status: "ok"\|"error", error?, data, collected_at}}, agent_update: {release_id, version}\|null}` |
 | GET /software?name= | devices.read | `{software: [{...software row, device_id, hostname, site_id, customer_id, monitor_status, monitor_error, monitor_collected_at}]}` across active devices (scope-filtered); `name` optional |
-| POST /devices/{id}/software/refresh | devices.manage | 202 `{requested, discovered_at, ever_discovered, agent_version}` — asks a connected agent to re-run discovery (and inventory). `requested: false` = agent not connected; poll `GET /devices/{id}/software` until `discovered_at` changes; `ever_discovered: false` = the agent has never reported discovery (likely a build that predates it and ignores the request) |
+| POST /devices/{id}/software/refresh | devices.manage | 202 `{requested, discovered_at, ever_discovered, agent_version}` — asks a connected agent to re-run discovery (and inventory). `requested: false` = agent not connected; poll `GET /devices/{id}/software` until `discovered_at` changes; `ever_discovered: false` = the agent has never reported discovery (likely a build that predates it and ignores the request); `agent_update: {release_id, version}\|null` = newer release to roll out |
 | POST /devices/{id}/inventory/refresh | devices.manage | also re-runs discovery on a connected agent |
 
 Policy rules (in `rules` of a policy), applied only to devices where the

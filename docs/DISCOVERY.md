@@ -31,7 +31,14 @@ agent start ──► discovery pass ──► POST /agent/v1/discovery ─► d
   agent command as *Refresh inventory*). It isn't a job: the page shows
   whether the agent was reachable, waits for the new report (usually a
   few seconds) and says when it arrived. Agents built before discovery
-  existed ignore it — they need the latest release rolled out first.
+  existed ignore it; the tab recognises them (connected, but never sent a
+  report) and offers **Update agent to vX**, which rolls the newest release
+  on the device's channel out to just that device. The updated agent
+  reports discovery as soon as it restarts.
+
+Deploying a new server registers its matching agent build under Agent
+Updates but does **not** roll it out: existing agents only gain discovery
+once a release is rolled out to them (or per device from the Software tab).
 
 `rmmagent discover [--monitors]` runs a pass locally and prints the result —
 useful to check a rule on a host.

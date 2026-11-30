@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
+import { useAuth } from "../auth";
 import { ErrorText, fmtBytes, fmtRelative } from "../components/ui";
 
 // Software tab on the device page: what discovery found on the host and,
@@ -18,26 +19,34 @@ function StateBadge({ ok, warn, children }: { ok?: boolean; warn?: boolean; chil
   return <span className={`badge ${cls}`}>{children}</span>;
 }
 
-// How long to wait for the agent's report after "Rediscover now". A pass
-// takes seconds; this leaves room for slow version probes.
+// How long to wait for the agent's report after "Rediscover now" (a pass
+// takes seconds), and after offering an agent update (download, swap,
+// restart, first discovery pass).
 const REDISCOVER_TIMEOUT_MS = 90_000;
+const UPDATE_TIMEOUT_MS = 5 * 60_000;
 
 type Rediscover =
   | { state: "idle" }
   | { state: "offline" }
-  | { state: "waiting"; since: string | null; startedAt: number; everDiscovered: boolean }
+  // The agent is connected but has never reported discovery: a build from
+  // before discovery, which ignores the request — no point waiting.
+  | { state: "unsupported" }
+  | { state: "waiting"; since: string | null; startedAt: number }
+  | { state: "updating"; version: string; online: boolean; startedAt: number }
   | { state: "done"; found: number }
-  | { state: "timeout"; everDiscovered: boolean; agentVersion: string }
+  | { state: "timeout"; afterUpdate: boolean }
   | { state: "error"; message: string };
 
 export function SoftwareTab({ device, canManage }: { device: api.Device; canManage: boolean }) {
+  const { can } = useAuth();
+  const canUpdateAgent = can("agent.update");
   const [re, setRe] = useState<Rediscover>({ state: "idle" });
-  const waiting = re.state === "waiting";
+  const waiting = re.state === "waiting" || re.state === "updating";
 
   const query = useQuery({
     queryKey: ["device-software", device.id],
     queryFn: () => api.getDeviceSoftware(device.id),
-    // Poll fast only while waiting for the agent to answer a rediscover.
+    // Poll fast only while waiting for the agent to report.
     refetchInterval: waiting ? 2_000 : 30_000,
   });
   const data = query.data ?? null;
@@ -46,38 +55,53 @@ export function SoftwareTab({ device, canManage }: { device: api.Device; canMana
     mutationFn: () => api.refreshSoftware(device.id),
     onSuccess: (r) =>
       setRe(
-        r.requested
-          ? { state: "waiting", since: r.discovered_at, startedAt: Date.now(), everDiscovered: r.ever_discovered }
-          : { state: "offline" },
+        !r.requested
+          ? { state: "offline" }
+          : !r.ever_discovered
+            ? { state: "unsupported" }
+            : { state: "waiting", since: r.discovered_at, startedAt: Date.now() },
       ),
+    onError: (e) => setRe({ state: "error", message: (e as Error).message }),
+  });
+
+  const updateMut = useMutation({
+    mutationFn: (u: { release_id: string; version: string }) =>
+      api.rolloutRelease(u.release_id, { target: { device_ids: [device.id] } }),
+    onSuccess: (r) =>
+      setRe({ state: "updating", version: r.version, online: r.online_offered > 0, startedAt: Date.now() }),
     onError: (e) => setRe({ state: "error", message: (e as Error).message }),
   });
 
   // Resolve the wait: a new report arrived, or we gave up.
   useEffect(() => {
-    if (re.state !== "waiting") return;
-    if (data?.discovered_at && data.discovered_at !== re.since) {
+    if (re.state !== "waiting" && re.state !== "updating") return;
+    const since = re.state === "waiting" ? re.since : null;
+    if (data?.discovered_at && data.discovered_at !== since) {
       setRe({ state: "done", found: data.software.length });
       return;
     }
-    const left = REDISCOVER_TIMEOUT_MS - (Date.now() - re.startedAt);
+    const limit = re.state === "updating" ? UPDATE_TIMEOUT_MS : REDISCOVER_TIMEOUT_MS;
     const t = setTimeout(
-      () => setRe({ state: "timeout", everDiscovered: re.everDiscovered, agentVersion: device.agent_version }),
-      Math.max(left, 0),
+      () => setRe({ state: "timeout", afterUpdate: re.state === "updating" }),
+      Math.max(limit - (Date.now() - re.startedAt), 0),
     );
     return () => clearTimeout(t);
-  }, [re, data?.discovered_at, data?.software.length, device.agent_version]);
+  }, [re, data?.discovered_at, data?.software.length]);
 
   if (query.isLoading) return <p>Loading software…</p>;
   if (query.error) return <ErrorText error={query.error} />;
 
   const software = data?.software ?? [];
   const monitors = data?.monitors ?? {};
-  const rediscovering = mut.isPending || waiting;
+  const busy = mut.isPending || updateMut.isPending || waiting;
   const onRediscover = () => {
     setRe({ state: "idle" });
     mut.mutate();
   };
+  // A device that has never reported runs an agent without discovery; the
+  // fix is updating the agent, so offer that right here.
+  const needsAgent = !data?.discovered_at;
+  const update = data?.agent_update ?? null;
 
   return (
     <div>
@@ -85,19 +109,43 @@ export function SoftwareTab({ device, canManage }: { device: api.Device; canMana
         <span className="muted">
           {data?.discovered_at
             ? `Discovered ${fmtRelative(data.discovered_at)} · re-checked every ${fmtInterval(data.interval_s)}`
-            : `No discovery report yet. Agents report when they start; agent ${device.agent_version || "(unknown version)"} may predate software discovery — update it under Agent Updates.`}
+            : "No discovery report from this device yet."}
         </span>
         {canManage && (
           <button
             type="button"
-            disabled={rediscovering}
+            disabled={busy}
             onClick={onRediscover}
             title="Ask the agent to re-run software discovery (and inventory) now"
           >
-            {mut.isPending ? "Requesting…" : waiting ? "Discovering…" : "Rediscover now"}
+            {mut.isPending ? "Requesting…" : re.state === "waiting" ? "Discovering…" : "Rediscover now"}
           </button>
         )}
       </div>
+
+      {needsAgent && re.state !== "updating" && re.state !== "done" && (
+        <div className="notice warn agent-needed">
+          <span>
+            {re.state === "unsupported" ? "The request reached the agent, but agent " : "Agent "}
+            <strong>{device.agent_version || "(unknown version)"}</strong> has never reported
+            software discovery — it was built before Docker/Kubernetes discovery existed and ignores
+            the request.{" "}
+            {update
+              ? `Update it to ${update.version} to enable discovery; it reports by itself after restarting.`
+              : "Roll out a newer agent release under Agent Updates to enable it."}
+          </span>
+          {update && canUpdateAgent && (
+            <button
+              type="button"
+              className="primary"
+              disabled={updateMut.isPending}
+              onClick={() => updateMut.mutate(update)}
+            >
+              {updateMut.isPending ? "Offering…" : `Update agent to ${update.version}`}
+            </button>
+          )}
+        </div>
+      )}
       <RediscoverStatus re={re} />
 
       {data?.discovered_at && software.length === 0 && (
@@ -183,6 +231,14 @@ function RediscoverStatus({ re }: { re: Rediscover }) {
       );
     case "waiting":
       return <p className="notice">Request sent — waiting for the agent's discovery report…</p>;
+    case "updating":
+      return (
+        <p className="notice">
+          {re.online
+            ? `Update to ${re.version} offered — waiting for the agent to install it, restart and send its first discovery report…`
+            : `Update to ${re.version} queued — the device is offline and gets it when it reconnects.`}
+        </p>
+      );
     case "done":
       return (
         <p className="notice ok">
@@ -190,18 +246,16 @@ function RediscoverStatus({ re }: { re: Rediscover }) {
         </p>
       );
     case "timeout":
-      return re.everDiscovered ? (
+      return re.afterUpdate ? (
         <p className="notice warn">
-          The agent received the request but hasn't reported back yet. It may
-          still be busy — this page updates automatically when the report
-          arrives.
+          No discovery report yet after the update. Check the device's row under{" "}
+          <strong>Agent Updates</strong> — if the update failed (for example an agent installed
+          before update signing), use <strong>Upgrade once</strong> there.
         </p>
       ) : (
         <p className="notice warn">
-          No discovery report from this agent. Its version ({re.agentVersion || "unknown"})
-          most likely predates software discovery and ignores the request — roll
-          out the latest release under <strong>Agent Updates</strong>, then the
-          agent reports on its next start.
+          The agent received the request but hasn't reported back yet. It may still be busy —
+          this page updates automatically when the report arrives.
         </p>
       );
     case "error":

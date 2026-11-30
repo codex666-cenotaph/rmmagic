@@ -683,6 +683,8 @@ export interface DeviceSoftware {
   interval_s: number;
   software: DetectedSoftware[];
   monitors: Record<string, MonitorSnapshot>;
+  // Newer agent release available for this device, if any.
+  agent_update: { release_id: string; version: string } | null;
 }
 
 export const getDeviceSoftware = (deviceId: string) =>
@@ -696,6 +698,7 @@ export interface SoftwareRefresh {
   // false: the device never reported discovery (agent predates it).
   ever_discovered: boolean;
   agent_version: string;
+  agent_update: { release_id: string; version: string } | null;
 }
 
 export const refreshSoftware = (deviceId: string) =>

@@ -4247,3 +4247,11 @@ table.data tr.row-detail > td {
   color: var(--warn-fg);
   border-color: transparent;
 }
+
+.notice.agent-needed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
 const (
@@ -42,6 +44,31 @@ func (s *Server) discoveryInterval() time.Duration {
 		return DefaultDiscoveryInterval
 	}
 	return ClampDiscoveryInterval(s.DiscoveryInterval)
+}
+
+// agentUpdateJSON names a newer downloadable agent release for a device.
+type agentUpdateJSON struct {
+	ReleaseID uuid.UUID `json:"release_id"`
+	Version   string    `json:"version"`
+}
+
+// availableAgentUpdate returns the newest downloadable release on the
+// device's channel/platform when the device runs something older, so the
+// Software tab can offer the update that enables discovery. nil when the
+// device is current, the versions aren't comparable, or nothing exists.
+func availableAgentUpdate(ctx context.Context, tx pgx.Tx, d store.Device) *agentUpdateJSON {
+	channel := d.UpdateChannel
+	if channel == "" {
+		channel = "stable"
+	}
+	rel, err := store.LatestDownloadableRelease(ctx, tx, channel, d.OS, d.Arch)
+	if err != nil {
+		return nil
+	}
+	if c, ok := version.Compare(rel.Version, d.AgentVersion); !ok || c <= 0 {
+		return nil
+	}
+	return &agentUpdateJSON{ReleaseID: rel.ID, Version: rel.Version}
 }
 
 func validShort(v string) bool { return len(v) <= maxShortField }
@@ -213,13 +240,18 @@ func (s *Server) handleDeviceSoftware(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var dd store.DeviceDiscovery
+	var upd *agentUpdateJSON
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		if _, err := getAuthorizedDevice(r, tx, auth.PermDevicesRead, id); err != nil {
+		d, err := getAuthorizedDevice(r, tx, auth.PermDevicesRead, id)
+		if err != nil {
 			return err
 		}
-		var err error
 		dd, err = store.GetDeviceDiscovery(ctx, tx, id)
-		return err
+		if err != nil {
+			return err
+		}
+		upd = availableAgentUpdate(ctx, tx, d)
+		return nil
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -231,6 +263,8 @@ func (s *Server) handleDeviceSoftware(w http.ResponseWriter, r *http.Request) {
 		"interval_s":    int64(s.discoveryInterval() / time.Second),
 		"software":      dd.Software,
 		"monitors":      dd.Monitors,
+		// Newer agent release for this device, if any (null otherwise).
+		"agent_update": upd,
 	})
 }
 
@@ -289,8 +323,10 @@ func (s *Server) handleListSoftware(w http.ResponseWriter, r *http.Request) {
 //   - discovered_at: the last report before this request — the dashboard
 //     polls until it changes;
 //   - ever_discovered: false when this device has never sent a discovery
-//     report, i.e. most likely an agent build that predates discovery and
-//     ignores the request.
+//     report. Agents with discovery report within seconds of connecting,
+//     so a connected agent that never has is a build that predates
+//     discovery and ignores the request — the dashboard says so at once;
+//   - agent_update: the newer release to roll out, if there is one.
 func (s *Server) handleRefreshSoftware(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
@@ -300,13 +336,17 @@ func (s *Server) handleRefreshSoftware(w http.ResponseWriter, r *http.Request) {
 	}
 	var d store.Device
 	var dd store.DeviceDiscovery
+	var upd *agentUpdateJSON
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
 		if d, err = getAuthorizedDevice(r, tx, auth.PermDevicesManage, id); err != nil {
 			return err
 		}
-		dd, err = store.GetDeviceDiscovery(ctx, tx, id)
-		return err
+		if dd, err = store.GetDeviceDiscovery(ctx, tx, id); err != nil {
+			return err
+		}
+		upd = availableAgentUpdate(ctx, tx, d)
+		return nil
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -321,5 +361,6 @@ func (s *Server) handleRefreshSoftware(w http.ResponseWriter, r *http.Request) {
 		"discovered_at":   dd.RanAt,
 		"ever_discovered": dd.RanAt != nil,
 		"agent_version":   d.AgentVersion,
+		"agent_update":    upd,
 	})
 }
