@@ -102,6 +102,8 @@ permissions; the rest require the matching management permission.
 | `rmm_set_device_tags` | `PUT /devices/{id}/tags` | `devices.manage` |
 | `rmm_list_scripts` | `GET /scripts` | `scripts.read` |
 | `rmm_get_script` | `GET /scripts/{id}` | `scripts.read` |
+| `rmm_create_script` | `POST /scripts` | `scripts.manage` |
+| `rmm_update_script` | `PATCH /scripts/{id}` | `scripts.manage` |
 | `rmm_dispatch_script` | `POST /scripts/{id}/dispatch` | `scripts.execute` |
 | `rmm_list_jobs` | `GET /jobs` | `scripts.read` |
 | `rmm_get_job` | `GET /jobs/{id}` | `scripts.read` |

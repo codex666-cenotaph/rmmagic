@@ -131,6 +131,37 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			return r.do(ctx, "GET", "/api/v1/scripts/"+id, nil, nil)
 		})
+	r.write("rmm_create_script",
+		"Publish a new script to the library. Returns the new script ID, which can be passed to "+
+			"rmm_dispatch_script. Requires scripts.manage. "+scriptAuthoringHint,
+		scriptProps(), []string{"name", "language", "body"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			body, err := scriptBody(a)
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "POST", "/api/v1/scripts", nil, body)
+		})
+	r.write("rmm_update_script",
+		"Replace an existing script's name, description, language, body and parameters, bumping its "+
+			"version. This is a full replacement: fetch it with rmm_get_script first and resend unchanged "+
+			"fields. Requires scripts.manage. "+scriptAuthoringHint,
+		func() props {
+			p := scriptProps()
+			p["script_id"] = strProp("UUID of the script to update.")
+			return p
+		}(), []string{"script_id", "name", "language", "body"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.uuid("script_id")
+			if err != nil {
+				return nil, err
+			}
+			body, err := scriptBody(a)
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "PATCH", "/api/v1/scripts/"+id, nil, body)
+		})
 	r.write("rmm_dispatch_script",
 		"Run a script on one device. Returns the created job ID(s). Requires scripts.execute. "+
 			"If the resolved target exceeds the mass-action blast radius the API returns "+
@@ -303,4 +334,68 @@ func (r registrar) wrap(h handlerFunc) mcp.ToolHandler {
 		}
 		return string(out), nil
 	}
+}
+
+// scriptAuthoringHint tells the agent how scripts receive parameters.
+const scriptAuthoringHint = "Parameters reach the script as environment variables named RMM_PARAM_<name> " +
+	"(e.g. $RMM_PARAM_container in bash, $env:RMM_PARAM_container in PowerShell)."
+
+// scriptLanguages mirrors the languages the scripts API accepts.
+var scriptLanguages = map[string]bool{"bash": true, "powershell": true, "python": true, "batch": true}
+
+// scriptProps is the shared input schema for rmm_create_script and
+// rmm_update_script.
+func scriptProps() props {
+	return props{
+		"name":        strProp("Short, descriptive script name."),
+		"description": strProp("What the script does (optional)."),
+		"language": map[string]any{
+			"type":        "string",
+			"enum":        []string{"bash", "powershell", "python", "batch"},
+			"description": "Interpreter: bash, powershell, python or batch.",
+		},
+		"body": strProp("Full script source."),
+		"parameters": map[string]any{
+			"type":        "array",
+			"description": "Parameter definitions (optional).",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        strProp("Parameter name (used in RMM_PARAM_<name>)."),
+					"description": strProp("What the parameter is for."),
+					"default":     strProp("Default value (optional)."),
+					"required":    boolProp("Whether a value must be supplied."),
+				},
+				"required": []string{"name"},
+			},
+		},
+	}
+}
+
+// scriptBody builds the scripts API request body, checking the fields the
+// API would reject so the agent gets a clear error without a round trip.
+func scriptBody(a args) (map[string]any, error) {
+	name, lang, src := a.strVal("name"), a.strVal("language"), a.strVal("body")
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("name is required")
+	}
+	if !scriptLanguages[lang] {
+		return nil, fmt.Errorf("language must be bash, powershell, python, or batch")
+	}
+	if strings.TrimSpace(src) == "" {
+		return nil, fmt.Errorf("body is required")
+	}
+	body := map[string]any{
+		"name":        name,
+		"description": a.strVal("description"),
+		"language":    lang,
+		"body":        src,
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		if _, isArr := v.([]any); !isArr {
+			return nil, fmt.Errorf("parameters must be an array")
+		}
+		body["parameters"] = v
+	}
+	return body, nil
 }
