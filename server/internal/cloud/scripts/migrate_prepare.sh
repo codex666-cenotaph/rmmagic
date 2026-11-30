@@ -120,6 +120,55 @@ chmod 700 /root/.ssh
 touch /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
 printf 'restrict,command="%s" %s rmmagic-migrate-%s\n' "$W" "$KEY" "$ID" >>/root/.ssh/authorized_keys
+grep -q "rmmagic-migrate-$ID" /root/.ssh/authorized_keys 2>/dev/null ||
+	fatal key_login "Transfer key" "could not write /root/.ssh/authorized_keys on this server (read-only or sandboxed agent?)"
+
+# Why sshd refuses the key, from what can be inspected directly.
+key_diag() {
+	local f=/root/.ssh/authorized_keys spid v
+	# The file as sshd sees it (its own mount namespace).
+	spid=$(pgrep -o -x sshd 2>/dev/null)
+	[ -n "$spid" ] || spid=1
+	if [ -r "/proc/$spid/root$f" ] && ! grep -q "rmmagic-migrate-$ID" "/proc/$spid/root$f" 2>/dev/null; then
+		echo "sshd does not see the key in $f: this task runs in a different filesystem view than sshd (agent sandbox; update the agent or run deploy/scripts/lift-agent-sandbox.sh)."
+	fi
+	v=$(cfgval authorizedkeysfile)
+	case " $v " in "  " | *" .ssh/authorized_keys "* | *" %h/.ssh/authorized_keys "* | *" /root/.ssh/authorized_keys "*) ;;
+		*) echo "sshd reads keys from '$v' (AuthorizedKeysFile), not /root/.ssh/authorized_keys." ;;
+	esac
+	v=$(cfgval pubkeyacceptedalgorithms)
+	[ -n "$v" ] || v=$(cfgval pubkeyacceptedkeytypes)
+	if [ -n "$v" ] && ! printf '%s' "$v" | grep -q 'ssh-ed25519'; then
+		echo "sshd does not accept ed25519 keys (PubkeyAcceptedAlgorithms $v; FIPS mode?)."
+	fi
+	for p in / /root /root/.ssh "$f"; do
+		set -- $(stat -c '%u %a' "$p" 2>/dev/null)
+		[ -n "${1:-}" ] || continue
+		[ "$1" = 0 ] || echo "$p is not owned by root (sshd StrictModes)."
+		case "${2: -2:1}${2: -1}" in *[2367]*) echo "$p is writable by group or others (sshd StrictModes rejects that)." ;; esac
+	done
+}
+
+# Definitive answer: a one-shot debug sshd (same config, spare local port)
+# says why it refuses the key, or accepts it - which means only the
+# running sshd's view differs.
+sshd_debug() {
+	local dport dlog rc
+	dport=$((20000 + RANDOM % 20000))
+	dlog="$kd/sshd-debug.log"
+	timeout 25 "$SSHD" -d -e -p "$dport" -o ListenAddress=127.0.0.1 >"$dlog" 2>&1 &
+	sleep 1
+	ssh -i "$kd/key" -p "$dport" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@127.0.0.1 rmmagic-probe </dev/null >/dev/null 2>&1
+	rc=$?
+	wait 2>/dev/null
+	if [ $rc != 255 ]; then
+		echo "a debug sshd with the same configuration accepts the key, so the running sshd sees different files or settings (agent sandbox, or sshd not restarted after a config change)."
+		return
+	fi
+	grep -E 'Authentication refused|bad ownership|not allowed|Could not open|bad options|key type|not in Pubkey|ROOT LOGIN|refusing|User root|disabled|not permitted|AuthorizedKeys' "$dlog" |
+		grep -v 'authorized_keys2' | sed 's/^debug[0-9]: //; s/ \[preauth\]//' | awk '!seen[$0]++' | head -n 3
+}
 
 # Prove the key works here: log in over local sshd as the source will.
 # The forced command refusing the probe means the login itself worked.
@@ -141,8 +190,19 @@ else
 	case "$out" in
 		*"Permission denied"*)
 			sleep 1
-			why=$(sshd_log_since "$t0" | tr '\n' ' ')
-			fatal key_login "Transfer key" "sshd on this server refuses the transfer key for root: ${why:-$out}"
+			oneline() { tr '\n' ' ' | sed 's/  */ /g; s/ *$//'; }
+			why=$(sshd_log_since "$t0" | oneline)
+			diag=$(key_diag | oneline)
+			dbg=$(sshd_debug | oneline)
+			echo "sshd log: ${why:-nothing relevant}"
+			echo "inspection: ${diag:-nothing wrong found}"
+			echo "debug sshd: ${dbg:-no reason given}"
+			msg="sshd on this server refuses the transfer key for root."
+			[ -n "$why" ] && msg="$msg sshd logged: ${why%.}."
+			[ -n "$diag" ] && msg="$msg $diag"
+			[ -n "$dbg" ] && msg="$msg Debug sshd: $dbg"
+			[ -z "$why$diag$dbg" ] && msg="$msg ($out)"
+			fatal key_login "Transfer key" "$msg"
 			;;
 		*) check key_login warn "Transfer key" "local login test inconclusive ($(printf '%s' "$out" | tail -n 1)); the source's login decides" ;;
 	esac

@@ -15,12 +15,35 @@ set -u
 # environment.
 # Only a root task is a sandbox signal: a non-root process can't write /usr
 # anyway (or start units), and must run as-is.
+#
+# Any other sandbox (ProtectHome, PrivateTmp, ... from a unit or drop-in)
+# shows as a mount namespace different from PID 1's: files written under
+# /root or /tmp would then be invisible to the rest of the system (sshd
+# would never see an authorized key). On a systemd host that escapes too.
+_cm_sandboxed() {
+	local probe="${CM_RW_PROBE:-/usr/.rmmagic-rw-probe}"
+	if ( : >"$probe" ) 2>/dev/null; then
+		rm -f "$probe"
+	else
+		_cm_why="read-only /usr"
+		return 0
+	fi
+	[ -n "${CM_SKIP_NS_CHECK:-}" ] && return 1
+	[ -d /run/systemd/system ] || return 1 # not a systemd host (e.g. a container)
+	local mine init
+	mine=$(readlink /proc/self/ns/mnt 2>/dev/null) || return 1
+	init=$(readlink /proc/1/ns/mnt 2>/dev/null) || return 1
+	if [ -n "$mine" ] && [ -n "$init" ] && [ "$mine" != "$init" ]; then
+		_cm_why="private filesystem view, e.g. ProtectHome/PrivateTmp"
+		return 0
+	fi
+	return 1
+}
 if [ -z "${CM_UNSANDBOXED:-}" ] && [ "$(id -u)" = 0 ]; then
-	_probe="${CM_RW_PROBE:-/usr/.rmmagic-rw-probe}"
-	if ( : >"$_probe" ) 2>/dev/null; then
-		rm -f "$_probe"
+	if ! _cm_sandboxed; then
+		:
 	elif command -v systemd-run >/dev/null 2>&1 && [ -r "$0" ]; then
-		echo "==> Agent is sandboxed (read-only /usr); running this task outside the sandbox"
+		echo "==> Agent is sandboxed ($_cm_why); running this task outside the sandbox"
 		_vars=$(compgen -A variable RMM_PARAM_ || true)
 		{
 			echo 'CM_UNSANDBOXED=1'

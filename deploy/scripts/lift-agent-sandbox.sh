@@ -27,8 +27,11 @@ if [ -n "$run_user" ] && [ "$run_user" != "root" ]; then
   exit 0
 fi
 
+# ProtectHome counts too: with it, files a job writes under /root (e.g. a
+# migration's authorized key) are invisible to the rest of the system.
 if [ "$(systemctl show -p ProtectSystem --value "$unit")" = "no" ] &&
-   [ "$(systemctl show -p PrivateTmp --value "$unit")" = "no" ]; then
+   [ "$(systemctl show -p PrivateTmp --value "$unit")" = "no" ] &&
+   [ "$(systemctl show -p ProtectHome --value "$unit")" = "no" ]; then
   echo "Agent is not sandboxed; nothing to do."
   exit 0
 fi
