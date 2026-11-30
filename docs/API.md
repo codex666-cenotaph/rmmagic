@@ -386,3 +386,102 @@ secrets. The worker queues one health task per server with running
 tenants every `health_interval_s` (Nextcloud `/status.php`, Euro-Office
 `/healthcheck` and container state, checked on the server itself) and
 keeps 72h of history.
+
+`PUT /cloud/settings` also takes `migration_parallel` (1–10, default 2)
+and `default_backup_policy_id` (policy given to newly provisioned
+tenants, or null).
+
+### Moving and copying tenants
+
+A **move** relocates a tenant to another cloud server (same record,
+credentials and backup history); a **copy** creates a new tenant on the
+target from a source tenant (standby, test, or a manual backup copy;
+same credentials, since the database carries them). Both run as a chain
+of cloud tasks so the tenant is offline only for the freeze, the final
+delta and the start on the target:
+
+| Stage | Server | Does |
+|---|---|---|
+| `prepare` | target | installs rsync/sshd if needed; authorizes a one-off ed25519 key for root with a forced command that only allows `rsync --server` receiving into the tenant's target folder; pre-pulls the images; for a move with a backup policy, checks the backup destination from the target |
+| `sync` | source | live rsync over SSH (host key pinned) while the tenant runs; repeated (up to 3 passes) while a pass takes over a minute |
+| `ready` | — | only with `auto_cutover: false`: waits for `POST …/cutover` (one more live pass runs first) |
+| `final` | source | freeze: stops the stack, copies the delta. A copy restarts the source right away; a failed delta restarts it too |
+| `finalize` | target | revokes the key, deploys the stack with the target's ports and public host (the provision script: trusted domains, Euro-Office URLs), starts it (or leaves it stopped: stopped tenants, copies without `start_copy`) |
+| `remove_source` | source | only with `remove_source: true` (move): deletes the old stack |
+
+A move switches the tenant record to the target (server, ports, path)
+when `finalize` succeeds. Failures take the recovery path: `rollback`
+(start the source again, if it was running) then `revoke` (drop the key,
+delete the partial copy — only a folder carrying this migration's
+marker). The source is never changed before the freeze, and a migration
+can be cancelled until then. The key's private half is sealed with the
+master key and dropped when the migration ends; task parameters holding
+it are scrubbed like other secrets.
+
+At most `migration_parallel` migrations run per server (source or
+target); more stay `queued`. Target ports are reserved from creation.
+The source needs to reach the target on SSH (`transfer_host`, default
+the target's `public_host`, port as reported by its sshd), and the
+target's sshd must allow root key logins (`PermitRootLogin` not `no`).
+
+The engine needs the master key to open the transfer key and tenant
+secrets. When the `gateway` and `worker` roles run as separate
+processes, give them `RMM_MASTER_KEY` as well: the gateway then starts
+each next step as soon as a result arrives, and the worker advances
+queued migrations and schedules backups (without it, neither happens).
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| POST /cloud/migrations | cloud.manage at both servers | `{tenant_ids: [..], target_server_id, mode: move\|copy, auto_cutover?: true, remove_source?: false, start_copy?: false, target_names?: {tenant_id: slug}, name_suffix?: "-copy", transfer_host?}` → `202 {migration_ids}`. Tenants must be `running` or `stopped`, with no other task, backup or migration in flight |
+| GET /cloud/migrations?tenant_id= | cloud.read | active ones plus those finished in the last 7 days (any age with `tenant_id`) |
+| GET /cloud/migrations/{id} | cloud.read | adds `log`; `downtime_seconds` from freeze to running on the target |
+| POST /cloud/migrations/{id}/cancel | cloud.manage | until the freeze; cleans up the target |
+| POST /cloud/migrations/{id}/cutover | cloud.manage | starts the cutover of a `ready` migration (earlier: turns on automatic cutover) |
+
+While a move runs the tenant is `migrating` and lifecycle actions,
+deletes and policy changes return 409; a tenant being copied (either
+end) can't be changed either. Tenant JSON carries `migration_id` /
+`migration_stage` of an active migration.
+
+### Backups
+
+Backups are restic snapshots taken by the agent of the tenant's current
+server into a per-tenant repository (`<slug>-<id prefix>`) on a
+**destination**, on a **policy**. Both are tenant-wide configuration:
+`cloud.read` to view, tenant-wide `cloud.manage` to change. restic is
+installed on first use (distro package, else a pinned upstream build).
+
+A running stack is backed up with Nextcloud in maintenance mode and a
+MariaDB dump (`--single-transaction`; raw `db-data` is left out); a
+stopped stack as-is. Snapshots use the tenant ID as restic host, so a
+tenant's history and retention continue after a move. After each backup
+the policy's retention runs (`forget --prune`) and pruned snapshots are
+flagged. Restore swaps the snapshot in next to the stack, then redeploys
+it for its current server and loads the dump; on failure the previous
+folder is put back.
+
+**A move takes the tenant's policy along when the destination is
+reachable from the target** (checked during `prepare`, and recorded as
+reachability); otherwise the policy is detached and the migration
+carries a warning. Copies start without a policy.
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /cloud/backup/destinations | cloud.read | `{destinations: [{id, name, kind, config, location, has_ssh_key, has_s3_keys, policy_count, reachability: [{server_id, server_name, ok, error, checked_at}]}]}` |
+| POST /cloud/backup/destinations | cloud.manage (tenant-wide) | `{name, kind: local\|sftp\|s3, config, repo_password?, ssh_private_key?, s3_access_key?, s3_secret_key?}` → `201 {id, public_key}`. `local`: `config.path` (a folder on each server, e.g. an NFS mount); `sftp`: `host, port?, user, path` — without `ssh_private_key` a key pair is generated and its `public_key` returned for the SFTP server's authorized_keys; `s3`: `endpoint?, bucket, prefix?, region?` plus keys. Without `repo_password` one is generated |
+| PATCH /cloud/backup/destinations/{id} | cloud.manage (tenant-wide) | same body; empty secrets keep the stored ones; the repository password can't change |
+| DELETE /cloud/backup/destinations/{id} | cloud.manage (tenant-wide) | 409 while policies use it; stored backups are not touched |
+| POST /cloud/backup/destinations/{id}/test | cloud.manage at the server | `{server_id}` → task opening (creating) a check repository; records reachability |
+| POST /cloud/backup/destinations/{id}/reveal-password | cloud.manage (tenant-wide) | `{repo_password}`, audited — to read backups outside the RMM |
+| GET /cloud/backup/policies | cloud.read | `{policies: [...]}` with `tenant_count` |
+| POST /cloud/backup/policies | cloud.manage (tenant-wide) | `{name, destination_id, interval_hours: 1–720, run_at_hour?: 0–23 (UTC, intervals ≥ 24h), keep_last, keep_daily, keep_weekly, keep_monthly, enabled}` |
+| PATCH /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | same body |
+| DELETE /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
+| PUT /cloud/tenants/{id}/backup-policy | cloud.manage | `{policy_id}` (null = no backups) |
+| GET /cloud/tenants/{id}/backups | cloud.read | `{backups: [{kind: backup\|restore, trigger, status, snapshot_id, snapshot_time, added_bytes, total_bytes, pruned, error, server_name, destination_name, ...}]}` |
+| POST /cloud/tenants/{id}/backup | cloud.manage | backup now → `202 {task_id}` |
+| POST /cloud/tenants/{id}/restore | cloud.manage | `{backup_id}` (a succeeded, unpruned snapshot of this tenant) → `202 {task_id}`; the tenant is `restoring` meanwhile |
+
+The worker queues due backups (interval counted from the last attempt;
+with `run_at_hour`, only in that UTC hour) for `running`/`stopped`
+tenants whose server is online.
