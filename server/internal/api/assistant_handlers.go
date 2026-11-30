@@ -17,7 +17,7 @@ import (
 
 // maxAssistantTurns bounds the agentic loop so a misbehaving model can't
 // spin forever; each turn is one model call plus any tool executions.
-const maxAssistantTurns = 8
+const maxAssistantTurns = 12
 
 // assistantTurnTimeout bounds one chat request end to end. It must stay
 // below the reverse proxy's read timeout for /api/v1/assistant/chat (300s
@@ -116,6 +116,10 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// polls counts, per job, how often this turn looked at a job that had
+	// not finished yet, so the model can be stopped from busy-polling.
+	polls := map[string]int{}
+
 	// Tool set + executor bound to this user's principal.
 	tools := assistantTools()
 	byName := make(map[string]assistantTool, len(tools))
@@ -138,6 +142,11 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err.Error(), true
 		}
+		if name == "get_job" || name == "get_job_output" {
+			if msg, isErr, handled := s.jobPollCheck(ctx, p, polls, argString(args, "job_id")); handled {
+				return msg, isErr
+			}
+		}
 		status, respBody := s.executeInternal(ctx, p, method, path, body)
 		if status < 200 || status >= 300 {
 			return string(respBody), status >= 400
@@ -153,10 +162,14 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		// (e.g. a dispatched script). Report what happened instead of failing.
 		s.Log.Warn("assistant turn timed out", "tool_calls", len(calls))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"reply":      assistantTimeoutReply(calls),
+			"reply":      assistantIncompleteReply("That took longer than allowed", calls),
 			"tool_calls": calls,
 		})
 		return
+	}
+	if err == nil && reply == assistantStepLimitMsg {
+		s.Log.Warn("assistant turn hit step limit", "tool_calls", len(calls))
+		reply = assistantIncompleteReply("I ran out of steps for this request", calls)
 	}
 	if err != nil {
 		s.Log.Error("assistant chat failed", "error", err)
@@ -171,19 +184,72 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// assistantTimeoutReply explains a timed-out turn, naming the tools that
-// already ran so the user knows whether e.g. a script was dispatched.
-func assistantTimeoutReply(calls []assistantToolCall) string {
+// assistantIncompleteReply explains a turn that stopped early (time or
+// step limit), naming the tools that already ran so the user knows whether
+// e.g. a script was published or dispatched.
+func assistantIncompleteReply(reason string, calls []assistantToolCall) string {
 	if len(calls) == 0 {
-		return "Sorry — the AI provider took too long to respond. Please try again."
+		return reason + " — the AI provider did not finish responding. Please try again."
 	}
 	names := make([]string, len(calls))
 	for i, c := range calls {
 		names[i] = c.Name
 	}
-	return fmt.Sprintf("That took longer than allowed, so I stopped before finishing. "+
-		"Steps already completed: %s. If a script was dispatched it keeps running on the device — "+
-		"ask me to check the job output in a moment.", strings.Join(names, ", "))
+	return fmt.Sprintf("%s, so I stopped before finishing. Steps already completed: %s. "+
+		"If a script was dispatched it keeps running on the device — ask me to check the job output in a moment.",
+		reason, strings.Join(names, ", "))
+}
+
+// jobTerminal reports whether a job status is final.
+func jobTerminal(status string) bool {
+	switch status {
+	case "succeeded", "failed", "timed_out", "expired":
+		return true
+	}
+	return false
+}
+
+// jobPollCheck intercepts get_job/get_job_output for a job that has not
+// finished yet. The output endpoint answers 404 until the agent reports
+// back, which models misread and retry in a loop until the step limit.
+// Instead it returns an explicit "still running" result, and a hard stop
+// once the same job was already seen unfinished in this turn. handled is
+// false when the job is finished (or can't be read), so the normal tool
+// call proceeds.
+func (s *Server) jobPollCheck(ctx context.Context, p *auth.Principal, polls map[string]int, jobID string) (msg string, isErr, handled bool) {
+	if jobID == "" {
+		return "", false, false
+	}
+	status, body := s.executeInternal(ctx, p, "GET", "/api/v1/jobs/"+jobID, nil)
+	if status != http.StatusOK {
+		return "", false, false
+	}
+	var j struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(body, &j) != nil || j.Status == "" || jobTerminal(j.Status) {
+		return "", false, false
+	}
+	return jobPendingResult(polls, jobID, j.Status)
+}
+
+// jobPendingResult builds the tool result for an unfinished job and
+// records the poll.
+func jobPendingResult(polls map[string]int, jobID, status string) (string, bool, bool) {
+	polls[jobID]++
+	if polls[jobID] > 1 {
+		return fmt.Sprintf("STOP POLLING: job %s is still %q and will not finish within this reply. "+
+			"Do not call get_job or get_job_output for it again now. Tell the user the job ID, that it is "+
+			"still running, and that they can ask you to check the output shortly.", jobID, status), true, true
+	}
+	out, _ := json.Marshal(map[string]any{
+		"job_id":   jobID,
+		"status":   status,
+		"finished": false,
+		"note": "The job has not finished yet, so no output is available. Check at most once more; " +
+			"if it is still not finished, tell the user it is running and stop.",
+	})
+	return string(out), false, true
 }
 
 // clip truncates s to at most n characters for safe inclusion in an error.

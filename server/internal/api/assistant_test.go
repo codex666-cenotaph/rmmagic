@@ -146,3 +146,35 @@ func TestAssistantUpdateScriptBuildsPath(t *testing.T) {
 		t.Error("expected error for non-array parameters")
 	}
 }
+
+func TestJobPendingResultStopsSecondPoll(t *testing.T) {
+	polls := map[string]int{}
+	msg, isErr, handled := jobPendingResult(polls, "j1", "running")
+	if !handled || isErr {
+		t.Fatalf("first poll: handled=%v isErr=%v", handled, isErr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(msg), &got); err != nil || got["finished"] != false {
+		t.Fatalf("first poll result: %s", msg)
+	}
+	msg, isErr, handled = jobPendingResult(polls, "j1", "running")
+	if !handled || !isErr {
+		t.Fatalf("second poll should be a stop error, got handled=%v isErr=%v", handled, isErr)
+	}
+	if _, _, _ = jobPendingResult(polls, "j2", "sent"); polls["j2"] != 1 {
+		t.Error("polls should be tracked per job")
+	}
+}
+
+func TestJobTerminal(t *testing.T) {
+	for _, s := range []string{"succeeded", "failed", "timed_out", "expired"} {
+		if !jobTerminal(s) {
+			t.Errorf("%s should be terminal", s)
+		}
+	}
+	for _, s := range []string{"pending", "sent", "running"} {
+		if jobTerminal(s) {
+			t.Errorf("%s should not be terminal", s)
+		}
+	}
+}
