@@ -13,7 +13,9 @@ set -u
 # upgrade uses), streaming its output and exit code back. Parameters travel
 # inside the piped script, not on the command line or in the unit's
 # environment.
-if [ -z "${CM_UNSANDBOXED:-}" ]; then
+# Only a root task is a sandbox signal: a non-root process can't write /usr
+# anyway (or start units), and must run as-is.
+if [ -z "${CM_UNSANDBOXED:-}" ] && [ "$(id -u)" = 0 ]; then
 	_probe="${CM_RW_PROBE:-/usr/.rmmagic-rw-probe}"
 	if ( : >"$_probe" ) 2>/dev/null; then
 		rm -f "$_probe"

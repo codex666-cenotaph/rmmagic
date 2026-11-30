@@ -221,6 +221,11 @@ exec env -i PATH="$PATH" "$@"
 	if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The escape only applies to root tasks; pretend to be root so this
+	// runs on unprivileged CI too.
+	if err := os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	// Force the read-only probe to fail.
 	t.Setenv("CM_RW_PROBE", "/nonexistent-dir/probe")
