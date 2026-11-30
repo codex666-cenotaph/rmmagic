@@ -158,12 +158,13 @@ present). **Deployment rules** bind a package to a scope
 worker reconciles each enabled rule at most hourly: it resolves the scope,
 applies the filters (the package OS is always enforced), skips devices that
 already have the app (inventory detection) or that already have an install in
-flight, and creates `package_install` jobs for the rest.
+flight, and creates install jobs for the rest: `package_install` jobs for
+package installs, `script` jobs for script installs.
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
 | GET /app-packages | apps.read | `?archived=true` to include archived → `{packages: [AppPackage]}` |
-| POST /app-packages | apps.manage | `{name, description?, os: linux\|windows\|darwin, packages: [string], detection_names?: [string], timeout_s?}` → 201 `{id}` |
+| POST /app-packages | apps.manage | `{name, description?, os: linux\|windows\|darwin, install_method?: packages\|script, packages?: [string], script_id?, script_parameters?: {NAME: value}, detection_method?: package_name\|package_contains\|service_contains, detection_names?: [string], timeout_s?}` → 201 `{id}` |
 | GET /app-packages/{id} | apps.read | → `AppPackage` |
 | PUT /app-packages/{id} | apps.manage | same body as POST → 204 |
 | DELETE /app-packages/{id} | apps.manage | archive (soft-delete) → 204 |
@@ -173,10 +174,33 @@ flight, and creates `package_install` jobs for the rest.
 | PUT /deployment-rules/{id} | apps.manage | same body as POST → 204 |
 | DELETE /deployment-rules/{id} | apps.manage | → 204 |
 
-`AppPackage` stores `install` as `{packages: [...]}` and `detection` as
-`{method: "package_name", names: [...]}` (empty `names` means "detect by the
-install package names"). Deployment-created jobs carry no `created_by` (system
-actor) and appear in `/jobs` like any other `package_install`.
+Install methods (`install_method`, default `packages`):
+
+- `packages`: install `packages` with the host package manager (apt/dnf).
+  Stored as `install: {method: "packages", packages: [...]}`; packages
+  created before install methods existed have no `method` and mean this.
+- `script`: run library script `script_id` on each device, the same way a
+  script job runs (as SYSTEM/root). `script_parameters` are merged over the
+  script's defaults at each reconcile, so script edits and new defaults
+  apply to later installs. The script must be live, its language must run
+  on the package OS (powershell/batch/python on Windows, bash/python on
+  Linux and macOS), and required parameters must be set. Script packages,
+  and rules for them, also need `scripts.execute` tenant-wide, because a
+  rule runs the script unattended. Stored as `install: {method: "script",
+  script_id, parameters}`; responses add `script_name`.
+
+Detection (`detection_method`; every name must match):
+
+- `package_name` (default): exact installed package name. For package
+  installs, empty `names` means "detect by the install package names".
+- `package_contains`: some installed software name contains the text
+  (case-insensitive), e.g. `ScreenConnect Client`.
+- `service_contains`: some service name contains the text, e.g.
+  `ScreenConnect Client` (Windows) or `connectwisecontrol` (Linux).
+
+Script installs require detection names, since without them the installer
+would rerun every hour. Deployment-created jobs carry no `created_by`
+(system actor) and appear in `/jobs` like any other job.
 
 ## Agent updates
 

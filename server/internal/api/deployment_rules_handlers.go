@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -135,7 +136,7 @@ func (s *Server) handleCreateDeploymentRule(w http.ResponseWriter, r *http.Reque
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		// Confirm the package exists in this tenant before binding to it,
 		// so a bad package_id is a clean 404 rather than an FK 500.
-		if _, err := store.GetAppPackage(ctx, tx, req.PackageID); err != nil {
+		if err := checkRulePackage(ctx, tx, p, req.PackageID); err != nil {
 			return err
 		}
 		var err error
@@ -147,7 +148,7 @@ func (s *Server) handleCreateDeploymentRule(w http.ResponseWriter, r *http.Reque
 			map[string]any{"name": req.Name, "package_id": req.PackageID, "scope_type": req.ScopeType})
 	})
 	if err != nil {
-		writeStoreError(w, err)
+		writeAppPackageError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
@@ -174,7 +175,7 @@ func (s *Server) handleUpdateDeploymentRule(w http.ResponseWriter, r *http.Reque
 		ScopeID: req.ScopeID, Filters: filters, Enabled: req.Enabled,
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		if _, err := store.GetAppPackage(ctx, tx, req.PackageID); err != nil {
+		if err := checkRulePackage(ctx, tx, p, req.PackageID); err != nil {
 			return err
 		}
 		if err := store.UpdateDeploymentRule(ctx, tx, rule); err != nil {
@@ -184,7 +185,7 @@ func (s *Server) handleUpdateDeploymentRule(w http.ResponseWriter, r *http.Reque
 			map[string]any{"name": req.Name, "enabled": req.Enabled})
 	})
 	if err != nil {
-		writeStoreError(w, err)
+		writeAppPackageError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -208,4 +209,19 @@ func (s *Server) handleDeleteDeploymentRule(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkRulePackage confirms the package exists and, for script-based
+// packages, that the caller may run scripts tenant-wide: a rule runs the
+// script unattended on every matching device.
+func checkRulePackage(ctx context.Context, tx pgx.Tx, p *auth.Principal, packageID uuid.UUID) error {
+	pkg, err := store.GetAppPackage(ctx, tx, packageID)
+	if err != nil {
+		return err
+	}
+	in, err := store.ParseAppInstall(pkg.Install)
+	if err == nil && in.Method == store.InstallScript && !p.HasTenantWide(auth.PermScriptsExecute) {
+		return errAppPackage{"rules for script-based packages require the scripts.execute permission tenant-wide"}
+	}
+	return nil
 }

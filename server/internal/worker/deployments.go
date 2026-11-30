@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -65,17 +66,71 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 		return nil, nil
 	}
 
-	var installSpec store.PackageSpecJSON
-	if err := json.Unmarshal(pkg.Install, &installSpec); err != nil || len(installSpec.Packages) == 0 {
-		w.Log.Warn("deployment rule: package has no install spec", "rule_id", rule.ID, "package_id", pkg.ID)
+	install, err := store.ParseAppInstall(pkg.Install)
+	if err != nil {
+		w.Log.Warn("deployment rule: package has an invalid install spec", "rule_id", rule.ID, "package_id", pkg.ID)
 		return nil, nil
 	}
 	var detection store.AppDetection
 	_ = json.Unmarshal(pkg.Detection, &detection)
-	// Empty detection list means "detect by the install package names".
-	detectNames := detection.Names
-	if len(detectNames) == 0 {
-		detectNames = installSpec.Packages
+
+	// What each install job runs.
+	var newJob func(deviceID uuid.UUID, expiresAt time.Time) (uuid.UUID, string, error)
+	var inFlight func(deviceID uuid.UUID) (bool, error)
+	switch install.Method {
+	case store.InstallPackages:
+		if len(install.Packages) == 0 {
+			w.Log.Warn("deployment rule: package has no install spec", "rule_id", rule.ID, "package_id", pkg.ID)
+			return nil, nil
+		}
+		// Empty detection list means "detect by the install package names".
+		if len(detection.Names) == 0 {
+			detection = store.AppDetection{Method: store.DetectPackageName, Names: install.Packages}
+		}
+		spec, _ := json.Marshal(store.PackageSpecJSON{Packages: install.Packages})
+		newJob = func(deviceID uuid.UUID, expiresAt time.Time) (uuid.UUID, string, error) {
+			return store.CreatePackageJob(ctx, tx, tenantID, deviceID, nil, nil,
+				"package_install", pkg.TimeoutS, expiresAt, spec)
+		}
+		inFlight = func(deviceID uuid.UUID) (bool, error) {
+			return store.DeviceHasInstallInFlight(ctx, tx, deviceID, install.Packages)
+		}
+	case store.InstallScript:
+		if install.ScriptID == nil || len(detection.Names) == 0 {
+			w.Log.Warn("deployment rule: script package lacks script or detection", "rule_id", rule.ID, "package_id", pkg.ID)
+			return nil, nil
+		}
+		sc, err := store.GetScript(ctx, tx, *install.ScriptID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && sc.ArchivedAt != nil) {
+			w.Log.Warn("deployment rule: package script is missing or archived", "rule_id", rule.ID, "package_id", pkg.ID)
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !store.ScriptLanguageFits(sc.Language, pkg.OS) {
+			w.Log.Warn("deployment rule: script language doesn't fit package OS", "rule_id", rule.ID, "language", sc.Language, "os", pkg.OS)
+			return nil, nil
+		}
+		// Parameters resolve against the script as it is now, so new
+		// defaults apply; a newly required parameter blocks the rule.
+		params, _, missing := store.ResolveScriptParams(sc.Parameters, install.Parameters)
+		if len(missing) > 0 {
+			w.Log.Warn("deployment rule: script parameters missing", "rule_id", rule.ID, "missing", missing)
+			return nil, nil
+		}
+		rawParams, _ := json.Marshal(params)
+		scriptID := sc.ID
+		newJob = func(deviceID uuid.UUID, expiresAt time.Time) (uuid.UUID, string, error) {
+			return store.CreateJob(ctx, tx, tenantID, scriptID, deviceID, nil, nil,
+				pkg.TimeoutS, expiresAt, rawParams, sc.Body, sc.Language)
+		}
+		inFlight = func(deviceID uuid.UUID) (bool, error) {
+			return store.DeviceHasScriptInstallInFlight(ctx, tx, deviceID, scriptID)
+		}
+	default:
+		w.Log.Warn("deployment rule: unknown install method", "rule_id", rule.ID, "method", install.Method)
+		return nil, nil
 	}
 
 	var filters store.DeploymentFilters
@@ -101,7 +156,7 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 			continue
 		}
 		// Already installed? Inventory is the source of truth.
-		installed, err := deviceHasApp(ctx, tx, dev.ID, detectNames)
+		installed, err := deviceHasApp(ctx, tx, dev.ID, detection)
 		if err != nil {
 			return nil, err
 		}
@@ -110,15 +165,14 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 		}
 		// Don't pile on if an install is already queued/running or just
 		// succeeded (inventory may not have refreshed yet).
-		inFlight, err := store.DeviceHasInstallInFlight(ctx, tx, dev.ID, installSpec.Packages)
+		busy, err := inFlight(dev.ID)
 		if err != nil {
 			return nil, err
 		}
-		if inFlight {
+		if busy {
 			continue
 		}
-		jobID, commandID, err := store.CreatePackageJob(ctx, tx,
-			tenantID, dev.ID, nil, nil, "package_install", pkg.TimeoutS, expiresAt, pkg.Install)
+		jobID, commandID, err := newJob(dev.ID, expiresAt)
 		if err != nil {
 			return nil, err
 		}
@@ -180,32 +234,62 @@ func tagsMatch(deviceTags, want []string, mode string) bool {
 	return false
 }
 
-// deviceHasApp reports whether the device's software inventory contains
-// every detection name (case-insensitive). A device with no inventory is
-// treated as not having the app, so the rule will offer the install.
-func deviceHasApp(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, names []string) (bool, error) {
-	if len(names) == 0 {
+// deviceHasApp reports whether the device's inventory satisfies the
+// detection: every name must match (exactly, for package_name; as a
+// case-insensitive substring of a software or service name for the
+// *_contains methods). A device with no inventory is treated as not having
+// the app, so the rule will offer the install.
+func deviceHasApp(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, det store.AppDetection) (bool, error) {
+	if len(det.Names) == 0 {
 		return false, nil
 	}
 	inv, err := store.GetInventory(ctx, tx, deviceID)
 	if err != nil {
 		return false, err
 	}
-	if len(inv.Packages) == 0 {
-		return false, nil
-	}
-	var pkgs []store.SoftwarePackage
-	if err := json.Unmarshal(inv.Packages, &pkgs); err != nil {
-		return false, nil
-	}
-	present := make(map[string]bool, len(pkgs))
-	for _, p := range pkgs {
-		present[strings.ToLower(p.Name)] = true
-	}
-	for _, n := range names {
-		if !present[strings.ToLower(n)] {
-			return false, nil
+	var have []string
+	switch det.Method {
+	case store.DetectServiceContains:
+		var svcs []store.ServiceState
+		if len(inv.Services) > 0 {
+			_ = json.Unmarshal(inv.Services, &svcs)
+		}
+		for _, s := range svcs {
+			have = append(have, strings.ToLower(s.Name))
+		}
+	default:
+		var pkgs []store.SoftwarePackage
+		if len(inv.Packages) > 0 {
+			_ = json.Unmarshal(inv.Packages, &pkgs)
+		}
+		for _, p := range pkgs {
+			have = append(have, strings.ToLower(p.Name))
 		}
 	}
-	return true, nil
+	if len(have) == 0 {
+		return false, nil
+	}
+	return detectionMatches(have, det), nil
+}
+
+// detectionMatches applies the detection to lowercased inventory names.
+func detectionMatches(have []string, det store.AppDetection) bool {
+	for _, want := range det.Names {
+		want = strings.ToLower(want)
+		found := false
+		for _, h := range have {
+			if det.Method == store.DetectPackageName {
+				found = h == want
+			} else {
+				found = strings.Contains(h, want)
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

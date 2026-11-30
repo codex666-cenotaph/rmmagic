@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, PageHeader, SectionHeader, fmtTime } from "../components/ui";
@@ -148,6 +149,12 @@ export function DeploymentsPage() {
   );
 }
 
+const DETECTION_LABEL: Record<api.AppDetectionMethod, string> = {
+  package_name: "Installed package (exact name)",
+  package_contains: "Installed software name contains",
+  service_contains: "Service name contains",
+};
+
 function PackageCard({
   pkg,
   canManage,
@@ -159,13 +166,17 @@ function PackageCard({
   onEdit: () => void;
   onArchive: () => void;
 }) {
+  const isScript = pkg.install?.method === "script";
   const installPkgs = pkg.install?.packages ?? [];
+  const params = Object.entries(pkg.install?.parameters ?? {});
   const detectNames = pkg.detection?.names ?? [];
+  const detectMethod = pkg.detection?.method ?? "package_name";
   return (
     <div className="card">
       <div className="card-header">
         <strong>{pkg.name}</strong>
         <span className="badge">{pkg.os}</span>
+        <span className="badge">{isScript ? "script" : "packages"}</span>
         {canManage && (
           <>
             <button type="button" onClick={onEdit}>
@@ -182,12 +193,30 @@ function PackageCard({
         <dl className="meta-grid">
           <div>
             <dt>Installs</dt>
-            <dd className="mono">{installPkgs.join(", ") || "—"}</dd>
+            {isScript ? (
+              <dd>
+                Script <strong>{pkg.script_name ?? "—"}</strong>
+                {params.length > 0 && (
+                  <div className="mono muted" style={{ fontSize: 12 }}>
+                    {params.map(([k, v]) => `${k}=${v}`).join("  ")}
+                  </div>
+                )}
+              </dd>
+            ) : (
+              <dd className="mono">{installPkgs.join(", ") || "—"}</dd>
+            )}
           </div>
           <div>
             <dt>Detected by</dt>
-            <dd className="mono">
-              {detectNames.length > 0 ? detectNames.join(", ") : "install packages"}
+            <dd>
+              {detectNames.length > 0 ? (
+                <>
+                  <span className="muted">{DETECTION_LABEL[detectMethod]}:</span>{" "}
+                  <span className="mono">{detectNames.join(", ")}</span>
+                </>
+              ) : (
+                "install packages"
+              )}
             </dd>
           </div>
           <div>
@@ -260,6 +289,13 @@ function RuleCard({
   );
 }
 
+// Script languages the agent can run on each platform.
+const LANGS_FOR_OS: Record<api.PackageOS, api.ScriptLanguage[]> = {
+  windows: ["powershell", "batch", "python"],
+  linux: ["bash", "python"],
+  darwin: ["bash", "python"],
+};
+
 function PackageForm({
   pkg,
   onClose,
@@ -270,18 +306,41 @@ function PackageForm({
   onSaved: () => void;
 }) {
   const qc = useQueryClient();
+  const { can } = useAuth();
   const isEditing = !!pkg;
   const [name, setName] = useState(pkg?.name ?? "");
   const [description, setDescription] = useState(pkg?.description ?? "");
   const [os, setOs] = useState<api.PackageOS>(pkg?.os ?? "linux");
+  const [method, setMethod] = useState<api.AppInstallMethod>(
+    pkg?.install?.method ?? "packages",
+  );
   const [packagesText, setPackagesText] = useState(
     (pkg?.install?.packages ?? []).join(" "),
   );
+  const [scriptId, setScriptId] = useState(pkg?.install?.script_id ?? "");
+  const [params, setParams] = useState<Record<string, string>>(
+    pkg?.install?.parameters ?? {},
+  );
+  const [detectMethod, setDetectMethod] = useState<api.AppDetectionMethod>(
+    pkg?.detection?.method ?? "package_name",
+  );
   const [detectText, setDetectText] = useState(
-    (pkg?.detection?.names ?? []).join(" "),
+    (pkg?.detection?.names ?? []).join(
+      pkg?.detection?.method && pkg.detection.method !== "package_name" ? ", " : " ",
+    ),
   );
   const [timeoutS, setTimeoutS] = useState(String(pkg?.timeout_s ?? 600));
   const [err, setErr] = useState("");
+
+  const scripts = useQuery({
+    queryKey: ["scripts"],
+    queryFn: () => api.listScripts(),
+    enabled: method === "script" && can("scripts.read"),
+  });
+  const usableScripts = (scripts.data?.scripts ?? []).filter((sc) =>
+    LANGS_FOR_OS[os].includes(sc.language),
+  );
+  const script = usableScripts.find((sc) => sc.id === scriptId);
 
   const mut = useMutation({
     mutationFn: async (body: api.AppPackageBody) => {
@@ -298,9 +357,11 @@ function PackageForm({
     onError: (e) => setErr((e as Error).message),
   });
 
-  function tokenize(s: string): string[] {
+  // Package names never contain spaces; software/service names often do
+  // ("ScreenConnect Client"), so those split on commas/newlines only.
+  function tokenize(s: string, allowSpaces: boolean): string[] {
     return s
-      .split(/[\s,]+/)
+      .split(allowSpaces ? /[,\n]+/ : /[\s,]+/)
       .map((p) => p.trim())
       .filter(Boolean);
   }
@@ -308,19 +369,39 @@ function PackageForm({
   function submit(ev: React.FormEvent) {
     ev.preventDefault();
     setErr("");
-    const packages = tokenize(packagesText);
-    if (packages.length === 0) {
-      setErr("At least one package is required");
-      return;
-    }
-    mut.mutate({
+    const detection_names = tokenize(detectText, detectMethod !== "package_name");
+    const base = {
       name,
       description,
       os,
-      packages,
-      detection_names: tokenize(detectText),
+      install_method: method,
+      detection_method: detectMethod,
+      detection_names,
       timeout_s: Number(timeoutS) || 600,
-    });
+    };
+    if (method === "packages") {
+      const packages = tokenize(packagesText, false);
+      if (packages.length === 0) {
+        setErr("At least one package is required");
+        return;
+      }
+      mut.mutate({ ...base, packages });
+      return;
+    }
+    if (!scriptId) {
+      setErr("Choose the install script");
+      return;
+    }
+    if (detection_names.length === 0) {
+      setErr("Script installs need detection names, or the installer would rerun every hour");
+      return;
+    }
+    // Only send values for the chosen script's parameters.
+    const known = new Set((script?.parameters ?? []).map((d) => d.name));
+    const script_parameters = Object.fromEntries(
+      Object.entries(params).filter(([k, v]) => known.has(k) && v !== ""),
+    );
+    mut.mutate({ ...base, script_id: scriptId, script_parameters });
   }
 
   return (
@@ -347,30 +428,128 @@ function PackageForm({
           value={os}
           onChange={(e) => setOs(e.target.value as api.PackageOS)}
         >
-          <option value="linux">Linux (apt/dnf)</option>
+          <option value="linux">Linux</option>
           <option value="windows">Windows</option>
           <option value="darwin">macOS</option>
         </select>
       </label>
+      <div>
+        <span className="field-label">Install with</span>
+        <div className="tabs segmented" role="group" aria-label="Install method">
+          {(["packages", "script"] as api.AppInstallMethod[]).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={method === m ? "tab active" : "tab"}
+              aria-pressed={method === m}
+              onClick={() => setMethod(m)}
+            >
+              {m === "packages" ? "OS packages" : "Script"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {method === "packages" ? (
+        <label>
+          Install packages
+          <input
+            value={packagesText}
+            onChange={(e) => setPackagesText(e.target.value)}
+            placeholder="nginx curl"
+            required
+          />
+          <span className="muted">
+            Space- or comma-separated names for the host package manager (apt/dnf).
+          </span>
+        </label>
+      ) : (
+        <>
+          <label>
+            Install script
+            <select
+              value={scriptId}
+              onChange={(e) => setScriptId(e.target.value)}
+              required
+              disabled={!can("scripts.read")}
+            >
+              <option value="">
+                {scripts.isLoading ? "Loading scripts…" : "Choose a script from the library…"}
+              </option>
+              {usableScripts.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name} ({sc.language})
+                </option>
+              ))}
+            </select>
+            <span className="muted">
+              Runs on each target device like a script job (as SYSTEM / root). Only{" "}
+              {LANGS_FOR_OS[os].join(", ")} scripts can run on {os}.{" "}
+              {scripts.isSuccess && usableScripts.length === 0 && (
+                <>
+                  No matching scripts — <Link to="/scripts">add one in Scripts</Link>.
+                </>
+              )}
+              {!can("scripts.read") && "You need scripts.read to pick a script."}
+            </span>
+          </label>
+          {script && script.parameters.length > 0 && (
+            <fieldset>
+              <legend>Script parameters</legend>
+              {script.parameters.map((d) => (
+                <label key={d.name}>
+                  <span>
+                    <span className="mono">{d.name}</span>
+                    {d.required && !d.default && " *"}
+                  </span>
+                  <input
+                    value={params[d.name] ?? ""}
+                    placeholder={d.default ? `default: ${d.default}` : ""}
+                    required={!!d.required && !d.default}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, [d.name]: e.target.value }))
+                    }
+                  />
+                  {d.description && <span className="muted">{d.description}</span>}
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </>
+      )}
+
       <label>
-        Install packages
-        <input
-          value={packagesText}
-          onChange={(e) => setPackagesText(e.target.value)}
-          placeholder="nginx curl"
-          required
-        />
-        <span className="muted">Space- or comma-separated package names.</span>
+        Detect installed by
+        <select
+          value={detectMethod}
+          onChange={(e) => setDetectMethod(e.target.value as api.AppDetectionMethod)}
+        >
+          {(Object.keys(DETECTION_LABEL) as api.AppDetectionMethod[]).map((m) => (
+            <option key={m} value={m}>
+              {DETECTION_LABEL[m]}
+            </option>
+          ))}
+        </select>
       </label>
       <label>
-        Detection names (optional)
+        {method === "script" ? "Detection names" : "Detection names (optional)"}
         <input
           value={detectText}
           onChange={(e) => setDetectText(e.target.value)}
-          placeholder="leave blank to detect by install packages"
+          required={method === "script"}
+          placeholder={
+            detectMethod === "service_contains"
+              ? "ScreenConnect Client"
+              : detectMethod === "package_contains"
+                ? "ScreenConnect"
+                : "leave blank to detect by install packages"
+          }
         />
         <span className="muted">
-          Package names whose presence in inventory means “already installed”.
+          {detectMethod === "package_name"
+            ? "Space- or comma-separated package names; every one must be installed."
+            : "Comma-separated; every one must match (case-insensitive) a name in the device's inventory."}{" "}
+          Devices that match are skipped.
         </span>
       </label>
       <label>
@@ -385,7 +564,7 @@ function PackageForm({
       </label>
       {err && <p className="error">{err}</p>}
       <div className="form-actions">
-        <button type="submit" disabled={mut.isPending}>
+        <button type="submit" className="primary" disabled={mut.isPending}>
           {isEditing ? "Save" : "Create"}
         </button>
         <button type="button" onClick={onClose}>

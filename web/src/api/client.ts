@@ -788,13 +788,25 @@ export const deployApp = (body: {
 
 export type PackageOS = "linux" | "windows" | "darwin";
 
+export type AppInstallMethod = "packages" | "script";
+export type AppDetectionMethod = "package_name" | "package_contains" | "service_contains";
+
 export interface AppPackage {
   id: string;
   name: string;
   description: string;
   os: PackageOS;
-  install: { packages?: string[] };
-  detection: { method: string; names: string[] };
+  // method is absent on packages created before script installs existed
+  // (= "packages").
+  install: {
+    method?: AppInstallMethod;
+    packages?: string[];
+    script_id?: string;
+    parameters?: Record<string, string>;
+  };
+  detection: { method: AppDetectionMethod; names: string[] };
+  // Script installs: the library script's name.
+  script_name?: string;
   timeout_s: number;
   archived: boolean;
   created_at: string;
@@ -805,9 +817,13 @@ export interface AppPackageBody {
   name: string;
   description: string;
   os: PackageOS;
-  packages: string[];
-  // Names whose presence in inventory proves the app is installed. Empty
-  // means "detect by the install package names".
+  install_method: AppInstallMethod;
+  packages?: string[];
+  script_id?: string;
+  script_parameters?: Record<string, string>;
+  detection_method: AppDetectionMethod;
+  // What proves the app is installed. Empty (package installs only) means
+  // "detect by the install package names".
   detection_names: string[];
   timeout_s?: number;
 }

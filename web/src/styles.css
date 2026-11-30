@@ -4169,3 +4169,11 @@ table.data tr.row-detail > td {
   font-size: 12.5px;
   align-self: center;
 }
+
+/* App Deployment: label above a non-input control (install method switch) */
+.field-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 6px;
+}
