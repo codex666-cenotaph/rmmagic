@@ -189,4 +189,34 @@ func TestAgentUpgradeIntegration(t *testing.T) {
 	if phase != "applied" || errMsg != "" {
 		t.Fatalf("after reconnect: phase=%s error=%q", phase, errMsg)
 	}
+
+	// The reported case: the offer of a git-describe build failed (agent
+	// predates update signing), then the one-time upgrade installed a
+	// *newer* build. The device is up to date, so the failed row must
+	// clear — and show the version actually running.
+	var final store.DeviceUpdate
+	_ = appStore.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		if err := store.OfferDeviceUpdate(ctx, tx, tenantID, devID, "0.1.0-66-g7eb1a0e", nil); err != nil {
+			return err
+		}
+		if err := store.SetDeviceUpdatePhase(ctx, tx, devID, "0.1.0-66-g7eb1a0e", "failed", "no trusted update keys embedded"); err != nil {
+			return err
+		}
+		// An older build reconnecting leaves the failure in place.
+		if err := store.MarkDeviceUpdateApplied(ctx, tx, devID, "0.1.0-12-g0000000"); err != nil {
+			return err
+		}
+		if u, _ := store.GetDeviceUpdate(ctx, tx, devID); u.Phase != "failed" {
+			t.Fatalf("older build must not clear the failure: %+v", u)
+		}
+		if err := store.MarkDeviceUpdateApplied(ctx, tx, devID, "0.1.0-70-gabcdef1"); err != nil {
+			return err
+		}
+		var err error
+		final, err = store.GetDeviceUpdate(ctx, tx, devID)
+		return err
+	})
+	if final.Phase != "applied" || final.Error != "" || final.Version != "0.1.0-70-gabcdef1" {
+		t.Fatalf("newer build should clear the stale failure: %+v", final)
+	}
 }

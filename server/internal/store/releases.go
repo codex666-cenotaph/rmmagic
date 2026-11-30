@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
 // AgentRelease is one signed agent binary in the global release catalog.
@@ -163,14 +165,34 @@ func SetDeviceUpdatePhase(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, ve
 	return err
 }
 
-// MarkDeviceUpdateApplied records that a device now runs the version it was
-// offered. A device reports its version when it connects, which covers
-// upgrades that didn't go through the update channel (a one-time upgrade
-// job, a manual reinstall) and agents that restarted before reporting.
-func MarkDeviceUpdateApplied(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, version string) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE device_updates SET phase='applied', error='', updated_at=now()
-		WHERE device_id=$1 AND version=$2 AND phase <> 'applied'`, deviceID, version)
+// MarkDeviceUpdateApplied closes out a device's rollout once it runs the
+// offered version or anything newer. A device reports its version when it
+// connects, which covers upgrades that didn't go through the update channel
+// (a one-time upgrade job, a manual reinstall) and agents that restarted
+// before reporting. "Or newer" matters: a one-time upgrade installs the
+// latest release, which is usually past the version whose offer failed, so
+// an exact match would leave that failed row (and its "needs a one-time
+// upgrade" warning) showing forever. The row then records the version the
+// device actually runs.
+func MarkDeviceUpdateApplied(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, running string) error {
+	if running == "" {
+		return nil
+	}
+	var offered, phase string
+	err := tx.QueryRow(ctx,
+		`SELECT version, phase FROM device_updates WHERE device_id=$1`, deviceID).Scan(&offered, &phase)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if (phase == "applied" && offered == running) || !version.AtLeast(running, offered) {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE device_updates SET phase='applied', error='', version=$2, updated_at=now()
+		WHERE device_id=$1`, deviceID, running)
 	return err
 }
 
