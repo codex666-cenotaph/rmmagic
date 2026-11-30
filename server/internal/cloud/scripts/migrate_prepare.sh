@@ -39,6 +39,33 @@ case "$PRL" in
 	no) die "sshd on this server does not allow root logins (PermitRootLogin no); the transfer needs a forced-command root key" ;;
 esac
 PORT=$(printf '%s\n' "$CFG" | awk '$1=="port"{print $2; exit}')
+# Other sshd settings that would refuse the transfer key for root.
+cfgval() { printf '%s\n' "$CFG" | awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}'; }
+[ "$(cfgval pubkeyauthentication)" = no ] && die "sshd on this server has PubkeyAuthentication no; the transfer needs a key login"
+AU=$(cfgval allowusers)
+if [ -n "$AU" ] && ! printf ' %s ' "$AU" | grep -Eq ' root(@[^ ]*)? '; then
+	die "sshd on this server only allows users '$AU' (AllowUsers); add root for the transfer"
+fi
+DU=$(cfgval denyusers)
+if [ -n "$DU" ] && printf ' %s ' "$DU" | grep -Eq ' root(@[^ ]*)? '; then
+	die "sshd on this server denies root (DenyUsers $DU)"
+fi
+AG=$(cfgval allowgroups)
+if [ -n "$AG" ]; then
+	ok=0
+	for g in $(id -Gn root 2>/dev/null); do printf ' %s ' "$AG" | grep -q " $g " && ok=1; done
+	[ "$ok" = 1 ] || die "sshd on this server only allows groups '$AG' (AllowGroups); root is in none of them"
+fi
+case " $(cfgval authorizedkeysfile) " in
+	*" .ssh/authorized_keys "* | *" %h/.ssh/authorized_keys "* | *" /root/.ssh/authorized_keys "* | "  ") ;;
+	*) echo "WARNING: sshd AuthorizedKeysFile is '$(cfgval authorizedkeysfile)'; the transfer key goes to /root/.ssh/authorized_keys" ;;
+esac
+# The source tries the transfer address first, then these.
+addrs=""
+for ip in $(hostname -I 2>/dev/null); do
+	case "$ip" in *:* | 127.* | 169.254.*) ;; *) addrs="$addrs $ip" ;; esac
+done
+cm addresses "${addrs# }"
 cm ssh_port "${PORT:-22}"
 HK=$(awk '{print $1" "$2}' /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)
 [ -n "$HK" ] || die "no ed25519 host key in /etc/ssh"

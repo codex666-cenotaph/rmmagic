@@ -238,10 +238,10 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	if strings.Contains(prep.Params["AUTH_KEY"], "PRIVATE") {
 		t.Fatal("prepare must only get the public key")
 	}
-	dst.reply(prep, true, "CM:ssh_port=2222\nCM:host_key="+hostKey+"\nCM:backup_ok=1\nPREPARE_OK\n")
+	dst.reply(prep, true, "CM:ssh_port=2222\nCM:host_key="+hostKey+"\nCM:addresses=10.0.0.12 dst.example.test bogus\nCM:backup_ok=1\nPREPARE_OK\n")
 
 	sync := src.next("live sync", "SYNC_OK")
-	if sync.Params["MODE"] != "live" || sync.Params["TARGET_HOST"] != "dst.example.test" || sync.Params["TARGET_PORT"] != "2222" ||
+	if sync.Params["MODE"] != "live" || sync.Params["TARGET_HOSTS"] != "dst.example.test 10.0.0.12" || sync.Params["TARGET_PORT"] != "2222" ||
 		sync.Params["TARGET_PATH"] != "/srv/b/initech" || sync.Params["HOST_KEY"] != hostKey ||
 		!strings.Contains(sync.Params["SECRET_SSH_KEY"], "OPENSSH PRIVATE KEY") || sync.Params["WAS_RUNNING"] != "1" {
 		t.Fatalf("sync params: %v", sync.Params)
@@ -249,9 +249,13 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	if m := migration(migID); m["stage"] != "sync" || m["status"] != "running" {
 		t.Fatalf("migration during sync: %v", m)
 	}
-	// A slow pass asks for another live pass before freezing.
-	src.reply(sync, true, "CM:pass_seconds=300\nCM:bytes=1000000\nSYNC_OK\n")
+	// A slow pass asks for another live pass before freezing. The name
+	// didn't work, the target's own address did: later passes use it.
+	src.reply(sync, true, "CM:transfer_host=10.0.0.12\nCM:pass_seconds=300\nCM:bytes=1000000\nSYNC_OK\n")
 	sync2 := src.next("live sync 2", "SYNC_OK")
+	if sync2.Params["TARGET_HOSTS"] != "10.0.0.12" {
+		t.Fatalf("second pass candidates: %q", sync2.Params["TARGET_HOSTS"])
+	}
 	src.reply(sync2, true, "CM:pass_seconds=4\nCM:bytes=2000\nSYNC_OK\n")
 
 	final := src.next("final sync", "FINAL_SYNC_OK")

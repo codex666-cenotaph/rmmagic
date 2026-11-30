@@ -33,6 +33,7 @@ type cloudMigrationJSON struct {
 	TargetPath       string     `json:"target_path"`
 	TargetPorts      []int      `json:"target_ports"`
 	TransferHost     string     `json:"transfer_host"`
+	TargetAddresses  []string   `json:"target_addresses"`
 	AutoCutover      bool       `json:"auto_cutover"`
 	RemoveSource     bool       `json:"remove_source"`
 	StartTarget      bool       `json:"start_target"`
@@ -67,7 +68,7 @@ func toCloudMigrationJSON(m store.CloudMigration, withLog bool) cloudMigrationJS
 		TargetServerID: m.TargetServerID, TargetServerName: m.TargetServerName,
 		TargetPath:   m.TargetPath,
 		TargetPorts:  []int{m.TargetNextcloudPort, m.TargetOnlyofficePort, m.TargetDBPort},
-		TransferHost: m.TransferHost, AutoCutover: m.AutoCutover, RemoveSource: m.RemoveSource,
+		TransferHost: m.TransferHost, TargetAddresses: m.TargetAddresses, AutoCutover: m.AutoCutover, RemoveSource: m.RemoveSource,
 		StartTarget: m.StartTarget, BackupPolicyID: m.BackupPolicyID, BackupReachable: m.BackupReachable,
 		Status: m.Status, Stage: m.Stage, FailedStage: m.FailedStage, LivePasses: m.LivePasses,
 		LastPassSeconds: m.LastPassSeconds, TransferredBytes: m.TransferredBytes,

@@ -28,6 +28,7 @@ type CloudMigration struct {
 	TargetOnlyofficePort int
 	TargetDBPort         int
 	TransferHost         string
+	TargetAddresses      []string
 	SSHPort              *int
 	TargetHostKey        *string
 	SSHKeySealed         []byte
@@ -67,7 +68,7 @@ const cloudMigrationSelect = `
 	SELECT m.id, m.kind, m.cloud_tenant_id, m.target_tenant_id, m.tenant_name, m.target_name,
 	       m.source_server_id, ss.name, m.target_server_id, ts.name, m.source_path, m.target_path,
 	       m.target_nextcloud_port, m.target_onlyoffice_port, m.target_db_port,
-	       m.transfer_host, m.ssh_port, m.target_host_key, m.ssh_key_sealed, m.ssh_public_key,
+	       m.transfer_host, m.target_addresses, m.ssh_port, m.target_host_key, m.ssh_key_sealed, m.ssh_public_key,
 	       m.source_status, m.auto_cutover, m.remove_source, m.start_target,
 	       m.backup_policy_id, m.backup_reachable, m.status, m.stage, m.failed_stage,
 	       m.live_passes, m.last_pass_seconds, m.transferred_bytes, m.cancel_requested, m.cutover_requested,
@@ -83,7 +84,7 @@ func scanCloudMigration(row pgx.Row) (CloudMigration, error) {
 	err := row.Scan(&m.ID, &m.Kind, &m.CloudTenantID, &m.TargetTenantID, &m.TenantName, &m.TargetName,
 		&m.SourceServerID, &m.SourceServerName, &m.TargetServerID, &m.TargetServerName, &m.SourcePath, &m.TargetPath,
 		&m.TargetNextcloudPort, &m.TargetOnlyofficePort, &m.TargetDBPort,
-		&m.TransferHost, &m.SSHPort, &m.TargetHostKey, &m.SSHKeySealed, &m.SSHPublicKey,
+		&m.TransferHost, &m.TargetAddresses, &m.SSHPort, &m.TargetHostKey, &m.SSHKeySealed, &m.SSHPublicKey,
 		&m.SourceStatus, &m.AutoCutover, &m.RemoveSource, &m.StartTarget,
 		&m.BackupPolicyID, &m.BackupReachable, &m.Status, &m.Stage, &m.FailedStage,
 		&m.LivePasses, &m.LastPassSeconds, &m.TransferredBytes, &m.CancelRequested, &m.CutoverRequested,
@@ -198,6 +199,9 @@ func SaveCloudMigration(ctx context.Context, tx pgx.Tx, m CloudMigration) error 
 	if m.Warnings == nil {
 		m.Warnings = []string{}
 	}
+	if m.TargetAddresses == nil {
+		m.TargetAddresses = []string{}
+	}
 	_, err := tx.Exec(ctx, `
 		UPDATE cloud_migrations SET
 			target_tenant_id = $2, ssh_port = $3, target_host_key = $4, ssh_key_sealed = $5,
@@ -205,14 +209,15 @@ func SaveCloudMigration(ctx context.Context, tx pgx.Tx, m CloudMigration) error 
 			live_passes = $10, last_pass_seconds = $11, transferred_bytes = $12,
 			cancel_requested = $13, cutover_requested = $14, frozen_at = $15, unfrozen_at = $16,
 			error = $17, warnings = $18, log = $19, active_job_id = $20,
-			started_at = $21, finished_at = $22, backup_policy_id = $23, updated_at = now()
+			started_at = $21, finished_at = $22, backup_policy_id = $23,
+			transfer_host = $24, target_addresses = $25, updated_at = now()
 		WHERE id = $1`,
 		m.ID, m.TargetTenantID, m.SSHPort, m.TargetHostKey, m.SSHKeySealed,
 		m.BackupReachable, m.Status, m.Stage, m.FailedStage,
 		m.LivePasses, m.LastPassSeconds, m.TransferredBytes,
 		m.CancelRequested, m.CutoverRequested, m.FrozenAt, m.UnfrozenAt,
 		m.Error, m.Warnings, m.Log, m.ActiveJobID,
-		m.StartedAt, m.FinishedAt, m.BackupPolicyID)
+		m.StartedAt, m.FinishedAt, m.BackupPolicyID, m.TransferHost, m.TargetAddresses)
 	return err
 }
 

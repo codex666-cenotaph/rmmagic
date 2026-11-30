@@ -428,7 +428,7 @@ func TestMigrateRevokeScript(t *testing.T) {
 // break out of the authorized_keys line.
 func TestMigrationScriptsRefuseBadInput(t *testing.T) {
 	out, err := runScript(t, ActionMigrateSync, map[string]string{"NAME": "acme", "DATA_PATH": "/srv/x/acme",
-		"MODE": "live", "TARGET_PATH": "/srv/b/acme", "TARGET_HOST": "-oProxyCommand=id", "TARGET_PORT": "22"})
+		"MODE": "live", "TARGET_PATH": "/srv/b/acme", "TARGET_HOSTS": "10.0.0.5 -oProxyCommand=id", "TARGET_PORT": "22"})
 	if err == nil || !strings.Contains(out, "bad target host") {
 		t.Fatalf("option-like target host accepted:\n%s", out)
 	}

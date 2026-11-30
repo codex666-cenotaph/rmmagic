@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -234,7 +236,7 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		}
 		params = map[string]string{
 			"NAME": m.TenantName, "DATA_PATH": m.SourcePath, "KIND": m.Kind,
-			"TARGET_HOST": m.TransferHost, "TARGET_PORT": strconv.Itoa(*m.SSHPort),
+			"TARGET_HOSTS": strings.Join(transferCandidates(*m), " "), "TARGET_PORT": strconv.Itoa(*m.SSHPort),
 			"TARGET_PATH": m.TargetPath, "HOST_KEY": *m.TargetHostKey,
 			"WAS_RUNNING": wasRunning, "SECRET_SSH_KEY": string(key),
 		}
@@ -286,6 +288,18 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		logLine(m, "%s queued on %s", stageLabel(m.Stage), srv.Name)
 	}
 	return t, err
+}
+
+// transferCandidates: the transfer host, then the addresses the target
+// reported, without duplicates.
+func transferCandidates(m store.CloudMigration) []string {
+	out := []string{m.TransferHost}
+	for _, a := range m.TargetAddresses {
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func stageLabel(stage string) string {
@@ -373,6 +387,15 @@ func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *
 	}
 
 	logLine(&m, "%s: done", stageLabel(m.Stage))
+	// The source reports which target address worked; later passes try it
+	// first.
+	if h, has := firstValue(kvs, "transfer_host"); has && (m.Stage == StageSync || m.Stage == StageFinal) {
+		h = strings.TrimSpace(h)
+		if h != m.TransferHost && slices.Contains(transferCandidates(m), h) {
+			logLine(&m, "transfer address: %s (%s did not work)", h, m.TransferHost)
+			m.TransferHost = h
+		}
+	}
 	switch m.Stage {
 	case StagePrepare:
 		port, _ := firstValue(kvs, "ssh_port")
@@ -383,6 +406,14 @@ func applyMigrationStep(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mp *
 			break
 		}
 		m.SSHPort, m.TargetHostKey = &n, &hk
+		m.TargetAddresses = []string{}
+		if v, has := firstValue(kvs, "addresses"); has {
+			for _, a := range strings.Fields(v) {
+				if net.ParseIP(a) != nil && len(m.TargetAddresses) < 16 {
+					m.TargetAddresses = append(m.TargetAddresses, a)
+				}
+			}
+		}
 		if v, has := firstValue(kvs, "backup_ok"); has {
 			reach := v == "1"
 			m.BackupReachable = &reach
