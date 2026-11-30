@@ -688,6 +688,19 @@ export interface DeviceSoftware {
 export const getDeviceSoftware = (deviceId: string) =>
   request<DeviceSoftware>("GET", `/devices/${deviceId}/software`);
 
+export interface SoftwareRefresh {
+  // false: the agent isn't connected right now.
+  requested: boolean;
+  // Last report before this request; poll until it changes.
+  discovered_at: string | null;
+  // false: the device never reported discovery (agent predates it).
+  ever_discovered: boolean;
+  agent_version: string;
+}
+
+export const refreshSoftware = (deviceId: string) =>
+  request<SoftwareRefresh>("POST", `/devices/${deviceId}/software/refresh`);
+
 export interface FleetSoftware extends DetectedSoftware {
   hostname: string;
   site_id: string;

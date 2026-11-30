@@ -239,6 +239,15 @@ func TestDiscoveryIntegration(t *testing.T) {
 		t.Fatalf("docker row should survive a report without the docker rule, got %d rows", n)
 	}
 
+	// Rediscover: tells the dashboard what to expect. No gateway is wired
+	// in this test, so the agent counts as not connected.
+	rr := alpha.post(t, "/api/v1/devices/"+deviceID+"/software/refresh", nil, 202)
+	if rr["requested"] != false || rr["ever_discovered"] != true || rr["discovered_at"] == nil ||
+		rr["agent_version"] != "0.0.0-test" {
+		t.Fatalf("software refresh: %v", rr)
+	}
+	beta.post(t, "/api/v1/devices/"+deviceID+"/software/refresh", nil, 404)
+
 	// Effective policy view includes the new rule type.
 	eff := alpha.get(t, "/api/v1/devices/"+deviceID+"/effective-policy", 200)["rules"].(obj)
 	if _, ok := eff["docker"]; !ok {

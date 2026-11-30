@@ -40,12 +40,6 @@ export function DeviceDetailPage() {
     queryFn: () => api.getInventory(id),
     enabled: tab === "inventory",
   });
-  const software = useQuery({
-    queryKey: ["device-software", id],
-    queryFn: () => api.getDeviceSoftware(id),
-    refetchInterval: 30_000,
-    enabled: tab === "software",
-  });
   const deviceAlerts = useQuery({
     queryKey: ["alerts", "device", id],
     queryFn: () => api.listAlerts({ device_id: id, limit: 100 }),
@@ -193,16 +187,7 @@ export function DeviceDetailPage() {
         />
       )}
 
-      {tab === "software" && (
-        <SoftwareTab
-          canManage={canManage}
-          data={software.data ?? null}
-          isLoading={software.isLoading}
-          error={software.error}
-          onRediscover={() => refreshInvMut.mutate()}
-          rediscovering={refreshInvMut.isPending}
-        />
-      )}
+      {tab === "software" && <SoftwareTab device={d} canManage={canManage} />}
 
       {tab === "health" && (
         <HealthTab

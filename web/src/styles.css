@@ -4226,3 +4226,24 @@ table.data tr.row-detail > td {
   border-color: var(--accent, currentColor);
   font-weight: 600;
 }
+
+/* Inline status line (e.g. "Rediscover now" progress on the Software tab). */
+.notice {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-soft);
+  font-size: 13px;
+}
+
+.notice.ok {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  border-color: transparent;
+}
+
+.notice.warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: transparent;
+}

@@ -279,3 +279,47 @@ func (s *Server) handleListSoftware(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"software": out})
 }
+
+// handleRefreshSoftware asks a connected agent to re-run software
+// discovery now (the agent also refreshes its inventory). The response
+// tells the dashboard what to expect, so it can show progress instead of
+// silently waiting:
+//   - requested: false when the agent isn't connected (it re-runs
+//     discovery by itself when it next starts);
+//   - discovered_at: the last report before this request — the dashboard
+//     polls until it changes;
+//   - ever_discovered: false when this device has never sent a discovery
+//     report, i.e. most likely an agent build that predates discovery and
+//     ignores the request.
+func (s *Server) handleRefreshSoftware(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var d store.Device
+	var dd store.DeviceDiscovery
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		var err error
+		if d, err = getAuthorizedDevice(r, tx, auth.PermDevicesManage, id); err != nil {
+			return err
+		}
+		dd, err = store.GetDeviceDiscovery(ctx, tx, id)
+		return err
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	sent := false
+	if s.Gateway != nil && d.Status == "active" {
+		sent = s.Gateway.RequestInventoryRefresh(ctx, id)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"requested":       sent,
+		"discovered_at":   dd.RanAt,
+		"ever_discovered": dd.RanAt != nil,
+		"agent_version":   d.AgentVersion,
+	})
+}

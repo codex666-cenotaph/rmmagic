@@ -178,6 +178,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/inventory/refresh", Perm: auth.PermDevicesManage, Handler: s.handleRefreshInventory},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/software", Perm: auth.PermDevicesRead, Handler: s.handleDeviceSoftware},
 		{Method: "GET", Pattern: "/api/v1/software", Perm: auth.PermDevicesRead, Handler: s.handleListSoftware},
+		{Method: "POST", Pattern: "/api/v1/devices/{id}/software/refresh", Perm: auth.PermDevicesManage, Handler: s.handleRefreshSoftware},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/effective-policy", Perm: auth.PermPoliciesRead, Handler: s.handleEffectivePolicy},
 
 		{Method: "GET", Pattern: "/api/v1/policies", Perm: auth.PermPoliciesRead, Handler: s.handleListPolicies},

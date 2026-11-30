@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { ErrorText, fmtBytes, fmtRelative } from "../components/ui";
 
@@ -17,26 +18,66 @@ function StateBadge({ ok, warn, children }: { ok?: boolean; warn?: boolean; chil
   return <span className={`badge ${cls}`}>{children}</span>;
 }
 
-export function SoftwareTab({
-  canManage,
-  data,
-  isLoading,
-  error,
-  onRediscover,
-  rediscovering,
-}: {
-  canManage: boolean;
-  data: api.DeviceSoftware | null;
-  isLoading: boolean;
-  error: unknown;
-  onRediscover: () => void;
-  rediscovering: boolean;
-}) {
-  if (isLoading) return <p>Loading software…</p>;
-  if (error) return <ErrorText error={error} />;
+// How long to wait for the agent's report after "Rediscover now". A pass
+// takes seconds; this leaves room for slow version probes.
+const REDISCOVER_TIMEOUT_MS = 90_000;
+
+type Rediscover =
+  | { state: "idle" }
+  | { state: "offline" }
+  | { state: "waiting"; since: string | null; startedAt: number; everDiscovered: boolean }
+  | { state: "done"; found: number }
+  | { state: "timeout"; everDiscovered: boolean; agentVersion: string }
+  | { state: "error"; message: string };
+
+export function SoftwareTab({ device, canManage }: { device: api.Device; canManage: boolean }) {
+  const [re, setRe] = useState<Rediscover>({ state: "idle" });
+  const waiting = re.state === "waiting";
+
+  const query = useQuery({
+    queryKey: ["device-software", device.id],
+    queryFn: () => api.getDeviceSoftware(device.id),
+    // Poll fast only while waiting for the agent to answer a rediscover.
+    refetchInterval: waiting ? 2_000 : 30_000,
+  });
+  const data = query.data ?? null;
+
+  const mut = useMutation({
+    mutationFn: () => api.refreshSoftware(device.id),
+    onSuccess: (r) =>
+      setRe(
+        r.requested
+          ? { state: "waiting", since: r.discovered_at, startedAt: Date.now(), everDiscovered: r.ever_discovered }
+          : { state: "offline" },
+      ),
+    onError: (e) => setRe({ state: "error", message: (e as Error).message }),
+  });
+
+  // Resolve the wait: a new report arrived, or we gave up.
+  useEffect(() => {
+    if (re.state !== "waiting") return;
+    if (data?.discovered_at && data.discovered_at !== re.since) {
+      setRe({ state: "done", found: data.software.length });
+      return;
+    }
+    const left = REDISCOVER_TIMEOUT_MS - (Date.now() - re.startedAt);
+    const t = setTimeout(
+      () => setRe({ state: "timeout", everDiscovered: re.everDiscovered, agentVersion: device.agent_version }),
+      Math.max(left, 0),
+    );
+    return () => clearTimeout(t);
+  }, [re, data?.discovered_at, data?.software.length, device.agent_version]);
+
+  if (query.isLoading) return <p>Loading software…</p>;
+  if (query.error) return <ErrorText error={query.error} />;
 
   const software = data?.software ?? [];
   const monitors = data?.monitors ?? {};
+  const rediscovering = mut.isPending || waiting;
+  const onRediscover = () => {
+    setRe({ state: "idle" });
+    mut.mutate();
+  };
 
   return (
     <div>
@@ -44,7 +85,7 @@ export function SoftwareTab({
         <span className="muted">
           {data?.discovered_at
             ? `Discovered ${fmtRelative(data.discovered_at)} · re-checked every ${fmtInterval(data.interval_s)}`
-            : "Discovery has not run yet — it runs when the agent starts (agent version with discovery required)."}
+            : `No discovery report yet. Agents report when they start; agent ${device.agent_version || "(unknown version)"} may predate software discovery — update it under Agent Updates.`}
         </span>
         {canManage && (
           <button
@@ -53,10 +94,11 @@ export function SoftwareTab({
             onClick={onRediscover}
             title="Ask the agent to re-run software discovery (and inventory) now"
           >
-            {rediscovering ? "Requesting…" : "Rediscover now"}
+            {mut.isPending ? "Requesting…" : waiting ? "Discovering…" : "Rediscover now"}
           </button>
         )}
       </div>
+      <RediscoverStatus re={re} />
 
       {data?.discovered_at && software.length === 0 && (
         <p className="muted">
@@ -128,6 +170,44 @@ export function SoftwareTab({
       )}
     </div>
   );
+}
+
+function RediscoverStatus({ re }: { re: Rediscover }) {
+  switch (re.state) {
+    case "offline":
+      return (
+        <p className="notice warn">
+          The agent isn't connected, so it can't be asked right now. It runs
+          discovery by itself as soon as it starts again.
+        </p>
+      );
+    case "waiting":
+      return <p className="notice">Request sent — waiting for the agent's discovery report…</p>;
+    case "done":
+      return (
+        <p className="notice ok">
+          Discovery finished: {re.found === 0 ? "no monitored software found" : `${re.found} found`}.
+        </p>
+      );
+    case "timeout":
+      return re.everDiscovered ? (
+        <p className="notice warn">
+          The agent received the request but hasn't reported back yet. It may
+          still be busy — this page updates automatically when the report
+          arrives.
+        </p>
+      ) : (
+        <p className="notice warn">
+          No discovery report from this agent. Its version ({re.agentVersion || "unknown"})
+          most likely predates software discovery and ignores the request — roll
+          out the latest release under <strong>Agent Updates</strong>, then the
+          agent reports on its next start.
+        </p>
+      );
+    case "error":
+      return <p className="notice warn">Request failed: {re.message}</p>;
+  }
+  return null;
 }
 
 function containerBadge(c: api.DockerContainer) {

@@ -28,7 +28,10 @@ agent start ──► discovery pass ──► POST /agent/v1/discovery ─► d
   needs no agent change. The agent's `--discovery-interval` flag is only the
   fallback before the server has answered.
 - **On demand**: *Rediscover now* on the device's Software tab (the same
-  command as *Refresh inventory*).
+  agent command as *Refresh inventory*). It isn't a job: the page shows
+  whether the agent was reachable, waits for the new report (usually a
+  few seconds) and says when it arrived. Agents built before discovery
+  existed ignore it — they need the latest release rolled out first.
 
 `rmmagent discover [--monitors]` runs a pass locally and prints the result —
 useful to check a rule on a host.
