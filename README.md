@@ -105,7 +105,8 @@ through that server's RMM agent. No SSH keys or inbound access needed.
    installed on first use.
 
 **Moving / copying tenants:** on the Tenants page, select one or more
-tenants and use **Move / copy**, then pick the target server. Tenants are
+tenants and use **Move / copy**, then pick the target server; progress,
+errors and results are under **Moves & copies** in the CloudManager menu. Tenants are
 copied with rsync over SSH while they keep running, frozen briefly for
 the final delta, and started on the target, so the downtime is the
 freeze plus the restart. Copies create new tenants (standby/test). A

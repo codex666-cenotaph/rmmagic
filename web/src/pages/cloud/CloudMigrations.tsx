@@ -250,12 +250,24 @@ function MigrationControls({ m }: { m: api.CloudMigration }) {
 }
 
 /** Active and recent migrations, shown above the tenant table. */
-export function MigrationsPanel({ migrations }: { migrations: api.CloudMigration[] }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function MigrationsTable({
+  migrations,
+  initialOpen = null,
+  onOpenChange,
+}: {
+  migrations: api.CloudMigration[];
+  initialOpen?: string | null;
+  onOpenChange?: (id: string | null) => void;
+}) {
+  const [open, setOpenState] = useState<string | null>(initialOpen);
+  const setOpen = (id: string | null) => {
+    setOpenState(id);
+    onOpenChange?.(id);
+  };
   if (migrations.length === 0) return null;
   return (
     <>
-      <div className="card table-card" style={{ marginBottom: 16 }}>
+      <div className="card table-card">
         <table className="data">
           <thead>
             <tr>
@@ -280,26 +292,23 @@ export function MigrationsPanel({ migrations }: { migrations: api.CloudMigration
                     </div>
                   )}
                 </td>
-                <td className="muted">
+                <td className="muted" style={{ whiteSpace: "nowrap" }}>
                   {m.source_server_name} → {m.target_server_name}
+                  <div style={{ fontSize: 12 }}>{fmtRelative(m.created_at)}</div>
                 </td>
                 <td style={{ minWidth: 300 }}>
                   <MigrationSteps m={m} />
                 </td>
-                <td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  {/* Errors, warnings and checks are in the detail dialog. */}
                   <MigrationStatusBadge m={m} />
-                  {(m.error || m.warnings.length > 0) && (
-                    <div
-                      className={m.status === "failed" ? "error" : "muted"}
-                      style={{ fontSize: 12, margin: "4px 0 0", maxWidth: 280 }}
-                      title={[m.error, ...m.warnings].filter(Boolean).join("\n")}
-                    >
-                      {m.error ?? `${m.warnings.length} warning${m.warnings.length > 1 ? "s" : ""}`}
-                    </div>
-                  )}
                 </td>
                 <td className="mono" style={{ fontSize: 12.5 }}>
-                  {m.downtime_seconds != null ? fmtDuration(m.downtime_seconds) : <span className="muted">none yet</span>}
+                  {m.downtime_seconds != null ? (
+                    fmtDuration(m.downtime_seconds)
+                  ) : (
+                    <span className="muted">{MIGRATION_ACTIVE(m) ? "none yet" : "—"}</span>
+                  )}
                 </td>
                 <td>
                   <MigrationControls m={m} />
@@ -399,7 +408,9 @@ export function MigrationModal({ id, onClose }: { id: string; onClose: () => voi
             </tbody>
           </table>
           <Checklist checks={m.checks} />
-          {m.error && <p className="error">{m.error}</p>}
+          {m.error && !m.checks.some((c) => c.status === "fail" && m.error!.includes(c.detail)) && (
+            <p className="error">{m.error}</p>
+          )}
           {m.warnings.map((w) => (
             <p key={w} className="muted" style={{ margin: 0 }}>
               ⚠ {w}

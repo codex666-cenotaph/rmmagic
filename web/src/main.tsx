@@ -33,6 +33,7 @@ import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
 import { CloudServersPage } from "./pages/cloud/CloudServersPage";
 import { CloudServerDetailPage } from "./pages/cloud/CloudServerDetailPage";
 import { CloudTenantsPage } from "./pages/cloud/CloudTenantsPage";
+import { CloudMigrationsPage } from "./pages/cloud/CloudMigrationsPage";
 import { CloudSettingsPage } from "./pages/cloud/CloudSettingsPage";
 import "./styles.css";
 
@@ -90,6 +91,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/cloud/servers" element={<CloudServersPage />} />
               <Route path="/cloud/servers/:id" element={<CloudServerDetailPage />} />
               <Route path="/cloud/tenants" element={<CloudTenantsPage />} />
+              <Route path="/cloud/migrations" element={<CloudMigrationsPage />} />
               <Route path="/cloud/settings" element={<CloudSettingsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/dashboard" replace />} />

@@ -246,3 +246,12 @@ export function TenantIcon(p: IconProps) {
     </Svg>
   );
 }
+
+export function MoveIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 7h13M14 4l3 3-3 3" />
+      <path d="M20 17H7M10 14l-3 3 3 3" />
+    </Svg>
+  );
+}

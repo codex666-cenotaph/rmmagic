@@ -1,6 +1,6 @@
 import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
@@ -8,7 +8,7 @@ import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "
 import { MetricCard } from "../DeviceDetailPage";
 import { TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
 import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
-import { MIGRATION_ACTIVE, MigrationsPanel, MoveTenantsModal } from "./CloudMigrations";
+import { MIGRATION_ACTIVE, MoveTenantsModal } from "./CloudMigrations";
 
 function useTenantActions() {
   const qc = useQueryClient();
@@ -588,6 +588,7 @@ export function CloudTenantsPage() {
   });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
+  const navigate = useNavigate();
   const onSelect = (ids: string[], on: boolean) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -615,11 +616,8 @@ export function CloudTenantsPage() {
   const errors = list.filter((t) => t.status === "error").length;
   const serverList = servers.data?.servers ?? [];
 
-  // Active migrations plus those that ended in the last day.
-  const dayAgo = Date.now() - 24 * 3600_000;
-  const shownMigrations = (migrations.data?.migrations ?? []).filter(
-    (m) => MIGRATION_ACTIVE(m) || (m.finished_at && new Date(m.finished_at).getTime() > dayAgo),
-  );
+  // Moves in flight get a one-line pointer; the list is its own page.
+  const activeMigrations = (migrations.data?.migrations ?? []).filter(MIGRATION_ACTIVE);
   const selectedTenants = list.filter((t) => selected.has(t.id));
   const openProvision = () => setParams({ provision: "1" }, { replace: true });
   const clearParams = () => setParams({}, { replace: true });
@@ -701,7 +699,17 @@ export function CloudTenantsPage() {
               {filtered.length === list.length ? `${list.length} tenants` : `${filtered.length} of ${list.length}`}
             </span>
           </div>
-          <MigrationsPanel migrations={shownMigrations} />
+          {activeMigrations.length > 0 && (
+            <div className="bulk-bar" role="status">
+              <span>
+                <strong>{activeMigrations.length}</strong> move{activeMigrations.length > 1 ? "s" : ""} / cop
+                {activeMigrations.length > 1 ? "ies" : "y"} in progress
+              </span>
+              <Link to="/cloud/migrations" className="btn btn-sm">
+                View progress
+              </Link>
+            </div>
+          )}
           {canManage && selectedTenants.length > 0 && (
             <div className="bulk-bar" role="region" aria-label="Selection">
               <span>
@@ -743,6 +751,7 @@ export function CloudTenantsPage() {
           onDone={() => {
             setMoving(false);
             setSelected(new Set());
+            navigate("/cloud/migrations");
           }}
         />
       )}
