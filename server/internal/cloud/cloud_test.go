@@ -512,7 +512,7 @@ func TestProvisionWritesManifest(t *testing.T) {
 	params := map[string]string{
 		"NAME": "acme", "DATA_PATH": p, "PUBLIC_HOST": "cloud.test", "NC_PORT": "8100", "OO_PORT": "8200", "DB_PORT": "13306",
 		"NC_IMAGE": "nextcloud:28-apache", "OO_IMAGE": "ghcr.io/euro-office/documentserver:latest",
-		"DB_IMAGE": "mariadb:10.11@sha256:" + strings.Repeat("cd", 32),
+		"DB_IMAGE":    "mariadb:10.11@sha256:" + strings.Repeat("cd", 32),
 		"ADMIN_EMAIL": "admin@acme.test", "TENANT_ID": "0b6e2f3a-1111-4222-8333-944445555666",
 		"DISPLAY_NAME": `Acme "Corp" \ Co`, "MAX_USERS": "50", "STORAGE_GB": "100",
 		"SECRET_DB_PASSWORD": "dbpw", "SECRET_ADMIN_PASSWORD": "adminpw", "SECRET_JWT_SECRET": "jwt",

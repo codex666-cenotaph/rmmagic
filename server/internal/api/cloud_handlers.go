@@ -122,7 +122,7 @@ type cloudTenantJSON struct {
 	// Pinned images (refs + digests) and when the manifest was last written.
 	Images     store.TenantImages `json:"images"`
 	ManifestAt *time.Time         `json:"manifest_at"`
-	LastBackup       *store.CloudBackup       `json:"last_backup"`
+	LastBackup *store.CloudBackup `json:"last_backup"`
 	// Active move/copy touching this tenant, if any.
 	MigrationID    *uuid.UUID `json:"migration_id"`
 	MigrationStage *string    `json:"migration_stage"`
@@ -141,7 +141,7 @@ func toCloudTenantJSON(t store.CloudTenant, publicHost string, h *store.CloudTen
 		MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 		ActiveTaskID: t.ActiveJobID, ActiveTaskStatus: t.ActiveJobState, Health: h,
 		BackupPolicyID: t.BackupPolicyID, Images: t.Images, ManifestAt: t.ManifestAt,
-		CreatedAt:      t.CreatedAt, UpdatedAt: t.UpdatedAt,
+		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
 

@@ -31,37 +31,37 @@ type CloudMigration struct {
 	TransferHost         string
 	TargetAddresses      []string
 	// Checks reported by the steps: [{id, status, label, detail, value}].
-	Checks json.RawMessage
-	SSHPort              *int
-	TargetHostKey        *string
-	SSHKeySealed         []byte
-	SSHPublicKey         string
-	SourceStatus         string
-	AutoCutover          bool
-	RemoveSource         bool
-	StartTarget          bool
-	BackupPolicyID       *uuid.UUID
-	BackupReachable      *bool
-	Status               string
-	Stage                string
-	FailedStage          *string
-	LivePasses           int
-	LastPassSeconds      *int
-	TransferredBytes     int64
-	CancelRequested      bool
-	CutoverRequested     bool
-	FrozenAt             *time.Time
-	UnfrozenAt           *time.Time
-	Error                *string
-	Warnings             []string
-	Log                  string
-	ActiveJobID          *uuid.UUID
-	ActiveJobState       *string
-	CreatedBy            *uuid.UUID
-	CreatedAt            time.Time
-	StartedAt            *time.Time
-	FinishedAt           *time.Time
-	UpdatedAt            time.Time
+	Checks           json.RawMessage
+	SSHPort          *int
+	TargetHostKey    *string
+	SSHKeySealed     []byte
+	SSHPublicKey     string
+	SourceStatus     string
+	AutoCutover      bool
+	RemoveSource     bool
+	StartTarget      bool
+	BackupPolicyID   *uuid.UUID
+	BackupReachable  *bool
+	Status           string
+	Stage            string
+	FailedStage      *string
+	LivePasses       int
+	LastPassSeconds  *int
+	TransferredBytes int64
+	CancelRequested  bool
+	CutoverRequested bool
+	FrozenAt         *time.Time
+	UnfrozenAt       *time.Time
+	Error            *string
+	Warnings         []string
+	Log              string
+	ActiveJobID      *uuid.UUID
+	ActiveJobState   *string
+	CreatedBy        *uuid.UUID
+	CreatedAt        time.Time
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+	UpdatedAt        time.Time
 }
 
 // Active reports whether the migration has not reached a final state.
