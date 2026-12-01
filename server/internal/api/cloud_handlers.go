@@ -287,6 +287,9 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 		DiskPct          *float64  `json:"disk_percent"`
 		DockerContainers *int      `json:"docker_containers"`
 		TenantCount      int       `json:"tenant_count"`
+		// History is the agent's stats over the last hour, oldest first,
+		// for the dashboard's load charts.
+		History []serverLoadPoint `json:"history"`
 	}
 	servers := map[string]int{"total": 0, "online": 0, "offline": 0, "decommissioned": 0}
 	tenants := map[string]int{"total": 0, "running": 0, "stopped": 0, "provisioning": 0, "error": 0, "healthy": 0, "unhealthy": 0}
@@ -313,7 +316,9 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 		for _, t := range allTenants {
 			perServer[t.ServerID]++
 		}
-		since := time.Now().Add(-10 * time.Minute)
+		now := time.Now()
+		since := now.Add(-time.Hour)
+		liveSince := now.Add(-10 * time.Minute)
 		for _, cs := range list {
 			if !cloudServerVisible(ctx, tx, auth.PermCloudRead, cs) {
 				continue
@@ -323,13 +328,17 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 			servers["total"]++
 			servers[js.Status]++
 			m := serverMetric{ServerID: cs.ID, ServerName: cs.Name, Status: js.Status,
-				DockerContainers: cs.DockerContainers, TenantCount: perServer[cs.ID]}
+				DockerContainers: cs.DockerContainers, TenantCount: perServer[cs.ID],
+				History: []serverLoadPoint{}}
 			// Live load comes from the RMM agent's own stats stream.
-			stats, err := store.ListStats(ctx, tx, cs.DeviceID, since, time.Now(), 1000)
+			stats, err := store.ListStats(ctx, tx, cs.DeviceID, since, now, 1000)
 			if err != nil {
 				return err
 			}
-			if n := len(stats); n > 0 {
+			for _, st := range stats {
+				m.History = append(m.History, toServerLoadPoint(st))
+			}
+			if n := len(stats); n > 0 && !stats[n-1].TS.Before(liveSince) {
 				last := stats[n-1]
 				cpu := last.CPUPct
 				m.CPUPct = &cpu
@@ -376,6 +385,38 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"servers": servers, "tenants": tenants, "server_metrics": metrics,
 	})
+}
+
+// serverLoadPoint is one agent stats sample reduced to percentages.
+// Disk is the fullest mount; nil when the sample has no usable value.
+type serverLoadPoint struct {
+	TS   time.Time `json:"ts"`
+	CPU  float32   `json:"cpu"`
+	Mem  *float64  `json:"mem"`
+	Disk *float64  `json:"disk"`
+}
+
+func toServerLoadPoint(st store.StatsSample) serverLoadPoint {
+	pt := serverLoadPoint{TS: st.TS, CPU: st.CPUPct}
+	if st.MemTotal > 0 {
+		v := float64(st.MemUsed) / float64(st.MemTotal) * 100
+		pt.Mem = &v
+	}
+	var disks []struct {
+		Used  float64 `json:"used"`
+		Total float64 `json:"total"`
+	}
+	if len(st.Disks) > 0 && json.Unmarshal(st.Disks, &disks) == nil {
+		for _, d := range disks {
+			if d.Total <= 0 {
+				continue
+			}
+			if v := d.Used / d.Total * 100; pt.Disk == nil || v > *pt.Disk {
+				pt.Disk = &v
+			}
+		}
+	}
+	return pt
 }
 
 // --- servers ---

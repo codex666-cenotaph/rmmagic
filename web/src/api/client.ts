@@ -1547,7 +1547,16 @@ export interface CloudSummary {
     disk_percent: number | null;
     docker_containers: number | null;
     tenant_count: number;
+    /** Agent stats over the last hour, oldest first. */
+    history: CloudLoadPoint[];
   }[];
+}
+
+export interface CloudLoadPoint {
+  ts: string;
+  cpu: number;
+  mem: number | null;
+  disk: number | null;
 }
 
 export const getCloudSummary = () => request<CloudSummary>("GET", "/cloud/summary");

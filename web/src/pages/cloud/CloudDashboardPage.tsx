@@ -5,7 +5,7 @@ import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { CloudIcon, ServerIcon, TenantIcon } from "../../components/icons";
 import { ErrorText } from "../../components/ui";
-import { UsageBar } from "./common";
+import { LoadSpikeCharts } from "./LoadSpikeCharts";
 
 const ChevronRight = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -348,24 +348,7 @@ export function CloudDashboardPage() {
               Load appears once a server's agent reports stats.
             </p>
           ) : (
-            <div style={{ display: "grid", gap: 18 }}>
-              {metrics.map((m) => (
-                <div key={m.server_id}>
-                  <div className="ud-kv" style={{ padding: "0 0 8px" }}>
-                    <Link to={`/cloud/servers/${m.server_id}`} className="ud-mono">
-                      {m.server_name}
-                    </Link>
-                    <span className="ud-dim ud-num" style={{ fontSize: 12 }}>
-                      {m.tenant_count} tenant{m.tenant_count === 1 ? "" : "s"} ·{" "}
-                      {m.docker_containers ?? "—"} containers
-                    </span>
-                  </div>
-                  <UsageBar label="CPU" pct={m.cpu_percent} />
-                  <UsageBar label="Memory" pct={m.ram_percent} />
-                  <UsageBar label="Tenant disk" pct={m.disk_percent} />
-                </div>
-              ))}
-            </div>
+            <LoadSpikeCharts metrics={metrics} />
           )}
         </section>
       </div>

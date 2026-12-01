@@ -369,7 +369,7 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 
 | Method/Path | Permission | Notes |
 |---|---|---|
-| GET /cloud/summary | cloud.read | server/tenant counts, per-server load (CPU/memory from agent stats) |
+| GET /cloud/summary | cloud.read | server/tenant counts, per-server load (CPU/memory from agent stats) plus `history`: the last hour of CPU/memory/disk percentages per server |
 | GET /cloud/servers | cloud.read | `{servers: [...]}` scope-filtered |
 | POST /cloud/servers | cloud.manage | `{device_id, name?, public_host?, data_root?, notes?, tags?}`; Linux devices only, one server per device; queues a probe |
 | GET /cloud/servers/{id} | cloud.read | |
