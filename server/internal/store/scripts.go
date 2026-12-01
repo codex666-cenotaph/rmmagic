@@ -18,18 +18,24 @@ type Script struct {
 	Body        string
 	Parameters  json.RawMessage // [{name,description,default,required}]
 	Version     int
+	// AICleared means a person approved this script version for use by
+	// the AI assistant / MCP server.
+	AICleared   bool
+	AIClearedBy *uuid.UUID
+	AIClearedAt *time.Time
 	ArchivedAt  *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 }
 
 const scriptSelect = `SELECT id, name, description, language, body, parameters,
-    version, archived_at, created_at, updated_at FROM scripts`
+    version, ai_cleared, ai_cleared_by, ai_cleared_at,
+    archived_at, created_at, updated_at FROM scripts`
 
 func scanScript(row pgx.Row) (Script, error) {
 	var s Script
 	err := row.Scan(&s.ID, &s.Name, &s.Description, &s.Language, &s.Body,
-		&s.Parameters, &s.Version, &s.ArchivedAt, &s.CreatedAt, &s.UpdatedAt)
+		&s.Parameters, &s.Version, &s.AICleared, &s.AIClearedBy, &s.AIClearedAt, &s.ArchivedAt, &s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -76,9 +82,33 @@ func UpdateScript(ctx context.Context, tx pgx.Tx, id uuid.UUID,
 	name, description, language, body string, parameters json.RawMessage) error {
 	tag, err := tx.Exec(ctx, `
 		UPDATE scripts SET name=$2, description=$3, language=$4, body=$5, parameters=$6,
-		       version=version+1, updated_at=now()
+		       version=version+1, updated_at=now(),
+		       -- Any change to what runs revokes AI clearance; renaming or
+		       -- re-describing keeps it.
+		       ai_cleared    = ai_cleared AND body = $5 AND language = $4 AND parameters = $6::jsonb,
+		       ai_cleared_by = CASE WHEN body = $5 AND language = $4 AND parameters = $6::jsonb
+		                            THEN ai_cleared_by END,
+		       ai_cleared_at = CASE WHEN body = $5 AND language = $4 AND parameters = $6::jsonb
+		                            THEN ai_cleared_at END
 		WHERE id=$1 AND archived_at IS NULL`,
 		id, name, description, language, body, parameters)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetScriptAIClearance approves (cleared=true) or revokes AI use of a
+// script, recording who did it. Archived scripts cannot be changed.
+func SetScriptAIClearance(ctx context.Context, tx pgx.Tx, id uuid.UUID, cleared bool, by uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE scripts SET ai_cleared = $2,
+		       ai_cleared_by = CASE WHEN $2 THEN $3::uuid END,
+		       ai_cleared_at = CASE WHEN $2 THEN now() END
+		WHERE id = $1 AND archived_at IS NULL`, id, cleared, by)
 	if err != nil {
 		return err
 	}

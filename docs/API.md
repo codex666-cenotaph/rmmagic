@@ -121,14 +121,21 @@ Install command to display with a new token:
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, language, body, parameters, version, archived, created_at, updated_at}]}` (default list excludes archived) |
+| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, language, body, parameters, version, ai_cleared, ai_cleared_by?, ai_cleared_at?, archived, created_at, updated_at}]}` (default list excludes archived) |
 | POST /scripts | scripts.manage | `{name, description?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
 | GET /scripts/{id} | scripts.read | one script object |
-| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`) |
+| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
+| PUT /scripts/{id}/ai-clearance | scripts.manage | `{cleared: bool}` → 200 script object. Approves or revokes the script for use by the AI assistant / MCP server. Dashboard sessions only: API tokens and the assistant get 403 |
 | DELETE /scripts/{id} | scripts.manage | 200 (archives; archived scripts cannot be dispatched) |
 | POST /scripts/{id}/dispatch | scripts.execute | see below |
 
 ### Dispatch and the blast-radius safeguard
+
+**Cleared for AI.** The dashboard AI assistant can only dispatch scripts
+with `ai_cleared: true` (otherwise 403 "script is not cleared for AI"); the
+MCP server applies the same check before dispatching. The assistant can
+still create and edit scripts, but new scripts start uncleared and a person
+must approve them first.
 
 `POST /scripts/{id}/dispatch` body:
 `{target, parameters?: {name: value}, timeout_s? (default 300), expires_in_s? (default 86400, max 604800), confirm_token?}`

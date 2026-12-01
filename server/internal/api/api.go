@@ -84,7 +84,10 @@ type Route struct {
 	Public          bool
 	Perm            auth.Permission
 	AllowPendingMFA bool
-	Handler         http.HandlerFunc
+	// HumanOnly routes are never exposed to the in-process assistant
+	// bridge (the handler also refuses API tokens).
+	HumanOnly bool
+	Handler   http.HandlerFunc
 }
 
 func (s *Server) Routes() []Route {
@@ -145,6 +148,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsRead, Handler: s.handleGetScript},
 		{Method: "PATCH", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsManage, Handler: s.handleUpdateScript},
 		{Method: "DELETE", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsManage, Handler: s.handleArchiveScript},
+		{Method: "PUT", Pattern: "/api/v1/scripts/{id}/ai-clearance", Perm: auth.PermScriptsManage, Handler: s.handleSetScriptAIClearance, HumanOnly: true},
 		{Method: "POST", Pattern: "/api/v1/scripts/{id}/dispatch", Perm: auth.PermScriptsExecute, Handler: s.handleDispatchJob},
 
 		{Method: "POST", Pattern: "/api/v1/apps/deploy", Perm: auth.PermAppsDeploy, Handler: s.handleDeployApp},

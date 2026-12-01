@@ -28,7 +28,7 @@ func (s *Server) internalMux() http.Handler {
 		for _, rt := range s.Routes() {
 			// Skip public/agent and auth endpoints: the assistant only
 			// drives the authenticated dashboard API surface.
-			if rt.Public || rt.Perm == PermSelf {
+			if rt.Public || rt.Perm == PermSelf || rt.HumanOnly {
 				continue
 			}
 			mux.Handle(rt.Method+" "+rt.Pattern, rt.Handler)

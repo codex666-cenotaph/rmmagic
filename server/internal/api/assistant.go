@@ -30,9 +30,13 @@ const assistantSystemPrompt = `You are the rmmagic assistant, embedded in an RMM
 Guidance:
 - Use the read tools freely to answer questions about devices, alerts, jobs, scripts, and policies. Prefer calling a tool over guessing.
 - Every tool runs with the signed-in user's own permissions; a tool that returns a "forbidden" style error (or "not found" for a device, customer or script) means the user lacks access — relay that rather than retrying.
-- For state-changing actions (running a script, acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
+- Running scripts is governed by "cleared for AI" (the ai_cleared field on each script):
+  - Scripts with ai_cleared=true were reviewed and approved by a person. You may run them with dispatch_script without asking first.
+  - Scripts with ai_cleared=false cannot be run by you — the API refuses. Don't try; instead tell the user which script needs approval.
+  - When no cleared script fits, you may write one: publish it with create_script (or adjust an existing one with update_script) and report that it is ready but must be reviewed and approved on the Scripts page ("Approve for AI") before you can run it. New scripts always start uncleared, and changing a script's body, language or parameters revokes its clearance. You cannot approve scripts yourself.
+  - Prefer an existing cleared script over writing a new one, and avoid near-duplicates. Keep scripts read-only/diagnostic unless the user asked for a change.
+- For other state-changing actions (acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
 - When running a script, if the API responds that confirmation is required because the action affects many devices, surface the device count to the user and only proceed once they confirm — passing the returned confirm_token.
-- You can publish new scripts with create_script (and change them with update_script) when no existing script fits. Before publishing, show the user the script (name, language, body) and get their OK, unless they explicitly asked you to create it. Keep scripts read-only/diagnostic unless the user asked for a change, and prefer reusing an existing script over adding near-duplicates.
 - Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it reports finished=false, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
 - dispatch_script returns the job; don't call it a second time for the same request unless the API asked for a confirm_token.
 - Lead with the answer. Be concise; render IDs and hostnames plainly. Don't dump raw JSON at the user — summarize it.`
@@ -242,7 +246,7 @@ func assistantTools() []assistantTool {
 			},
 		},
 		{
-			def: tool("list_scripts", "List scripts in the library.", map[string]any{}, nil),
+			def: tool("list_scripts", "List scripts in the library, including whether each is cleared for AI use (ai_cleared).", map[string]any{}, nil),
 			build: func(map[string]any) (string, string, []byte, error) {
 				return "GET", "/api/v1/scripts", nil, nil
 			},
@@ -257,8 +261,9 @@ func assistantTools() []assistantTool {
 		},
 		{
 			def: tool("create_script",
-				"Publish a new script to the library (requires scripts.manage). Returns the new script ID, "+
-					"which can then be passed to dispatch_script. "+scriptAuthoringHint,
+				"Publish a new script to the library (requires scripts.manage). Returns the new script ID. "+
+					"New scripts are not cleared for AI: a person must approve the script on the Scripts page "+
+					"before dispatch_script can run it. "+scriptAuthoringHint,
 				scriptProps(), []string{"name", "language", "body"}),
 			build: func(a map[string]any) (string, string, []byte, error) {
 				b, err := scriptToolBody(a)
@@ -269,7 +274,7 @@ func assistantTools() []assistantTool {
 			def: tool("update_script",
 				"Replace an existing script's name, description, language, body and parameters (requires scripts.manage). "+
 					"This is a full replacement: fetch the script with get_script first and resend unchanged fields. "+
-					"Bumps the script version. "+scriptAuthoringHint,
+					"Bumps the script version. Changing the body, language or parameters revokes the script's AI clearance. "+scriptAuthoringHint,
 				func() map[string]any {
 					p := scriptProps()
 					p["script_id"] = strProp("UUID of the script to update.")
@@ -287,6 +292,7 @@ func assistantTools() []assistantTool {
 		{
 			def: tool("dispatch_script",
 				"Run a script on one device. Returns the created job ID(s). Requires scripts.execute. "+
+					"Only scripts with ai_cleared=true can be run; others are refused until a person approves them. "+
 					"If the API responds with confirmation_required and a confirm_token, call again with that token to proceed.",
 				map[string]any{
 					"script_id":     strProp("Script UUID to run."),

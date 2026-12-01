@@ -15,6 +15,12 @@ export function ScriptsPage() {
 
   const [editing, setEditing] = useState<api.Script | "new" | null>(null);
   const [running, setRunning] = useState<api.Script | null>(null);
+  const [reviewing, setReviewing] = useState<api.Script | null>(null);
+
+  const revokeMut = useMutation({
+    mutationFn: (id: string) => api.setScriptAIClearance(id, false),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["scripts"] }),
+  });
 
   const archiveMut = useMutation({
     mutationFn: (id: string) => api.archiveScript(id),
@@ -50,6 +56,7 @@ export function ScriptsPage() {
             <th>Language</th>
             <th>Parameters</th>
             <th>Version</th>
+            <th title="Whether the AI assistant may run this script">AI</th>
             <th>Updated</th>
             <th>Actions</th>
           </tr>
@@ -71,6 +78,20 @@ export function ScriptsPage() {
                 ))}
               </td>
               <td>v{s.version}</td>
+              <td>
+                {s.ai_cleared ? (
+                  <span
+                    className="badge on"
+                    title={s.ai_cleared_at ? `Approved for AI ${fmtTime(s.ai_cleared_at)}` : undefined}
+                  >
+                    Cleared
+                  </span>
+                ) : (
+                  <span className="badge" title="The AI assistant cannot run this script until a person approves it">
+                    Not cleared
+                  </span>
+                )}
+              </td>
               <td>{fmtTime(s.updated_at)}</td>
               <td>
                 <span className="row-actions">
@@ -81,6 +102,21 @@ export function ScriptsPage() {
                   )}
                   {canManage && (
                     <>
+                      {s.ai_cleared ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm(`Revoke AI clearance for "${s.name}"? The assistant will no longer be able to run it.`))
+                              revokeMut.mutate(s.id);
+                          }}
+                        >
+                          Revoke AI
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => setReviewing(s)}>
+                          Approve for AI
+                        </button>
+                      )}
                       <button type="button" onClick={() => setEditing(s)}>
                         Edit
                       </button>
@@ -102,6 +138,7 @@ export function ScriptsPage() {
         </tbody>
       </table>
       <ErrorText error={archiveMut.error} />
+      <ErrorText error={revokeMut.error} />
 
       {editing && (
         <ScriptEditorDialog
@@ -114,6 +151,16 @@ export function ScriptsPage() {
         />
       )}
       {running && <RunScriptDialog script={running} onClose={() => setRunning(null)} />}
+      {reviewing && (
+        <AIClearanceDialog
+          script={reviewing}
+          onClose={() => setReviewing(null)}
+          onApproved={() => {
+            setReviewing(null);
+            void qc.invalidateQueries({ queryKey: ["scripts"] });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -203,6 +250,12 @@ function ScriptEditorDialog({
           />
         </label>
         {paramsError && <p className="error">{paramsError}</p>}
+        {script?.ai_cleared && (
+          <p className="notice warn">
+            This script is cleared for AI. Changing its body, language or parameters revokes that
+            approval; it then has to be reviewed again before the assistant can run it.
+          </p>
+        )}
         <ErrorText error={saveMut.error} />
         <div className="row-actions">
           <button
@@ -217,6 +270,86 @@ function ScriptEditorDialog({
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+// AIClearanceDialog shows the full script for review before a person
+// approves it for use by the AI assistant.
+function AIClearanceDialog({
+  script,
+  onClose,
+  onApproved,
+}: {
+  script: api.Script;
+  onClose: () => void;
+  onApproved: () => void;
+}) {
+  const [checked, setChecked] = useState(false);
+  const approveMut = useMutation({
+    mutationFn: () => api.setScriptAIClearance(script.id, true),
+    onSuccess: onApproved,
+  });
+  const params = script.parameters ?? [];
+
+  return (
+    <Modal title={`Approve "${script.name}" for AI`} onClose={onClose}>
+      <div style={{ display: "grid", gap: 12 }}>
+        <p className="muted" style={{ margin: 0 }}>
+          Once approved, the AI assistant may run this script on any device you can manage, without
+          asking first. Review exactly what it does. Approval covers this version (v{script.version});
+          changing the body, language or parameters revokes it.
+        </p>
+        <div>
+          <strong>{script.language}</strong>
+          {script.description && <span className="muted"> · {script.description}</span>}
+        </div>
+        {params.length > 0 && (
+          <div>
+            Parameters:{" "}
+            {params.map((p) => (
+              <span key={p.name} className="badge" style={{ marginRight: 4 }}>
+                {p.name}
+                {p.required ? "*" : ""}
+                {p.default ? ` = ${p.default}` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+        <pre
+          style={{
+            maxHeight: 360,
+            overflow: "auto",
+            background: "#111",
+            color: "#eee",
+            padding: 12,
+            borderRadius: 4,
+            margin: 0,
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-word",
+          }}
+        >
+          {script.body}
+        </pre>
+        <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+          I reviewed this script and it is safe for the AI assistant to run.
+        </label>
+        <ErrorText error={approveMut.error} />
+        <div className="row-actions">
+          <button
+            type="button"
+            className="primary"
+            disabled={!checked || approveMut.isPending}
+            onClick={() => approveMut.mutate()}
+          >
+            Approve for AI
+          </button>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

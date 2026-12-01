@@ -24,6 +24,9 @@ type scriptJSON struct {
 	Body        string          `json:"body"`
 	Parameters  json.RawMessage `json:"parameters"`
 	Version     int             `json:"version"`
+	AICleared   bool            `json:"ai_cleared"`
+	AIClearedBy *uuid.UUID      `json:"ai_cleared_by,omitempty"`
+	AIClearedAt *string         `json:"ai_cleared_at,omitempty"`
 	Archived    bool            `json:"archived"`
 	CreatedAt   string          `json:"created_at"`
 	UpdatedAt   string          `json:"updated_at"`
@@ -34,7 +37,15 @@ func toScriptJSON(s store.Script) scriptJSON {
 	if params == nil {
 		params = json.RawMessage("[]")
 	}
+	var clearedAt *string
+	if s.AIClearedAt != nil {
+		t := s.AIClearedAt.UTC().Format("2006-01-02T15:04:05Z")
+		clearedAt = &t
+	}
 	return scriptJSON{
+		AICleared:   s.AICleared,
+		AIClearedBy: s.AIClearedBy,
+		AIClearedAt: clearedAt,
 		ID:          s.ID,
 		Name:        s.Name,
 		Description: s.Description,
@@ -172,6 +183,51 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// handleSetScriptAIClearance approves or revokes a script for use by the
+// AI assistant and MCP server. It is deliberately a human-only action: an
+// API token (which is what the MCP server uses) or a call replayed by the
+// assistant is refused, so an AI can never approve its own scripts.
+func (s *Server) handleSetScriptAIClearance(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	if via, _ := ctx.Value(ctxVia).(string); via != "" || p.APITokenID != nil {
+		writeError(w, http.StatusForbidden,
+			"AI clearance can only be changed by a person signed in to the dashboard")
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Cleared *bool `json:"cleared"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Cleared == nil {
+		writeError(w, http.StatusBadRequest, "cleared (boolean) is required")
+		return
+	}
+	var sc store.Script
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if err := store.SetScriptAIClearance(ctx, tx, id, *req.Cleared, p.UserID); err != nil {
+			return err
+		}
+		var err error
+		if sc, err = store.GetScript(ctx, tx, id); err != nil {
+			return err
+		}
+		return recordAudit(ctx, tx, "script.ai_clearance", "script", id,
+			map[string]any{"cleared": *req.Cleared, "version": sc.Version, "name": sc.Name})
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toScriptJSON(sc))
 }
 
 func (s *Server) handleArchiveScript(w http.ResponseWriter, r *http.Request) {

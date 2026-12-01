@@ -167,3 +167,43 @@ func TestUpdateScriptPatchesByID(t *testing.T) {
 		t.Errorf("got %s %s", gotMethod, gotPath)
 	}
 }
+
+func TestDispatchScriptRequiresAIClearance(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		script   string
+		wantPost bool
+	}{
+		{"uncleared", `{"name":"x","ai_cleared":false}`, false},
+		{"old server without field", `{"name":"x"}`, false},
+		{"cleared", `{"name":"x","ai_cleared":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posted = true
+					_, _ = io.WriteString(w, `{"job_ids":["j"]}`)
+					return
+				}
+				_, _ = io.WriteString(w, tc.script)
+			}))
+			defer srv.Close()
+
+			s := mcp.NewServer("rmmagic", "test")
+			Register(s, fixedClient(srv.URL))
+			req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rmm_dispatch_script","arguments":` +
+				`{"script_id":"11111111-1111-1111-1111-111111111111","device_id":"22222222-2222-2222-2222-222222222222"}}}`
+			var out strings.Builder
+			if err := s.Serve(context.Background(), strings.NewReader(req+"\n"), &out); err != nil {
+				t.Fatalf("Serve: %v", err)
+			}
+			if posted != tc.wantPost {
+				t.Fatalf("dispatch posted=%v, want %v (%s)", posted, tc.wantPost, out.String())
+			}
+			if !tc.wantPost && !strings.Contains(out.String(), "not cleared for AI") {
+				t.Errorf("expected clearance error, got %s", out.String())
+			}
+		})
+	}
+}

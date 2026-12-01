@@ -129,7 +129,7 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 		})
 
 	// --- Scripts & jobs ---
-	r.read("rmm_list_scripts", "List scripts in the library.",
+	r.read("rmm_list_scripts", "List scripts in the library, including whether each is cleared for AI use (ai_cleared).",
 		props{"archived": boolProp("Include archived scripts (default false).")}, nil,
 		func(ctx context.Context, a args) (json.RawMessage, error) {
 			q := url.Values{}
@@ -148,8 +148,9 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			return r.do(ctx, "GET", "/api/v1/scripts/"+id, nil, nil)
 		})
 	r.write("rmm_create_script",
-		"Publish a new script to the library. Returns the new script ID, which can be passed to "+
-			"rmm_dispatch_script. Requires scripts.manage. "+scriptAuthoringHint,
+		"Publish a new script to the library. Returns the new script ID. Requires scripts.manage. "+
+			"New scripts are not cleared for AI: a person must approve them on the dashboard's Scripts "+
+			"page before rmm_dispatch_script can run them. "+scriptAuthoringHint,
 		scriptProps(), []string{"name", "language", "body"},
 		func(ctx context.Context, a args) (json.RawMessage, error) {
 			body, err := scriptBody(a)
@@ -161,7 +162,8 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 	r.write("rmm_update_script",
 		"Replace an existing script's name, description, language, body and parameters, bumping its "+
 			"version. This is a full replacement: fetch it with rmm_get_script first and resend unchanged "+
-			"fields. Requires scripts.manage. "+scriptAuthoringHint,
+			"fields. Changing the body, language or parameters revokes the script's AI clearance. "+
+			"Requires scripts.manage. "+scriptAuthoringHint,
 		func() props {
 			p := scriptProps()
 			p["script_id"] = strProp("UUID of the script to update.")
@@ -180,6 +182,8 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 		})
 	r.write("rmm_dispatch_script",
 		"Run a script on one device. Returns the created job ID(s). Requires scripts.execute. "+
+			"Only scripts a person has cleared for AI use (ai_cleared=true) can be run from here; "+
+			"others are refused until approved on the dashboard's Scripts page. "+
 			"If the resolved target exceeds the mass-action blast radius the API returns "+
 			"confirmation_required with a confirm_token; call again passing that token to proceed.",
 		props{
@@ -196,6 +200,9 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			devID, err := a.uuid("device_id")
 			if err != nil {
+				return nil, err
+			}
+			if err := r.requireAICleared(ctx, id); err != nil {
 				return nil, err
 			}
 			body := map[string]any{"device_id": devID}
@@ -414,4 +421,27 @@ func scriptBody(a args) (map[string]any, error) {
 		body["parameters"] = v
 	}
 	return body, nil
+}
+
+// requireAICleared refuses to run a script no person has cleared for AI
+// use. The MCP server is an AI-facing interface, so it applies the same
+// gate the dashboard assistant gets server-side. Clearance can only be
+// granted by a person in the dashboard (the API refuses API tokens).
+func (r registrar) requireAICleared(ctx context.Context, scriptID string) error {
+	raw, err := r.do(ctx, "GET", "/api/v1/scripts/"+scriptID, nil, nil)
+	if err != nil {
+		return err
+	}
+	var sc struct {
+		Name      string `json:"name"`
+		AICleared *bool  `json:"ai_cleared"`
+	}
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return fmt.Errorf("read script: %w", err)
+	}
+	if sc.AICleared == nil || !*sc.AICleared {
+		return fmt.Errorf("script %q is not cleared for AI: a person must review it and approve it "+
+			"(dashboard → Scripts → Approve for AI) before it can be run from here", sc.Name)
+	}
+	return nil
 }

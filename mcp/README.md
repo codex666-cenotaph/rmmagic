@@ -117,6 +117,16 @@ permissions; the rest require the matching management permission.
 | `rmm_ack_alert` | `POST /alerts/{id}/ack` | `alerts.manage` |
 | `rmm_list_audit` | `GET /audit` | `audit.read` |
 
+### Cleared for AI
+
+`rmm_dispatch_script` only runs scripts a person has approved for AI use
+(`ai_cleared` on the script). The agent can still write scripts with
+`rmm_create_script` / `rmm_update_script`, but new scripts start
+uncleared, and changing a script's body, language or parameters revokes
+its clearance. Approval happens in the dashboard (Scripts → Approve for
+AI); the API refuses clearance changes made with an API token, so the
+MCP server can never approve its own scripts.
+
 ### Mass-action safeguard
 
 `rmm_dispatch_script` honors the API's blast-radius guard. If a target

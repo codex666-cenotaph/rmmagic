@@ -347,6 +347,12 @@ export interface Script {
   body: string;
   parameters: ScriptParameterDef[];
   version: number;
+  // Cleared for AI: a person approved this script version for use by the
+  // AI assistant / MCP server. Changing body, language or parameters
+  // revokes it.
+  ai_cleared: boolean;
+  ai_cleared_by?: string;
+  ai_cleared_at?: string;
   archived: boolean;
   created_at: string;
   updated_at: string;
@@ -459,6 +465,11 @@ export const updateScript = (
     parameters: ScriptParameterDef[];
   },
 ) => request<unknown>("PATCH", `/scripts/${id}`, body);
+
+// setScriptAIClearance approves (cleared=true) or revokes a script for AI
+// use. Only works from a signed-in dashboard session.
+export const setScriptAIClearance = (id: string, cleared: boolean) =>
+  request<Script>("PUT", `/scripts/${id}/ai-clearance`, { cleared });
 
 export const archiveScript = (id: string) =>
   request<unknown>("DELETE", `/scripts/${id}`);
