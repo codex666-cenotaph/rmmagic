@@ -343,6 +343,8 @@ export interface Script {
   id: string;
   name: string;
   description: string;
+  // Free-text group shown on the Scripts page ("" = uncategorized).
+  category: string;
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
@@ -454,6 +456,7 @@ export const getScript = (id: string) =>
 export const createScript = (body: {
   name: string;
   description: string;
+  category?: string;
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
@@ -464,6 +467,7 @@ export const updateScript = (
   body: {
     name: string;
     description: string;
+    category?: string;
     language: ScriptLanguage;
     body: string;
     parameters: ScriptParameterDef[];

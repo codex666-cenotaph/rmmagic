@@ -372,6 +372,7 @@ func scriptProps() props {
 	return props{
 		"name":        strProp("Short, descriptive script name."),
 		"description": strProp("What the script does (optional)."),
+		"category":    strProp("Category to group the script under, e.g. Diagnostics or Maintenance (optional; omitted on update keeps it)."),
 		"language": map[string]any{
 			"type":        "string",
 			"enum":        []string{"bash", "powershell", "python", "batch"},
@@ -419,6 +420,9 @@ func scriptBody(a args) (map[string]any, error) {
 			return nil, fmt.Errorf("parameters must be an array")
 		}
 		body["parameters"] = v
+	}
+	if v, ok := a["category"].(string); ok {
+		body["category"] = v
 	}
 	return body, nil
 }

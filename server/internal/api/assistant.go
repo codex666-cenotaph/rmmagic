@@ -189,6 +189,8 @@ func scriptProps() map[string]any {
 	return map[string]any{
 		"name":        strProp("Short, descriptive script name."),
 		"description": strProp("What the script does (optional)."),
+		"category": strProp("Category to group the script under, e.g. Diagnostics, Maintenance, Health checks, " +
+			"Docker (optional; reuse an existing category from list_scripts where it fits). Omitted on update keeps it."),
 		"language": map[string]any{"type": "string", "enum": []string{"bash", "powershell", "python", "batch"},
 			"description": "Interpreter: bash, powershell, python or batch."},
 		"body": strProp("Full script source."),
@@ -223,6 +225,9 @@ func scriptToolBody(a map[string]any) ([]byte, error) {
 			return nil, fmt.Errorf("parameters must be an array")
 		}
 		body["parameters"] = v
+	}
+	if v, ok := a["category"].(string); ok {
+		body["category"] = v
 	}
 	return json.Marshal(body)
 }

@@ -20,6 +20,7 @@ type scriptJSON struct {
 	ID          uuid.UUID       `json:"id"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
+	Category    string          `json:"category"`
 	Language    string          `json:"language"`
 	Body        string          `json:"body"`
 	Parameters  json.RawMessage `json:"parameters"`
@@ -49,6 +50,7 @@ func toScriptJSON(s store.Script) scriptJSON {
 		ID:          s.ID,
 		Name:        s.Name,
 		Description: s.Description,
+		Category:    s.Category,
 		Language:    s.Language,
 		Body:        s.Body,
 		Parameters:  params,
@@ -101,16 +103,25 @@ func (s *Server) handleGetScript(w http.ResponseWriter, r *http.Request) {
 }
 
 type scriptBody struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Language    string          `json:"language"`
-	Body        string          `json:"body"`
-	Parameters  json.RawMessage `json:"parameters"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Category groups scripts in the dashboard; nil on update keeps it.
+	Category   *string         `json:"category"`
+	Language   string          `json:"language"`
+	Body       string          `json:"body"`
+	Parameters json.RawMessage `json:"parameters"`
 }
 
 func (b *scriptBody) validate() string {
 	if strings.TrimSpace(b.Name) == "" {
 		return "name is required"
+	}
+	if b.Category != nil {
+		c := strings.Join(strings.Fields(*b.Category), " ")
+		if len([]rune(c)) > 60 {
+			return "category must be at most 60 characters"
+		}
+		b.Category = &c
 	}
 	if !validLanguages[b.Language] {
 		return "language must be bash, powershell, python, or batch"
@@ -143,7 +154,7 @@ func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
 		id, err = store.CreateScript(ctx, tx, p.TenantID, p.UserID,
-			req.Name, req.Description, req.Language, req.Body, req.Parameters)
+			req.Name, req.Description, strOrEmpty(req.Category), req.Language, req.Body, req.Parameters)
 		if err != nil {
 			return err
 		}
@@ -173,7 +184,7 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		if err := store.UpdateScript(ctx, tx, id,
-			req.Name, req.Description, req.Language, req.Body, req.Parameters); err != nil {
+			req.Name, req.Description, req.Category, req.Language, req.Body, req.Parameters); err != nil {
 			return err
 		}
 		return recordAudit(ctx, tx, "script.update", "script", id, map[string]any{"name": req.Name})
@@ -248,4 +259,11 @@ func (s *Server) handleArchiveScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

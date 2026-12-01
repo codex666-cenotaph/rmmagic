@@ -319,3 +319,26 @@ func testAssistantCustomPrompt(t *testing.T, srv *Server, alpha *client) {
 		t.Fatalf("cleared prompt still sent: %v", r["reply"])
 	}
 }
+
+// testScriptCategory: category is stored on create, kept when an update
+// omits it (older clients, the assistant), and changed when sent.
+func testScriptCategory(t *testing.T, alpha *client) {
+	t.Helper()
+	id := alpha.post(t, "/api/v1/scripts", obj{
+		"name": "Disk usage", "category": "  Diagnostics  ", "language": "bash", "body": "df -h",
+	}, 201)["id"].(string)
+	if c := alpha.get(t, "/api/v1/scripts/"+id, 200)["category"]; c != "Diagnostics" {
+		t.Fatalf("category on create = %v", c)
+	}
+	alpha.req(t, "PATCH", "/api/v1/scripts/"+id, obj{"name": "Disk usage", "language": "bash", "body": "df -h /"}, 200)
+	if c := alpha.get(t, "/api/v1/scripts/"+id, 200)["category"]; c != "Diagnostics" {
+		t.Fatalf("category should be kept when omitted, got %v", c)
+	}
+	alpha.req(t, "PATCH", "/api/v1/scripts/"+id, obj{"name": "Disk usage", "category": "Storage", "language": "bash", "body": "df -h /"}, 200)
+	if c := alpha.get(t, "/api/v1/scripts/"+id, 200)["category"]; c != "Storage" {
+		t.Fatalf("category not updated: %v", c)
+	}
+	alpha.post(t, "/api/v1/scripts", obj{
+		"name": "x", "category": strings.Repeat("c", 61), "language": "bash", "body": "true",
+	}, 400)
+}

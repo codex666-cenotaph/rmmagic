@@ -14,6 +14,7 @@ import {
 import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
+import { TrashIcon } from "../components/icons";
 
 type Tab = "stats" | "inventory" | "software" | "health" | "alerts";
 
@@ -131,7 +132,9 @@ export function DeviceDetailPage() {
                 </label>
                 <button
                   type="button"
-                  className="danger"
+                  className="icon-btn icon-danger"
+                  aria-label="Decommission device"
+                  title="Decommission device"
                   disabled={decommissionMut.isPending}
                   onClick={() => {
                     if (
@@ -142,7 +145,7 @@ export function DeviceDetailPage() {
                       decommissionMut.mutate();
                   }}
                 >
-                  Decommission
+                  <TrashIcon />
                 </button>
               </>
             )}

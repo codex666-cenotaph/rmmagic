@@ -1,12 +1,11 @@
 import { useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import {
   compareVersions,
   DeviceStatusBadge,
-  ErrorText,
   fmtRelative,
   HealthBadge,
   EmptyState,
@@ -17,18 +16,11 @@ import { RemoteControlButton } from "../components/RemoteControl";
 
 export function DevicesPage() {
   const { can } = useAuth();
-  const canManage = can("devices.manage");
-  const qc = useQueryClient();
   const [filter, setFilter] = useState("");
   const devices = useQuery({
     queryKey: ["devices"],
     queryFn: api.listDevices,
     refetchInterval: 15_000,
-  });
-
-  const decommissionMut = useMutation({
-    mutationFn: (id: string) => api.decommissionDevice(id),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["devices"] }),
   });
 
   const list = useMemo(
@@ -263,22 +255,6 @@ export function DevicesPage() {
                       <td>
                         <div className="row-actions">
                           <RemoteControlButton device={d} compact />
-                          {canManage && d.status !== "decommissioned" && (
-                            <button
-                              type="button"
-                              className="danger"
-                              onClick={() => {
-                                if (
-                                  confirm(
-                                    `Decommission "${d.hostname}"? The agent will be disconnected and its identity revoked. This cannot be undone.`,
-                                  )
-                                )
-                                  decommissionMut.mutate(d.id);
-                              }}
-                            >
-                              Decommission
-                            </button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -296,7 +272,6 @@ export function DevicesPage() {
           </div>
         </>
       )}
-      <ErrorText error={decommissionMut.error} />
     </div>
   );
 }

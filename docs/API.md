@@ -121,10 +121,10 @@ Install command to display with a new token:
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, language, body, parameters, version, ai_cleared, ai_cleared_by?, ai_cleared_at?, archived, created_at, updated_at}]}` (default list excludes archived) |
-| POST /scripts | scripts.manage | `{name, description?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
+| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, category, language, body, parameters, version, ai_cleared, ai_cleared_by?, ai_cleared_at?, archived, created_at, updated_at}]}` (default list excludes archived) |
+| POST /scripts | scripts.manage | `{name, description?, category?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
 | GET /scripts/{id} | scripts.read | one script object |
-| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
+| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`; omitting `category` keeps it; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
 | PUT /scripts/{id}/ai-clearance | scripts.manage | `{cleared: bool}` → 200 script object. Approves or revokes the script for use by the AI assistant / MCP server. Dashboard sessions only: API tokens and the assistant get 403 |
 | DELETE /scripts/{id} | scripts.manage | 200 (archives; archived scripts cannot be dispatched) |
 | POST /scripts/{id}/dispatch | scripts.execute | see below |
