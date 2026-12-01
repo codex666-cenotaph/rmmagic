@@ -163,11 +163,14 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	tenantID := tn["id"].(string)
 	cmd, spec = nextCommand("provision")
 	p := spec.Parameters
-	if p["NAME"] != "acme" || p["DATA_PATH"] != "/srv/cloud/acme" || p["NC_PORT"] != "8100" ||
-		p["OO_PORT"] != "8200" || p["PUBLIC_HOST"] != "cloud.example.test" {
+	if p["NAME"] != "acme" || p["DATA_PATH"] != "/srv/cloud/acme" || p["VAR_NC_PORT"] != "8100" ||
+		p["VAR_OO_PORT"] != "8200" || p["VAR_DB_PORT"] != "13306" || p["PUBLIC_HOST"] != "cloud.example.test" ||
+		p["VAR_NC_IMAGE"] != "nextcloud:28-apache" || p["ENV_SECRETS"] != "JWT_SECRET" || p["COMPOSE_B64"] == "" ||
+		p["POST_INSTALL_B64"] == "" || p["ADMIN_EMAIL"] != "admin@acme.test" {
 		t.Fatalf("provision params: %v", p)
 	}
-	if p["SECRET_ADMIN_PASSWORD"] != "acme-admin-pass-1" || len(p["SECRET_DB_PASSWORD"]) != 24 || len(p["SECRET_JWT_SECRET"]) != 32 {
+	if p["SECRET_ADMIN_PASSWORD"] != "acme-admin-pass-1" || len(p["SECRET_DB_PASSWORD"]) != 24 ||
+		len(p["SECRET_JWT_SECRET"]) != 32 || len(p["SECRET_DB_ROOT_PASSWORD"]) != 32 {
 		t.Fatal("provision task must carry the tenant secrets to the agent")
 	}
 	if strings.Contains(spec.Body, "acme-admin-pass-1") {
@@ -187,7 +190,7 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		"admin_password": "globex-admin-pass", "server_id": serverID,
 	}, 201)
 	cmd2, spec2 := nextCommand("provision 2")
-	if spec2.Parameters["NC_PORT"] != "8101" || spec2.Parameters["OO_PORT"] != "8201" {
+	if spec2.Parameters["VAR_NC_PORT"] != "8101" || spec2.Parameters["VAR_OO_PORT"] != "8201" {
 		t.Fatalf("second tenant ports: %v", spec2.Parameters)
 	}
 	// Duplicate slug.
@@ -202,8 +205,12 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	if !strings.Contains(detail["provision_log"].(string), "PROVISIONED_OK") || strings.Contains(detail["provision_log"].(string), "CM:") {
 		t.Fatalf("provision log: %q", detail["provision_log"])
 	}
-	if detail["nextcloud_url"] != "http://cloud.example.test:8100" {
-		t.Fatalf("nextcloud_url = %v", detail["nextcloud_url"])
+	if detail["url"] != "http://cloud.example.test:8100" || detail["template_name"] != "Nextcloud + Euro-Office" ||
+		detail["template_outdated"] != false {
+		t.Fatalf("tenant detail: url=%v template=%v outdated=%v", detail["url"], detail["template_name"], detail["template_outdated"])
+	}
+	if ports := detail["ports"].([]any); len(ports) != 3 || ports[1].(map[string]any)["url"] != "http://cloud.example.test:8200" {
+		t.Fatalf("ports = %v", ports)
 	}
 	// Applied tasks no longer hold the secrets at all.
 	var params string
@@ -240,18 +247,25 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	wk := worker.New(appStore, slog.New(slog.NewTextHandler(io.Discard, nil)), gw)
 	wk.Tick(ctx)
 	cmd, spec = nextCommand("health")
-	if !strings.Contains(spec.Parameters["TENANTS"], tenantID+":8100:8200:/srv/cloud/acme") {
-		t.Fatalf("health TENANTS = %q", spec.Parameters["TENANTS"])
+	if !strings.Contains(spec.Parameters["CHECKS"], tenantID+" NC_PORT 8100 /status.php") ||
+		!strings.Contains(spec.Parameters["CHECKS"], tenantID+" OO_PORT 8200 /healthcheck") ||
+		strings.Contains(spec.Parameters["CHECKS"], "DB_PORT") ||
+		!strings.Contains(spec.Parameters["STACKS"], tenantID+" /srv/cloud/acme") {
+		t.Fatalf("health CHECKS = %q STACKS = %q", spec.Parameters["CHECKS"], spec.Parameters["STACKS"])
 	}
-	if strings.Contains(spec.Parameters["TENANTS"], tn2["id"].(string)) {
+	if strings.Contains(spec.Parameters["CHECKS"]+spec.Parameters["STACKS"], tn2["id"].(string)) {
 		t.Fatal("non-running tenants must not be health-checked")
 	}
-	reply(cmd, true, "CM:"+tenantID+".nc=200 0.042\nCM:"+tenantID+".oo=200 0.010\n"+
+	reply(cmd, true, "CM:"+tenantID+".http.NC_PORT=200 0.042\nCM:"+tenantID+".http.OO_PORT=200 0.010\n"+
 		"CM:"+tenantID+".ct=db=running\nCM:"+tenantID+".ct=nextcloud=running\nCM:docker_containers=3\nHEALTH_OK\n")
 	waitFor("health recorded", func() bool {
 		checks := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID+"/health", 200)["checks"].([]any)
-		return len(checks) == 1 && checks[0].(map[string]any)["nextcloud_reachable"] == true &&
-			checks[0].(map[string]any)["db_running"] == true
+		if len(checks) != 1 {
+			return false
+		}
+		c := checks[0].(map[string]any)
+		nc := c["checks"].(map[string]any)["NC_PORT"].(map[string]any)
+		return c["healthy"] == true && nc["ok"] == true && nc["ms"] == float64(42)
 	})
 	// Not re-queued before the interval.
 	wk.Tick(ctx)
@@ -259,6 +273,119 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	if sum["tenants"].(map[string]any)["healthy"] != float64(1) || sum["servers"].(map[string]any)["online"] != float64(1) {
 		t.Fatalf("summary: %v", sum)
 	}
+
+	// --- environment template library ---
+	// Upgrade path: a tenant from before templates (no template) is
+	// attached to the built-in on the next library access.
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET template_id = NULL, template_version = NULL WHERE id = $1`, tn2["id"])
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tn2["id"].(string), 200); d["template_id"] != nil {
+		t.Fatalf("legacy tenant setup: %v", d["template_id"])
+	}
+	lib := alpha.get(t, "/api/v1/cloud/templates", 200)
+	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tn2["id"].(string), 200); d["template_name"] != "Nextcloud + Euro-Office" {
+		t.Fatalf("legacy tenant not attached to the built-in: %v", d["template_name"])
+	}
+	tpls := lib["templates"].([]any)
+	if len(tpls) != 1 || tpls[0].(map[string]any)["builtin_key"] != "nextcloud-eurooffice" ||
+		tpls[0].(map[string]any)["tenant_count"] != float64(2) || len(lib["builtins"].([]any)) < 1 {
+		t.Fatalf("template library: %v", lib)
+	}
+	builtinID := tpls[0].(map[string]any)["id"].(string)
+	webTpl := obj{
+		"slug": "static-web", "name": "Static website", "description": "nginx",
+		"compose":      "services:\n  web:\n    image: ${WEB_IMAGE}\n    ports: [\"${WEB_PORT}:80\"]\n",
+		"post_install": "echo configured $SITE_TITLE\n",
+		"ports":        []obj{{"key": "WEB_PORT", "label": "Website", "base": 8100, "public": true, "health_path": "/"}},
+		"variables": []obj{
+			{"key": "WEB_IMAGE", "label": "Image", "kind": "constant", "type": "image", "default": "nginx:1.27"},
+			{"key": "SITE_TITLE", "label": "Site title", "kind": "input", "type": "text", "required": true},
+			{"key": "API_TOKEN", "label": "API token", "kind": "generated", "length": 16},
+		},
+		"data_dirs": []string{"html"},
+	}
+	alpha.post(t, "/api/v1/cloud/templates", obj{"slug": "bad", "name": "Bad", "compose": "services:\n",
+		"ports": []obj{{"key": "PATH", "base": 9000}}}, 400)
+	webID := alpha.post(t, "/api/v1/cloud/templates", webTpl, 201)["id"].(string)
+	alpha.post(t, "/api/v1/cloud/templates", webTpl, 409) // slug taken
+	// Required input missing / unknown input.
+	alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "site1", "display_name": "Site", "admin_email": "a@site.test",
+		"server_id": serverID, "template_id": webID}, 400)
+	alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "site1", "display_name": "Site", "admin_email": "a@site.test",
+		"server_id": serverID, "template_id": webID, "variables": obj{"SITE_TITLE": "x", "WEB_IMAGE": "evil"}}, 400)
+	webTenant := alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "site1", "display_name": "Site", "admin_email": "a@site.test",
+		"server_id": serverID, "template_id": webID, "variables": obj{"SITE_TITLE": "Hello"}}, 201)
+	webTenantID := webTenant["id"].(string)
+	cmd, spec = nextCommand("provision custom template")
+	p = spec.Parameters
+	// Port 8100 is taken by acme's Nextcloud, 8101 by globex: next free.
+	if p["VAR_WEB_PORT"] != "8102" || p["VAR_SITE_TITLE"] != "Hello" || p["VAR_WEB_IMAGE"] != "nginx:1.27" ||
+		len(p["SECRET_API_TOKEN"]) != 16 || p["DATA_DIRS"] != "html" || p["VAR_NC_PORT"] != "" {
+		t.Fatalf("custom template params: %v", p)
+	}
+	reply(cmd, true, "PROVISIONED_OK\nconfigured Hello\nCM:post_install=ok\nPOST_INSTALL_OK\n")
+	waitFor("site running", func() bool { return tenantStatus(webTenantID) == "running" })
+	sd := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)
+	if sd["url"] != "http://cloud.example.test:8102" || sd["variables"].(map[string]any)["SITE_TITLE"] != "Hello" {
+		t.Fatalf("site detail: %v", sd)
+	}
+	// Editing a template bumps its version: its tenants are outdated
+	// until redeployed, and a redeploy picks up new ports and secrets.
+	webTpl["ports"] = []obj{{"key": "WEB_PORT", "label": "Website", "base": 8100, "public": true},
+		{"key": "ADMIN_PORT", "label": "Admin", "base": 8100}}
+	upd := alpha.req(t, "PUT", "/api/v1/cloud/templates/"+webID, webTpl, 200)
+	if upd["version"] != float64(2) {
+		t.Fatalf("update: %v", upd)
+	}
+	if alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)["template_outdated"] != true {
+		t.Fatal("tenant should be outdated after a template edit")
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+webTenantID+"/action", obj{"action": "redeploy"}, 202)
+	cmd, spec = nextCommand("redeploy custom template")
+	if spec.Parameters["VAR_WEB_PORT"] != "8102" || spec.Parameters["VAR_ADMIN_PORT"] != "8103" ||
+		spec.Parameters["SECRET_API_TOKEN"] != p["SECRET_API_TOKEN"] {
+		t.Fatalf("redeploy params: %v", spec.Parameters)
+	}
+	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("site redeployed", func() bool {
+		d := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)
+		return d["status"] == "running" && d["template_outdated"] == false
+	})
+	// In-use templates can't be deleted; the RMM tenant boundary holds.
+	alpha.req(t, "DELETE", "/api/v1/cloud/templates/"+webID, nil, 409)
+	beta.get(t, "/api/v1/cloud/templates/"+webID, 404)
+	beta.req(t, "PUT", "/api/v1/cloud/templates/"+webID, webTpl, 404)
+	// Beta saved Cloud Settings before templates existed (set up right
+	// after bootstrap): its images and port bases seed the built-in.
+	bl := beta.get(t, "/api/v1/cloud/templates", 200)["templates"].([]any)
+	if len(bl) != 1 || bl[0].(map[string]any)["id"] == builtinID {
+		t.Fatalf("beta's library: %v", bl)
+	}
+	bt := bl[0].(map[string]any)
+	if bt["ports"].([]any)[0].(map[string]any)["base"] != float64(9100) ||
+		bt["variables"].([]any)[0].(map[string]any)["default"] != "nextcloud:29-apache" {
+		t.Fatalf("legacy settings not carried into the built-in: %v", bt)
+	}
+	// Deleting the built-in sticks (it isn't re-seeded).
+	beta.req(t, "DELETE", "/api/v1/cloud/templates/"+bt["id"].(string), nil, 200)
+	if n := len(beta.get(t, "/api/v1/cloud/templates", 200)["templates"].([]any)); n != 0 {
+		t.Fatalf("deleted built-in came back (%d templates)", n)
+	}
+	beta.post(t, "/api/v1/cloud/tenants", obj{"name": "evil2", "display_name": "Evil", "admin_email": "e@evil.test",
+		"server_id": serverID, "template_id": webID}, 404)
+	alpha.post(t, "/api/v1/cloud/tenants/"+webTenantID+"/action", obj{"action": "deprovision"}, 202)
+	cmd, _ = nextCommand("deprovision site")
+	reply(cmd, true, "DEPROVISIONED_OK\n")
+	waitFor("site deprovisioned", func() bool { return tenantStatus(webTenantID) == "deprovisioned" })
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+webTenantID, nil, 200)
+	alpha.req(t, "DELETE", "/api/v1/cloud/templates/"+webID, nil, 200)
+	// A built-in can be re-added from the shipped definition.
+	alpha.post(t, "/api/v1/cloud/templates", obj{"from_builtin": "nextcloud-eurooffice", "slug": "nc-copy",
+		"name": "Nextcloud copy"}, 201)
 
 	// --- cross-tenant isolation ---
 	beta.get(t, "/api/v1/cloud/servers/"+serverID, 404)

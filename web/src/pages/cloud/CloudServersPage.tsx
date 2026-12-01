@@ -111,8 +111,8 @@ export function ServerFormModal({
               className="mono"
             />
             <span className="hint">
-              Where users reach this server's tenants. Used for Nextcloud's trusted domain and the
-              Euro-Office document server URL.
+              Where users reach this server's tenants. Templates get it as PUBLIC_HOST (e.g. for
+              Nextcloud's trusted domain) and tenant links use it.
             </span>
           </label>
           <label>
@@ -212,7 +212,7 @@ export function CloudServersPage() {
     <div>
       <PageHeader
         title="Servers"
-        description="RMM devices that host Nextcloud + Euro-Office tenant stacks. Every task runs through the server's agent."
+        description="RMM devices that host customer environment stacks. Every task runs through the server's agent."
         actions={
           canManage && (
             <button type="button" className="primary" onClick={() => setAdding(true)}>

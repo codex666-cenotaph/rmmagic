@@ -1,0 +1,21 @@
+{
+  "slug": "nextcloud-eurooffice",
+  "name": "Nextcloud + Euro-Office",
+  "description": "Nextcloud file sync and sharing with Euro-Office (OnlyOffice-compatible) document editing and a private MariaDB.",
+  "ports": [
+    {"key": "NC_PORT", "label": "Nextcloud", "base": 8100, "public": true, "health_path": "/status.php"},
+    {"key": "OO_PORT", "label": "Euro-Office", "base": 8200, "public": true, "health_path": "/healthcheck"},
+    {"key": "DB_PORT", "label": "MariaDB (127.0.0.1 only)", "base": 13306, "public": false}
+  ],
+  "variables": [
+    {"key": "NC_IMAGE", "label": "Nextcloud image", "kind": "constant", "type": "image", "default": "nextcloud:28-apache"},
+    {"key": "OO_IMAGE", "label": "Euro-Office DocumentServer image", "kind": "constant", "type": "image", "default": "ghcr.io/euro-office/documentserver:latest"},
+    {"key": "DB_IMAGE", "label": "MariaDB image", "kind": "constant", "type": "image", "default": "mariadb:10.11"},
+    {"key": "ADMIN_PASSWORD", "label": "Nextcloud admin password", "kind": "input", "type": "password", "required": true,
+     "help": "Login \"admin\". Stored encrypted and delivered to the server only inside the provisioning task."},
+    {"key": "DB_PASSWORD", "label": "Database password", "kind": "generated", "length": 24},
+    {"key": "DB_ROOT_PASSWORD", "label": "Database root password", "kind": "generated", "length": 32},
+    {"key": "JWT_SECRET", "label": "Euro-Office JWT secret", "kind": "generated", "length": 32, "env": true}
+  ],
+  "data_dirs": ["nextcloud-data", "db-data", "onlyoffice-data", "logs"]
+}

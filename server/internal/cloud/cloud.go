@@ -1,5 +1,6 @@
-// Package cloud is the CloudManager integration: Nextcloud + Euro-Office
-// tenant stacks hosted on RMM-managed servers.
+// Package cloud is the CloudManager integration: customer environment
+// stacks (Docker Compose, deployed from environment templates) hosted on
+// RMM-managed servers.
 //
 // The standalone CloudManager drove its servers over SSH. Here every
 // host-side operation is a "cloud task": a server-built bash script
@@ -167,13 +168,10 @@ func CleanPath(p string) string {
 
 // --- secrets ---
 
-// Secrets are the per-tenant credentials, sealed at rest with the server
+// Secrets are a tenant's secret values by template variable key
+// (generated secrets and password inputs), sealed at rest with the server
 // master key and sent to the agent only inside the provision task.
-type Secrets struct {
-	DBPassword    string `json:"db_password"`
-	AdminPassword string `json:"admin_password"`
-	JWTSecret     string `json:"jwt_secret"`
-}
+type Secrets map[string]string
 
 func secretsAD(tenantID, cloudTenantID uuid.UUID) []byte {
 	return []byte("cloud-tenant-secrets:" + tenantID.String() + ":" + cloudTenantID.String())
@@ -187,14 +185,28 @@ func SealSecrets(box *secrets.Box, tenantID, cloudTenantID uuid.UUID, s Secrets)
 	return box.Seal(raw, secretsAD(tenantID, cloudTenantID))
 }
 
+// OpenSecrets unseals a tenant's secrets. Tenants created before the
+// template library sealed {db_password, admin_password, jwt_secret}; those
+// are mapped onto the built-in template's keys (the database root
+// password was the database password + "root").
 func OpenSecrets(box *secrets.Box, tenantID, cloudTenantID uuid.UUID, sealed []byte) (Secrets, error) {
-	var s Secrets
 	raw, err := box.Open(sealed, secretsAD(tenantID, cloudTenantID))
 	if err != nil {
-		return s, err
+		return nil, err
 	}
-	err = json.Unmarshal(raw, &s)
-	return s, err
+	s := Secrets{}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, err
+	}
+	if db, ok := s["db_password"]; ok {
+		s = Secrets{
+			"DB_PASSWORD":      db,
+			"DB_ROOT_PASSWORD": db + "root",
+			"ADMIN_PASSWORD":   s["admin_password"],
+			"JWT_SECRET":       s["jwt_secret"],
+		}
+	}
+	return s, nil
 }
 
 const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -211,26 +223,6 @@ func RandomPassword(n int) (string, error) {
 		b[i] = alnum[v.Int64()]
 	}
 	return string(b), nil
-}
-
-// ProvisionParams builds the provision task's parameters. SECRET_* keys
-// are redacted from the jobs API and scrubbed once the task is applied.
-func ProvisionParams(t store.CloudTenant, srv store.CloudServer, set store.CloudSettings, sec Secrets) map[string]string {
-	return map[string]string{
-		"NAME":                  t.Name,
-		"DATA_PATH":             t.DataPath,
-		"PUBLIC_HOST":           srv.PublicHost,
-		"NC_PORT":               fmt.Sprint(t.NextcloudPort),
-		"OO_PORT":               fmt.Sprint(t.OnlyofficePort),
-		"DB_PORT":               fmt.Sprint(t.DBPort),
-		"NC_IMAGE":              set.NextcloudImage,
-		"OO_IMAGE":              set.OnlyofficeImage,
-		"DB_IMAGE":              set.DBImage,
-		"ADMIN_EMAIL":           t.AdminEmail,
-		"SECRET_DB_PASSWORD":    sec.DBPassword,
-		"SECRET_ADMIN_PASSWORD": sec.AdminPassword,
-		"SECRET_JWT_SECRET":     sec.JWTSecret,
-	}
 }
 
 // DataRootFor resolves a server's effective tenant data root.

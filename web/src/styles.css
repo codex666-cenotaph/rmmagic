@@ -4740,3 +4740,28 @@ table.scripts-table tr.group-row:hover {
   font-size: 12px;
   word-break: normal;
 }
+
+/* CloudManager template editor: compact inline-edit grids. */
+.tpl-grid th,
+.tpl-grid td {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.tpl-grid input:not([type="checkbox"]),
+.tpl-grid select {
+  width: auto;
+  min-width: 0;
+  max-width: 150px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+/* Wide sections (template editor grids): full width, text above. */
+.settings-section.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+.settings-section.wide .settings-section-text p {
+  max-width: 760px;
+}
+.settings-section.wide .settings-section-body {
+  max-width: none;
+}

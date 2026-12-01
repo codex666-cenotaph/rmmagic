@@ -28,6 +28,7 @@ import {
   SchedulesIcon,
   ScriptsIcon,
   ServerIcon,
+  TemplateIcon,
   SettingsIcon,
   TenantIcon,
   TokensIcon,
@@ -140,8 +141,8 @@ const NAV: NavGroup[] = [
   },
 ];
 
-// CloudManager's own sidebar: hosted Nextcloud + Euro-Office tenants on
-// RMM-managed servers.
+// CloudManager's own sidebar: customer environments (from the template
+// library) hosted on RMM-managed servers.
 const CLOUD_NAV: NavGroup[] = [
   {
     title: "Overview",
@@ -152,6 +153,7 @@ const CLOUD_NAV: NavGroup[] = [
     items: [
       { to: "/cloud/servers", label: "Servers", icon: ServerIcon },
       { to: "/cloud/tenants", label: "Tenants", icon: TenantIcon },
+      { to: "/cloud/templates", label: "Templates", icon: TemplateIcon },
     ],
   },
   {

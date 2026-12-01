@@ -31,9 +31,16 @@ func (e errCloudConflict) Error() string { return e.msg }
 
 func writeCloudError(w http.ResponseWriter, err error) {
 	var c errCloudConflict
+	var de cloud.DeployError
 	switch {
 	case errors.As(err, &c):
 		writeError(w, http.StatusConflict, c.msg)
+	case errors.As(err, &de):
+		writeError(w, http.StatusConflict, de.Msg)
+	case errors.Is(err, store.ErrNoFreePort):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, store.ErrTemplateInUse):
+		writeError(w, http.StatusConflict, "the template is used by tenants; move or delete them first")
 	case errors.Is(err, cloud.ErrServerUnavailable), errors.Is(err, cloud.ErrUnsupportedOS):
 		writeError(w, http.StatusConflict, err.Error())
 	case isUniqueViolation(err):
@@ -98,17 +105,22 @@ func toCloudServerJSON(cs store.CloudServer, set store.CloudSettings, tenants in
 }
 
 type cloudTenantJSON struct {
-	ID               uuid.UUID                `json:"id"`
-	ServerID         uuid.UUID                `json:"server_id"`
-	ServerName       string                   `json:"server_name"`
-	Name             string                   `json:"name"`
-	DisplayName      string                   `json:"display_name"`
-	AdminEmail       string                   `json:"admin_email"`
-	NextcloudPort    int                      `json:"nextcloud_port"`
-	OnlyofficePort   int                      `json:"onlyoffice_port"`
-	DBPort           int                      `json:"db_port"`
-	NextcloudURL     string                   `json:"nextcloud_url"`
-	OnlyofficeURL    string                   `json:"onlyoffice_url"`
+	ID          uuid.UUID `json:"id"`
+	ServerID    uuid.UUID `json:"server_id"`
+	ServerName  string    `json:"server_name"`
+	Name        string    `json:"name"`
+	DisplayName string    `json:"display_name"`
+	AdminEmail  string    `json:"admin_email"`
+	// Environment template the tenant is deployed from.
+	TemplateID   *uuid.UUID `json:"template_id"`
+	TemplateName *string    `json:"template_name"`
+	// Version last deployed; outdated when the template changed since.
+	TemplateVersion  *int               `json:"template_version"`
+	TemplateOutdated bool               `json:"template_outdated"`
+	Variables        map[string]string  `json:"variables"`
+	Ports            []cloud.TenantPort `json:"ports"`
+	// Main URL: the template's first public port.
+	URL              *string                  `json:"url"`
 	DataPath         string                   `json:"data_path"`
 	Status           string                   `json:"status"`
 	ProvisionLog     string                   `json:"provision_log"`
@@ -122,18 +134,50 @@ type cloudTenantJSON struct {
 	UpdatedAt        time.Time                `json:"updated_at"`
 }
 
-func toCloudTenantJSON(t store.CloudTenant, publicHost string, h *store.CloudTenantHealth) cloudTenantJSON {
-	return cloudTenantJSON{
+func toCloudTenantJSON(t store.CloudTenant, publicHost string, spec *cloud.TemplateSpec, h *store.CloudTenantHealth) cloudTenantJSON {
+	out := cloudTenantJSON{
 		ID: t.ID, ServerID: t.ServerID, ServerName: t.ServerName, Name: t.Name,
 		DisplayName: t.DisplayName, AdminEmail: t.AdminEmail,
-		NextcloudPort: t.NextcloudPort, OnlyofficePort: t.OnlyofficePort, DBPort: t.DBPort,
-		NextcloudURL:  fmt.Sprintf("http://%s:%d", publicHost, t.NextcloudPort),
-		OnlyofficeURL: fmt.Sprintf("http://%s:%d", publicHost, t.OnlyofficePort),
-		DataPath:      t.DataPath, Status: t.Status, ProvisionLog: t.ProvisionLog, LastError: t.LastError,
+		TemplateID: t.TemplateID, TemplateName: t.TemplateName, TemplateVersion: t.TemplateVersion,
+		TemplateOutdated: t.TemplateVersion != nil && t.TemplateCurrentVersion != nil &&
+			*t.TemplateVersion != *t.TemplateCurrentVersion,
+		Variables: t.Variables, Ports: cloud.TenantPorts(spec, t.Ports, publicHost),
+		DataPath: t.DataPath, Status: t.Status, ProvisionLog: t.ProvisionLog, LastError: t.LastError,
 		MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 		ActiveTaskID: t.ActiveJobID, ActiveTaskStatus: t.ActiveJobState, Health: h,
 		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
+	for _, p := range out.Ports {
+		if p.URL != "" {
+			u := p.URL
+			out.URL = &u
+			break
+		}
+	}
+	return out
+}
+
+// cloudTemplateSpecs loads every template's spec, for presenting tenants.
+func cloudTemplateSpecs(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]*cloud.TemplateSpec, error) {
+	list, err := store.ListCloudTemplates(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]*cloud.TemplateSpec{}
+	for _, st := range list {
+		if t, err := cloud.FromStore(st); err == nil {
+			spec := t.TemplateSpec
+			out[st.ID] = &spec
+		}
+	}
+	return out, nil
+}
+
+func specFor(specs map[uuid.UUID]*cloud.TemplateSpec, t store.CloudTenant) *cloud.TemplateSpec {
+	if t.TemplateID == nil {
+		return nil
+	}
+	return specs[*t.TemplateID]
 }
 
 type cloudTaskJSON struct {
@@ -302,7 +346,7 @@ func (s *Server) handleCloudSummary(w http.ResponseWriter, r *http.Request) {
 			case "running":
 				tenants["running"]++
 				if h, ok := latest[t.ID]; ok {
-					if h.NextcloudReachable {
+					if h.Healthy {
 						tenants["healthy"]++
 					} else {
 						tenants["unhealthy"]++
@@ -800,6 +844,10 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
+		specs, err := cloudTemplateSpecs(ctx, tx)
+		if err != nil {
+			return err
+		}
 		for _, t := range tenants {
 			host, ok := hosts[t.ServerID]
 			if !ok {
@@ -809,7 +857,7 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 			if v, ok := latest[t.ID]; ok {
 				h = &v
 			}
-			j := toCloudTenantJSON(t, host, h)
+			j := toCloudTenantJSON(t, host, specFor(specs, t), h)
 			j.ProvisionLog = "" // detail endpoint only
 			out = append(out, j)
 		}
@@ -843,7 +891,11 @@ func (s *Server) handleGetCloudTenant(w http.ResponseWriter, r *http.Request) {
 		if v, ok := latest[t.ID]; ok {
 			h = &v
 		}
-		out = toCloudTenantJSON(t, cs.PublicHost, h)
+		specs, err := cloudTemplateSpecs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out = toCloudTenantJSON(t, cs.PublicHost, specFor(specs, t), h)
 		return nil
 	})
 	if err != nil {
@@ -854,9 +906,16 @@ func (s *Server) handleGetCloudTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 type createCloudTenantReq struct {
-	Name          string    `json:"name"`
-	DisplayName   string    `json:"display_name"`
-	AdminEmail    string    `json:"admin_email"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	AdminEmail  string `json:"admin_email"`
+	// TemplateID picks the environment template; empty = the built-in
+	// Nextcloud + Euro-Office template.
+	TemplateID *uuid.UUID `json:"template_id"`
+	// Values for the template's input variables, by key.
+	Variables map[string]string `json:"variables"`
+	// AdminPassword is shorthand for variables.ADMIN_PASSWORD (the
+	// pre-template API).
 	AdminPassword string    `json:"admin_password"`
 	ServerID      uuid.UUID `json:"server_id"`
 	MaxUsers      int       `json:"max_users"`
@@ -873,16 +932,8 @@ func (req *createCloudTenantReq) validate() string {
 	if req.DisplayName == "" || len(req.DisplayName) > 256 {
 		return "display name is required"
 	}
-	if !cloud.EmailRe.MatchString(req.AdminEmail) || len(req.AdminEmail) > 256 {
+	if !cloud.EmailRe.MatchString(req.AdminEmail) || len(req.AdminEmail) > 256 || strings.ContainsAny(req.AdminEmail, `'\`) {
 		return "a valid admin email is required"
-	}
-	if len(req.AdminPassword) < 10 || len(req.AdminPassword) > 128 {
-		return "admin password must be 10-128 characters"
-	}
-	for _, c := range req.AdminPassword {
-		if c < 0x20 || c == 0x7f {
-			return "admin password must not contain control characters"
-		}
 	}
 	if req.ServerID == uuid.Nil {
 		return "server_id is required"
@@ -895,6 +946,9 @@ func (req *createCloudTenantReq) validate() string {
 	}
 	if req.MaxUsers < 1 || req.MaxUsers > 100000 || req.StorageGB < 1 || req.StorageGB > 1000000 {
 		return "max_users and storage_gb must be positive"
+	}
+	if len(req.Variables) > 100 {
+		return "too many variables"
 	}
 	return ""
 }
@@ -910,63 +964,91 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	dbPass, err := cloud.RandomPassword(24)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	jwt, err := cloud.RandomPassword(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	sec := cloud.Secrets{DBPassword: dbPass, AdminPassword: req.AdminPassword, JWTSecret: jwt}
 	ctID := uuid.New()
 	var task cloud.Task
-	err = s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, req.ServerID)
 		if err != nil {
 			return err
 		}
-		if err := store.LockCloudServer(ctx, tx, cs.ID); err != nil {
+		if err := cloud.EnsureBuiltinTemplates(ctx, tx, p.TenantID); err != nil {
+			return err
+		}
+		var st store.CloudTemplate
+		if req.TemplateID != nil {
+			st, err = store.GetCloudTemplate(ctx, tx, *req.TemplateID)
+			if errors.Is(err, store.ErrNotFound) {
+				return errBadRequest{"unknown template"}
+			}
+		} else {
+			st, err = store.GetCloudTemplateByBuiltin(ctx, tx, cloud.BuiltinNextcloud)
+			if errors.Is(err, store.ErrNotFound) {
+				return errBadRequest{"template_id is required"}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		tpl, err := cloud.FromStore(st)
+		if err != nil {
+			return err
+		}
+		inputs := map[string]string{}
+		for k, v := range req.Variables {
+			inputs[k] = v
+		}
+		if req.AdminPassword != "" {
+			if v, ok := tpl.Var("ADMIN_PASSWORD"); ok && v.Kind == cloud.VarInput {
+				if _, set := inputs["ADMIN_PASSWORD"]; !set {
+					inputs["ADMIN_PASSWORD"] = req.AdminPassword
+				}
+			}
+		}
+		vals, sec, err := tpl.ResolveInputs(inputs)
+		if err != nil {
+			return errBadRequest{err.Error()}
+		}
+		sealed, err := cloud.SealSecrets(s.Box, p.TenantID, ctID, cloud.Secrets(sec))
+		if err != nil {
 			return err
 		}
 		set, err := store.GetCloudSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
-		nc, oo, db, err := store.NextCloudPorts(ctx, tx, cs.ID, set)
-		if err != nil {
-			return err
-		}
-		sealed, err := cloud.SealSecrets(s.Box, p.TenantID, ctID, sec)
-		if err != nil {
-			return err
-		}
 		nt := store.NewCloudTenant{
-			ID: ctID, ServerID: cs.ID, Name: req.Name, DisplayName: req.DisplayName,
-			AdminEmail: req.AdminEmail, NextcloudPort: nc, OnlyofficePort: oo, DBPort: db,
+			ID: ctID, ServerID: cs.ID, TemplateID: st.ID, Name: req.Name, DisplayName: req.DisplayName,
+			AdminEmail: req.AdminEmail, Variables: vals,
 			SecretsSealed: sealed, DataPath: cloud.DataRootFor(cs, set) + "/" + req.Name,
 			MaxUsers: req.MaxUsers, StorageGB: req.StorageGB,
 		}
 		if err := store.CreateCloudTenant(ctx, tx, p.TenantID, nt); err != nil {
 			return err
 		}
-		t, err := store.GetCloudTenant(ctx, tx, ctID)
+		t, err := store.GetCloudTenantForUpdate(ctx, tx, ctID)
 		if err != nil {
 			return err
 		}
-		task, err = cloud.CreateTask(ctx, tx, p.TenantID, cs, &ctID, cloud.ActionProvision,
-			cloud.ProvisionParams(t, cs, set, sec), userIDPtr(p), 0)
+		params, err := cloud.PrepareProvision(ctx, tx, s.Box, p.TenantID, t, cs)
+		if err != nil {
+			return err
+		}
+		task, err = cloud.CreateTask(ctx, tx, p.TenantID, cs, &ctID, cloud.ActionProvision, params, userIDPtr(p), 0)
 		if err != nil {
 			return err
 		}
 		if err := store.SetCloudTenantTask(ctx, tx, ctID, task.JobID, "provisioning"); err != nil {
 			return err
 		}
+		ports := map[string]string{}
+		for k, v := range params {
+			if strings.HasPrefix(k, "VAR_") && strings.HasSuffix(k, "_PORT") {
+				ports[strings.TrimPrefix(k, "VAR_")] = v
+			}
+		}
 		return recordAudit(ctx, tx, "cloud.tenant.create", "cloud_tenant", ctID,
 			map[string]any{"name": req.Name, "server": cs.Name, "job_id": task.JobID,
-				"nextcloud_port": nc, "onlyoffice_port": oo})
+				"template": st.Slug, "template_version": st.Version, "ports": ports})
 	})
 	if s.writeCloudTxError(w, err) {
 		return
@@ -1025,17 +1107,19 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 		if t.Status == "deprovisioned" && req.Action != "redeploy" {
 			return errCloudConflict{"tenant is deprovisioned; redeploy it or delete the record"}
 		}
-		set, err := store.GetCloudSettings(ctx, tx)
-		if err != nil {
-			return err
-		}
 		params := map[string]string{"NAME": t.Name, "DATA_PATH": t.DataPath}
 		if action == cloud.ActionProvision {
-			sec, err := cloud.OpenSecrets(s.Box, p.TenantID, t.ID, t.SecretsSealed)
-			if err != nil {
+			if err := cloud.EnsureBuiltinTemplates(ctx, tx, p.TenantID); err != nil {
 				return err
 			}
-			params = cloud.ProvisionParams(t, cs, set, sec)
+			if t.TemplateID == nil { // attached just now
+				if t, err = store.GetCloudTenantForUpdate(ctx, tx, t.ID); err != nil {
+					return err
+				}
+			}
+			if params, err = cloud.PrepareProvision(ctx, tx, s.Box, p.TenantID, t, cs); err != nil {
+				return err
+			}
 		}
 		task, err = cloud.CreateTask(ctx, tx, p.TenantID, cs, &t.ID, action, params, userIDPtr(p), 0)
 		if err != nil {
@@ -1044,8 +1128,11 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 		if err := store.SetCloudTenantTask(ctx, tx, t.ID, task.JobID, transitional); err != nil {
 			return err
 		}
-		return recordAudit(ctx, tx, "cloud.tenant."+req.Action, "cloud_tenant", t.ID,
-			map[string]any{"name": t.Name, "server": cs.Name, "job_id": task.JobID})
+		detail := map[string]any{"name": t.Name, "server": cs.Name, "job_id": task.JobID}
+		if t.TemplateName != nil {
+			detail["template"] = *t.TemplateName
+		}
+		return recordAudit(ctx, tx, "cloud.tenant."+req.Action, "cloud_tenant", t.ID, detail)
 	})
 	if s.writeCloudTxError(w, err) {
 		return
@@ -1151,13 +1238,6 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 	case !cloud.ValidDataRoot(req.TenantDataRoot):
 		writeError(w, http.StatusBadRequest, "tenant_data_root must be an absolute path like /opt/cloudmanager/tenants")
 		return
-	case !cloud.ImageRe.MatchString(req.NextcloudImage), !cloud.ImageRe.MatchString(req.OnlyofficeImage),
-		!cloud.ImageRe.MatchString(req.DBImage):
-		writeError(w, http.StatusBadRequest, "images must be plain image references like nextcloud:28-apache")
-		return
-	case !validPortBase(req.NextcloudPortBase), !validPortBase(req.OnlyofficePortBase), !validPortBase(req.DBPortBase):
-		writeError(w, http.StatusBadRequest, "port bases must be between 1024 and 65000")
-		return
 	case req.HealthIntervalS < 60 || req.HealthIntervalS > 86400:
 		writeError(w, http.StatusBadRequest, "health_interval_s must be between 60 and 86400")
 		return
@@ -1171,8 +1251,7 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 			return err
 		}
 		return recordAudit(ctx, tx, "cloud.settings.update", "tenant", p.TenantID,
-			map[string]any{"tenant_data_root": req.TenantDataRoot, "nextcloud_image": req.NextcloudImage,
-				"onlyoffice_image": req.OnlyofficeImage, "db_image": req.DBImage})
+			map[string]any{"tenant_data_root": req.TenantDataRoot, "health_interval_s": req.HealthIntervalS})
 	})
 	if errors.Is(err, auth.ErrForbidden) {
 		writeError(w, http.StatusForbidden, "forbidden")
@@ -1184,5 +1263,3 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
-func validPortBase(n int) bool { return n >= 1024 && n <= 65000 }

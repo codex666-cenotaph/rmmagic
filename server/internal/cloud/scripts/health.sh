@@ -1,19 +1,23 @@
 # health: per-tenant HTTP + container checks, run on the server itself so
 # the control plane never needs network reach into the tenant ports.
-# TENANTS is a space-separated list of id:nextcloud_port:onlyoffice_port:data_path.
+# CHECKS: one "id key port path" line per HTTP check (from the template's
+#         ports with a health path).
+# STACKS: one "id data_path" line per tenant, for container state.
 DR=$(param DATA_ROOT)
 check() { # url -> "code seconds"
 	curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 5 "$1" 2>/dev/null || echo "000 0"
 }
-for entry in $(param TENANTS); do
-	IFS=: read -r id ncp oop path <<<"$entry"
-	cm "$id.nc" "$(check "http://127.0.0.1:$ncp/status.php")"
-	cm "$id.oo" "$(check "http://127.0.0.1:$oop/healthcheck")"
+while read -r id key port path; do
+	[ -n "${id:-}" ] || continue
+	cm "$id.http.$key" "$(check "http://127.0.0.1:$port$path")"
+done <<<"$(param CHECKS)"
+while read -r id path; do
+	[ -n "${id:-}" ] || continue
 	if [ -d "$path" ]; then
 		(cd "$path" && docker compose ps -a --format '{{.Service}}={{.State}}' 2>/dev/null) |
 			while IFS= read -r line; do cm "$id.ct" "$line"; done
 	fi
-done
+done <<<"$(param STACKS)"
 if command -v docker >/dev/null 2>&1; then
 	cm docker_containers "$(docker ps -q 2>/dev/null | wc -l)"
 fi

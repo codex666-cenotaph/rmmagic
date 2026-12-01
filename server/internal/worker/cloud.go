@@ -30,6 +30,9 @@ const (
 //   - prune old health history.
 func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		if err := cloud.EnsureBuiltinTemplates(ctx, tx, tenantID); err != nil {
+			return fmt.Errorf("seed templates: %w", err)
+		}
 		cmds, err := store.ListUnappliedFinishedCloudTasks(ctx, tx, cloudApplyBatch)
 		if err != nil {
 			return err
@@ -56,6 +59,16 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 			return err
 		}
 		interval := time.Duration(set.HealthIntervalS) * time.Second
+		templates := map[uuid.UUID]cloud.Template{}
+		stored, err := store.ListCloudTemplates(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, st := range stored {
+			if t, err := cloud.FromStore(st); err == nil {
+				templates[st.ID] = t
+			}
+		}
 		for _, cs := range servers {
 			if cs.DeviceStatus != "active" || cs.DeviceOS != "linux" {
 				continue
@@ -70,13 +83,19 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 			if err != nil {
 				return err
 			}
-			var entries []string
+			var checks, stacks []string
 			for _, t := range tenants {
-				if t.Status == "running" {
-					entries = append(entries, fmt.Sprintf("%s:%d:%d:%s", t.ID, t.NextcloudPort, t.OnlyofficePort, t.DataPath))
+				if t.Status != "running" {
+					continue
+				}
+				stacks = append(stacks, fmt.Sprintf("%s %s", t.ID, t.DataPath))
+				if t.TemplateID != nil {
+					if tpl, ok := templates[*t.TemplateID]; ok {
+						checks = append(checks, cloud.HealthChecks(t.ID, tpl.TemplateSpec, t.Ports)...)
+					}
 				}
 			}
-			if len(entries) == 0 {
+			if len(stacks) == 0 {
 				continue
 			}
 			pending, err := store.HasPendingCloudTask(ctx, tx, cs.ID, cloud.ActionHealth)
@@ -87,7 +106,8 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 				continue
 			}
 			params := map[string]string{
-				"TENANTS":   strings.Join(entries, " "),
+				"CHECKS":    strings.Join(checks, "\n"),
+				"STACKS":    strings.Join(stacks, "\n"),
 				"DATA_ROOT": cloud.DataRootFor(cs, set),
 			}
 			t, err := cloud.CreateTask(ctx, tx, tenantID, cs, nil, cloud.ActionHealth, params, nil, interval)

@@ -64,8 +64,18 @@ func TestAPIIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bootstrap.Run(ctx, priv, bootstrap.Input{
-		TenantName: "MSP Beta", Slug: "beta", Email: "owner@beta.test", Password: "beta-owner-pass-12"}); err != nil {
+	tenantB, err := bootstrap.Run(ctx, priv, bootstrap.Input{
+		TenantName: "MSP Beta", Slug: "beta", Email: "owner@beta.test", Password: "beta-owner-pass-12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Beta configured CloudManager images/ports before environment
+	// templates existed; testCloudFlow checks they seed its built-in.
+	if err := priv.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO cloud_settings (tenant_id, nextcloud_image, nextcloud_port_base)
+			VALUES ($1, 'nextcloud:29-apache', 9100)`, tenantB)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	_ = tenantA

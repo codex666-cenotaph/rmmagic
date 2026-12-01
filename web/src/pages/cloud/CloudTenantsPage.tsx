@@ -6,7 +6,7 @@ import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
 import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "../../components/ui";
 import { MetricCard } from "../DeviceDetailPage";
-import { TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
+import { primaryCheck, TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
 
 function useTenantActions() {
   const qc = useQueryClient();
@@ -67,7 +67,9 @@ function TenantActions({ t, onOpen }: { t: api.CloudTenant; onOpen?: () => void 
               "redeploy",
               t.status === "deprovisioned"
                 ? `Provision ${t.display_name} again on ${t.server_name}?`
-                : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials.`,
+                : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials${
+                    t.template_outdated ? `, using the latest version of ${t.template_name}` : ""
+                  }.`,
             )
           }
         >
@@ -128,7 +130,7 @@ export function TenantTable({
             <tr>
               <th>Tenant</th>
               {showServer && <th>Server</th>}
-              <th>Nextcloud</th>
+              <th>Environment</th>
               <th>Status</th>
               <th>Health</th>
               <th>Updated</th>
@@ -151,15 +153,31 @@ export function TenantTable({
                     <Link to={`/cloud/servers/${t.server_id}`}>{t.server_name}</Link>
                   </td>
                 )}
-                <td className="mono" style={{ fontSize: 12.5 }}>
-                  {t.status === "running" ? (
-                    <a href={t.nextcloud_url} target="_blank" rel="noreferrer">
-                      :{t.nextcloud_port}
-                    </a>
-                  ) : (
-                    <span className="muted">:{t.nextcloud_port}</span>
-                  )}
-                  <span className="muted"> · office :{t.onlyoffice_port}</span>
+                <td style={{ fontSize: 12.5 }}>
+                  <div>
+                    {t.template_name ?? <span className="muted">no template</span>}
+                    {t.template_outdated && (
+                      <span className="badge badge-warn" style={{ marginLeft: 6 }} title="The template changed since this tenant was deployed. Redeploy to apply.">
+                        update
+                      </span>
+                    )}
+                  </div>
+                  <div className="mono muted">
+                    {t.ports
+                      .filter((p) => p.public)
+                      .map((p, i) => (
+                        <span key={p.key}>
+                          {i > 0 && " · "}
+                          {t.status === "running" && p.url ? (
+                            <a href={p.url} target="_blank" rel="noreferrer" title={p.label}>
+                              :{p.port}
+                            </a>
+                          ) : (
+                            <span title={p.label}>:{p.port}</span>
+                          )}
+                        </span>
+                      ))}
+                  </div>
                 </td>
                 <td>
                   <TenantStatusBadge tenant={t} />
@@ -193,27 +211,40 @@ export function TenantTable({
 function ProvisionModal({
   servers,
   initialServer,
+  initialTemplate,
   onClose,
   onDone,
 }: {
   servers: api.CloudServer[];
   initialServer: string;
+  initialTemplate: string;
   onClose: () => void;
   onDone: (id: string) => void;
 }) {
   const usable = servers.filter((s) => s.status !== "decommissioned");
+  const templates = useQuery({ queryKey: ["cloud-templates"], queryFn: api.listCloudTemplates });
+  const templateList = templates.data?.templates ?? [];
   const [form, setForm] = useState({
     name: "",
     display_name: "",
     admin_email: "",
-    admin_password: "",
+    template_id: initialTemplate,
     server_id: initialServer || usable[0]?.id || "",
     max_users: 50,
     storage_gb: 100,
   });
+  const [vars, setVars] = useState<Record<string, string>>({});
+  // Default to the first template once the library has loaded.
+  const templateId = form.template_id || templateList[0]?.id || "";
+  const tpl = templateList.find((t) => t.id === templateId);
+  const inputs = (tpl?.variables ?? []).filter((v) => v.kind === "input");
   const set = (k: keyof typeof form, v: string | number) => setForm((f) => ({ ...f, [k]: v }));
   const create = useMutation({
-    mutationFn: () => api.createCloudTenant(form),
+    mutationFn: () => {
+      const variables: Record<string, string> = {};
+      for (const v of inputs) if (vars[v.key] !== undefined && vars[v.key] !== "") variables[v.key] = vars[v.key];
+      return api.createCloudTenant({ ...form, template_id: templateId, variables });
+    },
     onSuccess: (r) => onDone(r.id),
   });
   const srv = usable.find((s) => s.id === form.server_id);
@@ -256,6 +287,26 @@ function ProvisionModal({
           <span className="hint">Lowercase letters, digits and dashes; names the containers and folder.</span>
         </label>
         <label>
+          Environment template
+          <select
+            value={templateId}
+            required
+            onChange={(e) => {
+              set("template_id", e.target.value);
+              setVars({});
+            }}
+          >
+            {templates.isLoading && <option value="">Loading…</option>}
+            {!templates.isLoading && templateList.length === 0 && <option value="">No templates</option>}
+            {templateList.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          {tpl?.description && <span className="hint">{tpl.description}</span>}
+        </label>
+        <label>
           Server
           <select value={form.server_id} required onChange={(e) => set("server_id", e.target.value)}>
             {usable.length === 0 && <option value="">No cloud servers</option>}
@@ -272,7 +323,7 @@ function ProvisionModal({
           )}
         </label>
         <fieldset>
-          <legend>Nextcloud admin</legend>
+          <legend>Customer admin</legend>
           <label>
             Admin email
             <input
@@ -282,21 +333,16 @@ function ProvisionModal({
               placeholder="admin@acme.com"
               onChange={(e) => set("admin_email", e.target.value)}
             />
+            <span className="hint">Available to the template as ADMIN_EMAIL.</span>
           </label>
-          <label>
-            Admin password
-            <input
-              type="password"
-              required
-              minLength={10}
-              autoComplete="new-password"
-              value={form.admin_password}
-              onChange={(e) => set("admin_password", e.target.value)}
+          {inputs.map((v) => (
+            <TemplateInput
+              key={v.key}
+              v={v}
+              value={vars[v.key] ?? ""}
+              onChange={(val) => setVars((cur) => ({ ...cur, [v.key]: val }))}
             />
-            <span className="hint">
-              Login "admin". Stored encrypted and delivered to the server only inside the provisioning task.
-            </span>
-          </label>
+          ))}
         </fieldset>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <label>
@@ -318,17 +364,52 @@ function ProvisionModal({
             />
           </label>
         </div>
-        <ErrorText error={create.error} />
+        <ErrorText error={create.error || templates.error} />
         <div className="form-actions">
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={create.isPending || !form.server_id}>
+          <button type="submit" className="primary" disabled={create.isPending || !form.server_id || !templateId}>
             Provision
           </button>
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** One input variable of a template, rendered by its type. */
+function TemplateInput({
+  v,
+  value,
+  onChange,
+}: {
+  v: api.CloudTemplateVar;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const type =
+    v.type === "password" ? "password" : v.type === "email" ? "email" : v.type === "number" ? "number" : "text";
+  return (
+    <label>
+      {v.label}
+      {!v.required && <span className="muted"> (optional)</span>}
+      <input
+        type={type}
+        className={v.type === "image" ? "mono" : undefined}
+        required={v.required && !v.default}
+        minLength={v.type === "password" ? 10 : undefined}
+        autoComplete={v.type === "password" ? "new-password" : undefined}
+        placeholder={v.default ?? ""}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {(v.help || v.type === "password") && (
+        <span className="hint">
+          {v.help || "Stored encrypted and delivered to the server only inside the provisioning task."}
+        </span>
+      )}
+    </label>
   );
 }
 
@@ -383,22 +464,38 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                     </td>
                   </tr>
                   <tr>
-                    <th>Nextcloud</th>
-                    <td className="mono">
-                      <a href={t.nextcloud_url} target="_blank" rel="noreferrer">
-                        {t.nextcloud_url}
-                      </a>
+                    <th>Template</th>
+                    <td>
+                      {t.template_id ? (
+                        <Link to={`/cloud/templates/${t.template_id}`} onClick={onClose}>
+                          {t.template_name}
+                        </Link>
+                      ) : (
+                        <span className="muted">none</span>
+                      )}
+                      {t.template_version != null && <span className="muted"> · v{t.template_version}</span>}
+                      {t.template_outdated && (
+                        <span className="badge badge-warn" style={{ marginLeft: 6 }}>
+                          template changed — redeploy to apply
+                        </span>
+                      )}
                     </td>
                   </tr>
-                  <tr>
-                    <th>Euro-Office</th>
-                    <td className="mono">{t.onlyoffice_url}</td>
-                  </tr>
+                  {t.ports
+                    .filter((p) => p.public)
+                    .map((p) => (
+                      <tr key={p.key}>
+                        <th>{p.label}</th>
+                        <td className="mono">
+                          <a href={p.url} target="_blank" rel="noreferrer">
+                            {p.url}
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
                   <tr>
                     <th>Admin</th>
-                    <td>
-                      admin · {t.admin_email}
-                    </td>
+                    <td>{t.admin_email}</td>
                   </tr>
                   <tr>
                     <th>Server</th>
@@ -415,9 +512,21 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                   <tr>
                     <th>Ports</th>
                     <td className="mono">
-                      nextcloud {t.nextcloud_port} · office {t.onlyoffice_port} · db 127.0.0.1:{t.db_port}
+                      {t.ports.map((p) => `${p.key} ${p.port}`).join(" · ") || "—"}
                     </td>
                   </tr>
+                  {Object.keys(t.variables ?? {}).length > 0 && (
+                    <tr>
+                      <th>Settings</th>
+                      <td className="mono" style={{ fontSize: 12.5 }}>
+                        {Object.entries(t.variables).map(([k, v]) => (
+                          <div key={k}>
+                            {k}={v}
+                          </div>
+                        ))}
+                      </td>
+                    </tr>
+                  )}
                   <tr>
                     <th>Plan</th>
                     <td>
@@ -468,36 +577,45 @@ function TenantHealth({ tenant }: { tenant: api.CloudTenant }) {
       </p>
     );
   const last = checks[checks.length - 1];
-  const up = checks.filter((c) => c.nextcloud_reachable).length;
-  const nc = checks.map((c) => c.nextcloud_response_ms ?? 0);
+  const up = checks.filter((c) => c.healthy).length;
+  const primary = primaryCheck(tenant, last);
+  const series = checks.map((c) => {
+    const p = primaryCheck(tenant, c);
+    return p?.ms ?? 0;
+  });
   return (
     <div style={{ display: "grid", gap: 14 }}>
       <div className="stat-grid" style={{ marginBottom: 0 }}>
         <StatCard
-          label="Uptime (6h)"
+          label="Healthy (6h)"
           value={`${((up / checks.length) * 100).toFixed(0)}%`}
           sub={`${checks.length} checks`}
           tone={up === checks.length ? "ok" : "warn"}
         />
-        <StatCard
-          label="Nextcloud"
-          value={last.nextcloud_reachable ? `${last.nextcloud_response_ms ?? "—"} ms` : "down"}
-          tone={last.nextcloud_reachable ? "ok" : "error"}
-        />
-        <StatCard
-          label="Euro-Office"
-          value={last.onlyoffice_reachable ? `${last.onlyoffice_response_ms ?? "—"} ms` : "down"}
-          tone={last.onlyoffice_reachable ? "ok" : "error"}
-        />
+        {tenant.ports
+          .filter((p) => last.checks?.[p.key])
+          .map((p) => {
+            const c = last.checks[p.key];
+            return (
+              <StatCard
+                key={p.key}
+                label={p.label}
+                value={c.ok ? `${c.ms ?? "—"} ms` : "down"}
+                tone={c.ok ? "ok" : "error"}
+              />
+            );
+          })}
       </div>
-      <MetricCard
-        title="Nextcloud response time"
-        current={`${last.nextcloud_response_ms ?? "—"} ms`}
-        values={nc}
-        yMin={0}
-        yMax={Math.max(...nc, 100)}
-        color="var(--accent)"
-      />
+      {primary && (
+        <MetricCard
+          title={`${primary.label} response time`}
+          current={`${primary.ms ?? "—"} ms`}
+          values={series}
+          yMin={0}
+          yMax={Math.max(...series, 100)}
+          color="var(--accent)"
+        />
+      )}
       <table className="kv-table">
         <tbody>
           {Object.entries(last.containers_status ?? {}).map(([svc, state]) => (
@@ -542,7 +660,10 @@ export function CloudTenantsPage() {
       (t) =>
         (!statusFilter || t.status === statusFilter) &&
         (!q ||
-          [t.display_name, t.name, t.server_name, t.admin_email].join(" ").toLowerCase().includes(q)),
+          [t.display_name, t.name, t.server_name, t.admin_email, t.template_name ?? ""]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)),
     );
   }, [list, filter, statusFilter]);
 
@@ -550,7 +671,7 @@ export function CloudTenantsPage() {
   if (tenants.error) return <ErrorText error={tenants.error} />;
 
   const running = list.filter((t) => t.status === "running");
-  const healthy = running.filter((t) => t.health?.nextcloud_reachable).length;
+  const healthy = running.filter((t) => t.health?.healthy).length;
   const busy = list.filter((t) => TENANT_BUSY.includes(t.status)).length;
   const errors = list.filter((t) => t.status === "error").length;
   const serverList = servers.data?.servers ?? [];
@@ -562,7 +683,7 @@ export function CloudTenantsPage() {
     <div>
       <PageHeader
         title="Tenants"
-        description="Nextcloud + Euro-Office stacks, one per customer, provisioned through each server's RMM agent."
+        description="Customer environments, each deployed from a template in the library, provisioned through each server's RMM agent."
         actions={
           canManage && (
             <button type="button" className="primary" onClick={openProvision} disabled={serverList.length === 0}>
@@ -588,8 +709,9 @@ export function CloudTenantsPage() {
             ))
           }
         >
-          A tenant is a Nextcloud instance with Euro-Office document editing and its own MariaDB,
-          running as a Docker Compose stack on one of your cloud servers.
+          A tenant is one customer's environment — for example Nextcloud with Euro-Office — deployed
+          from an <Link to="/cloud/templates">environment template</Link> as a Docker Compose stack on
+          one of your cloud servers.
         </EmptyState>
       ) : (
         <>
@@ -608,7 +730,7 @@ export function CloudTenantsPage() {
             <input
               type="search"
               className="filter-input"
-              placeholder="Search tenant, server, email…"
+              placeholder="Search tenant, server, template, email…"
               aria-label="Filter tenants"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
@@ -633,6 +755,7 @@ export function CloudTenantsPage() {
         <ProvisionModal
           servers={serverList}
           initialServer={params.get("server") ?? ""}
+          initialTemplate={params.get("template") ?? ""}
           onClose={clearParams}
           onDone={(id) => {
             void qc.invalidateQueries({ queryKey: ["cloud-tenants"] });

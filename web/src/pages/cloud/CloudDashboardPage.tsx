@@ -5,6 +5,7 @@ import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { CloudIcon, ServerIcon, TenantIcon } from "../../components/icons";
 import { ErrorText } from "../../components/ui";
+import { unhealthyDetail } from "./common";
 import { LoadSpikeCharts } from "./LoadSpikeCharts";
 
 const ChevronRight = () => (
@@ -97,11 +98,11 @@ export function CloudDashboardPage() {
           to: `/cloud/tenants?focus=${t.id}`,
           tone: "var(--red)",
         });
-      else if (t.status === "running" && t.health && !t.health.nextcloud_reachable)
+      else if (t.status === "running" && t.health && !t.health.healthy)
         out.push({
           key: `t-down-${t.id}`,
-          title: `${t.display_name} is unreachable`,
-          sub: `Nextcloud on ${t.server_name}:${t.nextcloud_port} isn't answering`,
+          title: `${t.display_name} is unhealthy`,
+          sub: unhealthyDetail(t),
           to: `/cloud/tenants?focus=${t.id}`,
           tone: "var(--red)",
         });

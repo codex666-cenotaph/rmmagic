@@ -1377,8 +1377,9 @@ export const listAudit = (params: { limit?: number; before?: string }) => {
 };
 
 // ---- CloudManager ----
-// Nextcloud + Euro-Office tenants hosted on RMM-managed servers. Every
-// host-side operation is a cloud task: a job run by the server's agent.
+// Customer environments (deployed from environment templates) hosted on
+// RMM-managed servers. Every host-side operation is a cloud task: a job
+// run by the server's agent.
 
 export type CloudServerStatus = "online" | "offline" | "decommissioned";
 
@@ -1432,12 +1433,19 @@ export type CloudTenantStatus =
 
 export interface CloudHealthCheck {
   time: string;
-  nextcloud_reachable: boolean;
-  nextcloud_response_ms: number | null;
-  onlyoffice_reachable: boolean;
-  onlyoffice_response_ms: number | null;
-  db_running: boolean;
+  /** Every HTTP check answered 200 and no container is down. */
+  healthy: boolean;
+  /** HTTP checks by template port key. */
+  checks: Record<string, { ok: boolean; ms: number | null }>;
   containers_status: Record<string, string> | null;
+}
+
+export interface CloudTenantPort {
+  key: string;
+  label: string;
+  port: number;
+  public: boolean;
+  url?: string;
 }
 
 export interface CloudTenant {
@@ -1447,11 +1455,17 @@ export interface CloudTenant {
   name: string;
   display_name: string;
   admin_email: string;
-  nextcloud_port: number;
-  onlyoffice_port: number;
-  db_port: number;
-  nextcloud_url: string;
-  onlyoffice_url: string;
+  template_id: string | null;
+  template_name: string | null;
+  /** Template version last deployed. */
+  template_version: number | null;
+  /** The template changed since the last deploy (redeploy to apply). */
+  template_outdated: boolean;
+  /** Non-secret input values. */
+  variables: Record<string, string>;
+  ports: CloudTenantPort[];
+  /** Main URL: the template's first public port. */
+  url: string | null;
   data_path: string;
   status: CloudTenantStatus;
   provision_log: string;
@@ -1463,6 +1477,56 @@ export interface CloudTenant {
   health: CloudHealthCheck | null;
   created_at: string;
   updated_at: string;
+}
+
+// Environment templates: compose stack + ports + variables + hook.
+export type CloudVarKind = "input" | "constant" | "generated";
+export type CloudVarType = "text" | "email" | "password" | "number" | "image";
+
+export interface CloudTemplateVar {
+  key: string;
+  label: string;
+  kind: CloudVarKind;
+  type?: CloudVarType;
+  default?: string;
+  required?: boolean;
+  /** Generated secret length. */
+  length?: number;
+  /** Secret also written to .env for ${KEY} use. */
+  env?: boolean;
+  help?: string;
+}
+
+export interface CloudTemplatePort {
+  key: string;
+  label: string;
+  base: number;
+  public?: boolean;
+  health_path?: string;
+}
+
+export interface CloudTemplateDef {
+  slug: string;
+  name: string;
+  description: string;
+  compose: string;
+  post_install: string;
+  variables: CloudTemplateVar[];
+  ports: CloudTemplatePort[];
+  data_dirs: string[];
+}
+
+export interface CloudTemplate extends CloudTemplateDef {
+  id: string;
+  builtin_key: string | null;
+  version: number;
+  tenant_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudBuiltinTemplate extends CloudTemplateDef {
+  key: string;
 }
 
 export type CloudTaskAction =
@@ -1493,12 +1557,6 @@ export interface CloudTask {
 
 export interface CloudSettings {
   tenant_data_root: string;
-  nextcloud_image: string;
-  onlyoffice_image: string;
-  db_image: string;
-  nextcloud_port_base: number;
-  onlyoffice_port_base: number;
-  db_port_base: number;
   health_interval_s: number;
   updated_at?: string;
 }
@@ -1571,7 +1629,9 @@ export const createCloudTenant = (body: {
   name: string;
   display_name: string;
   admin_email: string;
-  admin_password: string;
+  template_id: string;
+  /** Values for the template's input variables. */
+  variables: Record<string, string>;
   server_id: string;
   max_users: number;
   storage_gb: number;
@@ -1583,6 +1643,17 @@ export const deleteCloudTenant = (id: string, force = false) =>
   request<{ ok: true }>("DELETE", `/cloud/tenants/${id}${force ? "?force=true" : ""}`);
 export const getCloudTenantHealth = (id: string, hours = 6) =>
   request<{ checks: CloudHealthCheck[] }>("GET", `/cloud/tenants/${id}/health?hours=${hours}`);
+
+export const listCloudTemplates = () =>
+  request<{ templates: CloudTemplate[]; builtins: CloudBuiltinTemplate[] }>("GET", "/cloud/templates");
+export const getCloudTemplate = (id: string) =>
+  request<CloudTemplate>("GET", `/cloud/templates/${id}`);
+export const createCloudTemplate = (body: CloudTemplateDef | { from_builtin: string; slug?: string; name?: string }) =>
+  request<{ id: string }>("POST", "/cloud/templates", body);
+export const updateCloudTemplate = (id: string, body: CloudTemplateDef) =>
+  request<{ ok: true; version: number }>("PUT", `/cloud/templates/${id}`, body);
+export const deleteCloudTemplate = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/templates/${id}`);
 
 export const getCloudSettings = () =>
   request<{ settings: CloudSettings; defaults: CloudSettings }>("GET", "/cloud/settings");

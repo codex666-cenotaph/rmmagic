@@ -1,0 +1,358 @@
+package cloud
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+)
+
+// --- store conversion ---
+
+// FromStore turns a stored template into its definition.
+func FromStore(st store.CloudTemplate) (Template, error) {
+	t := Template{Slug: st.Slug, Name: st.Name, Description: st.Description,
+		TemplateSpec: TemplateSpec{Compose: st.Compose, PostInstall: st.PostInstall, DataDirs: st.DataDirs}}
+	if err := json.Unmarshal(st.Variables, &t.Variables); err != nil {
+		return t, fmt.Errorf("template %s variables: %w", st.Slug, err)
+	}
+	if err := json.Unmarshal(st.Ports, &t.Ports); err != nil {
+		return t, fmt.Errorf("template %s ports: %w", st.Slug, err)
+	}
+	if t.Variables == nil {
+		t.Variables = []TemplateVar{}
+	}
+	if t.Ports == nil {
+		t.Ports = []TemplatePort{}
+	}
+	if t.DataDirs == nil {
+		t.DataDirs = []string{}
+	}
+	return t, nil
+}
+
+// ToStore turns a validated definition into a store input.
+func ToStore(t Template, builtinKey *string) (store.CloudTemplateInput, error) {
+	vars, err := json.Marshal(t.Variables)
+	if err != nil {
+		return store.CloudTemplateInput{}, err
+	}
+	ports, err := json.Marshal(t.Ports)
+	if err != nil {
+		return store.CloudTemplateInput{}, err
+	}
+	return store.CloudTemplateInput{
+		Slug: t.Slug, Name: t.Name, Description: t.Description, BuiltinKey: builtinKey,
+		Compose: t.Compose, PostInstall: t.PostInstall, Variables: vars, Ports: ports, DataDirs: t.DataDirs,
+	}, nil
+}
+
+// --- built-in seeding ---
+
+// EnsureBuiltinTemplates seeds the built-in templates into an RMM
+// tenant's library (once per built-in: a deleted one stays deleted) and
+// attaches tenants created before templates existed to the built-in
+// Nextcloud + Euro-Office template. Cheap when there is nothing to do;
+// called by the worker and by the template/tenant handlers.
+func EnsureBuiltinTemplates(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	for _, b := range builtins {
+		claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			continue
+		}
+		t := cloneTemplate(b.Template)
+		if b.Key == BuiltinNextcloud {
+			if err := applyLegacySettings(ctx, tx, &t); err != nil {
+				return err
+			}
+		}
+		if free, err := store.CloudTemplateSlugFree(ctx, tx, t.Slug); err != nil {
+			return err
+		} else if !free {
+			continue // an MSP template already uses the slug: leave it be
+		}
+		key := b.Key
+		in, err := ToStore(t, &key)
+		if err != nil {
+			return err
+		}
+		if _, err := store.CreateCloudTemplate(ctx, tx, tenantID, in); err != nil {
+			return err
+		}
+	}
+	legacy, err := store.HasLegacyCloudTenants(ctx, tx)
+	if err != nil || !legacy {
+		return err
+	}
+	tpl, err := store.GetCloudTemplateByBuiltin(ctx, tx, BuiltinNextcloud)
+	if errors.Is(err, store.ErrNotFound) {
+		// Deleted before the backfill ran: restore it for these tenants.
+		t, _ := BuiltinByKey(BuiltinNextcloud)
+		if err := applyLegacySettings(ctx, tx, &t.Template); err != nil {
+			return err
+		}
+		t.Slug = uniqueSlug(ctx, tx, t.Slug)
+		key := BuiltinNextcloud
+		in, err := ToStore(t.Template, &key)
+		if err != nil {
+			return err
+		}
+		id, err := store.CreateCloudTemplate(ctx, tx, tenantID, in)
+		if err != nil {
+			return err
+		}
+		tpl.ID = id
+	} else if err != nil {
+		return err
+	}
+	_, err = store.AttachLegacyCloudTenants(ctx, tx, tpl.ID)
+	return err
+}
+
+func uniqueSlug(ctx context.Context, tx pgx.Tx, slug string) string {
+	for i := 2; i < 100; i++ {
+		if free, err := store.CloudTemplateSlugFree(ctx, tx, slug); err == nil && free {
+			return slug
+		}
+		slug = fmt.Sprintf("%s-%d", strings.TrimSuffix(slug, fmt.Sprintf("-%d", i-1)), i)
+	}
+	return slug
+}
+
+// applyLegacySettings carries the images and port bases an MSP set in
+// Cloud Settings (before templates) into the built-in template.
+func applyLegacySettings(ctx context.Context, tx pgx.Tx, t *Template) error {
+	images, err := store.LegacyCloudImages(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i, v := range t.Variables {
+		if img := images[v.Key]; img != "" && ImageRe.MatchString(img) {
+			t.Variables[i].Default = img
+		}
+	}
+	bases, err := store.LegacyCloudPortBases(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for i, p := range t.Ports {
+		if b := bases[p.Key]; b >= 1024 && b <= 65000 {
+			t.Ports[i].Base = b
+		}
+	}
+	return nil
+}
+
+// --- secrets ---
+
+// FillSecrets generates any generated secret the template defines that
+// the tenant doesn't have yet (a new tenant, or a template that gained a
+// secret), and checks required password inputs are present. changed
+// reports whether secrets must be re-sealed.
+func FillSecrets(spec TemplateSpec, sec Secrets) (out Secrets, changed bool, err error) {
+	out = Secrets{}
+	for k, v := range sec {
+		out[k] = v
+	}
+	for _, v := range spec.Variables {
+		if !v.Secret() || out[v.Key] != "" {
+			continue
+		}
+		switch {
+		case v.Kind == VarGenerated:
+			pw, err := RandomPassword(v.Length)
+			if err != nil {
+				return nil, false, err
+			}
+			out[v.Key] = pw
+			changed = true
+		case v.Required:
+			return nil, false, DeployError{fmt.Sprintf("the template requires %s, which this tenant doesn't have", v.Label)}
+		}
+	}
+	return out, changed, nil
+}
+
+// --- deploy ---
+
+// DeployError is a user-facing reason a tenant can't be deployed from
+// its template as it stands (e.g. the template gained a required input).
+type DeployError struct{ Msg string }
+
+func (e DeployError) Error() string { return e.Msg }
+
+// ErrTemplateMissing is returned for a tenant without a template.
+var ErrTemplateMissing = DeployError{"the tenant has no environment template"}
+
+// PrepareProvision gets a tenant ready for a (re)deploy from its
+// template's current version: allocates ports the tenant doesn't have
+// yet, generates missing secrets, records the deployed version and
+// returns the provision task's parameters. Callers lock the tenant row.
+func PrepareProvision(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
+	t store.CloudTenant, cs store.CloudServer) (map[string]string, error) {
+	if t.TemplateID == nil {
+		return nil, ErrTemplateMissing
+	}
+	st, err := store.GetCloudTemplate(ctx, tx, *t.TemplateID)
+	if err != nil {
+		return nil, err
+	}
+	tpl, err := FromStore(st)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.LockCloudServer(ctx, tx, cs.ID); err != nil {
+		return nil, err
+	}
+	reqs := make([]store.PortRequest, len(tpl.Ports))
+	for i, p := range tpl.Ports {
+		reqs[i] = store.PortRequest{Key: p.Key, Base: p.Base}
+	}
+	ports, err := store.AllocateCloudPorts(ctx, tx, tenantID, cs.ID, t.ID, t.Ports, reqs)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := OpenSecrets(box, tenantID, t.ID, t.SecretsSealed)
+	if err != nil {
+		return nil, err
+	}
+	sec, changed, err := FillSecrets(tpl.TemplateSpec, sec)
+	if err != nil {
+		return nil, err
+	}
+	var sealed []byte
+	if changed {
+		if sealed, err = SealSecrets(box, tenantID, t.ID, sec); err != nil {
+			return nil, err
+		}
+	}
+	if err := store.SetCloudTenantDeployed(ctx, tx, t.ID, st.Version, sealed); err != nil {
+		return nil, err
+	}
+	return ProvisionParams(t, cs, tpl.TemplateSpec, ports, sec)
+}
+
+// ProvisionParams builds the provision task's parameters. Ports,
+// constants and inputs travel as VAR_<KEY>; secrets as SECRET_<KEY>, which
+// are redacted from the jobs API and scrubbed once the task is applied.
+func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSpec,
+	ports map[string]int, sec Secrets) (map[string]string, error) {
+	p := map[string]string{
+		"NAME":        t.Name,
+		"DATA_PATH":   t.DataPath,
+		"PUBLIC_HOST": srv.PublicHost,
+		"ADMIN_EMAIL": t.AdminEmail,
+		"COMPOSE_B64": base64.StdEncoding.EncodeToString([]byte(spec.Compose)),
+		"DATA_DIRS":   strings.Join(spec.DataDirs, " "),
+	}
+	if strings.TrimSpace(spec.PostInstall) != "" {
+		p["POST_INSTALL_B64"] = base64.StdEncoding.EncodeToString([]byte(spec.PostInstall))
+	}
+	for _, port := range spec.Ports {
+		n, ok := ports[port.Key]
+		if !ok {
+			return nil, fmt.Errorf("no port allocated for %s", port.Key)
+		}
+		p["VAR_"+port.Key] = fmt.Sprint(n)
+	}
+	var envSecrets []string
+	for _, v := range spec.Variables {
+		switch {
+		case v.Secret():
+			val := sec[v.Key]
+			if val == "" {
+				if v.Required {
+					return nil, fmt.Errorf("missing secret %s", v.Label)
+				}
+				continue
+			}
+			p["SECRET_"+v.Key] = val
+			if v.Env {
+				envSecrets = append(envSecrets, v.Key)
+			}
+		case v.Kind == VarConstant:
+			p["VAR_"+v.Key] = v.Default
+		default: // input
+			val, ok := t.Variables[v.Key]
+			if !ok || val == "" {
+				val = v.Default
+			}
+			if val == "" && v.Required {
+				return nil, DeployError{fmt.Sprintf("the template requires %s, which this tenant doesn't have", v.Label)}
+			}
+			p["VAR_"+v.Key] = val
+		}
+	}
+	sort.Strings(envSecrets)
+	p["ENV_SECRETS"] = strings.Join(envSecrets, " ")
+	return p, nil
+}
+
+// --- presentation ---
+
+// TenantPort is an allocated port with its template metadata.
+type TenantPort struct {
+	Key    string `json:"key"`
+	Label  string `json:"label"`
+	Port   int    `json:"port"`
+	Public bool   `json:"public"`
+	URL    string `json:"url,omitempty"`
+}
+
+// TenantPorts lists a tenant's ports in template order (ports the
+// template no longer defines are listed last, by key).
+func TenantPorts(spec *TemplateSpec, ports map[string]int, publicHost string) []TenantPort {
+	out := []TenantPort{}
+	seen := map[string]bool{}
+	if spec != nil {
+		for _, p := range spec.Ports {
+			n, ok := ports[p.Key]
+			if !ok {
+				continue
+			}
+			seen[p.Key] = true
+			tp := TenantPort{Key: p.Key, Label: p.Label, Port: n, Public: p.Public}
+			if p.Public {
+				tp.URL = fmt.Sprintf("http://%s:%d", publicHost, n)
+			}
+			out = append(out, tp)
+		}
+	}
+	var rest []string
+	for k := range ports {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	for _, k := range rest {
+		out = append(out, TenantPort{Key: k, Label: k, Port: ports[k]})
+	}
+	return out
+}
+
+// HealthChecks returns the "id key port path" lines the health sweep
+// runs for a tenant: one per template port with a health path.
+func HealthChecks(id uuid.UUID, spec TemplateSpec, ports map[string]int) []string {
+	var out []string
+	for _, p := range spec.Ports {
+		n, ok := ports[p.Key]
+		if !ok || p.HealthPath == "" {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s %d %s", id, p.Key, n, p.HealthPath))
+	}
+	return out
+}

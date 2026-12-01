@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { ErrorText, PageHeader } from "../../components/ui";
@@ -38,7 +39,7 @@ export function CloudSettingsPage() {
     <div>
       <PageHeader
         title="Cloud Settings"
-        description="Defaults for newly provisioned tenants. Existing stacks pick up image changes on their next redeploy."
+        description="Where tenant stacks live and how often they are checked."
       />
       <form onSubmit={submit}>
         <fieldset disabled={!canManage} style={{ border: 0, padding: 0, margin: 0 }}>
@@ -68,58 +69,17 @@ export function CloudSettingsPage() {
 
           <section className="settings-section">
             <div className="settings-section-text">
-              <h2>Images</h2>
+              <h2>Images &amp; ports</h2>
               <p>
-                Container images for each tenant stack. Euro-Office is an AGPL fork of OnlyOffice
-                DocumentServer, compatible with the Nextcloud ONLYOFFICE connector.
+                Container images, port ranges and everything else about a stack are defined per
+                environment template.
               </p>
             </div>
             <div className="card settings-section-body">
-              <div className="form">
-              <label>
-                Nextcloud
-                <input className="mono" value={form.nextcloud_image} onChange={(e) => set("nextcloud_image", e.target.value)} />
-              </label>
-              <label>
-                Euro-Office DocumentServer
-                <input className="mono" value={form.onlyoffice_image} onChange={(e) => set("onlyoffice_image", e.target.value)} />
-              </label>
-              <label>
-                MariaDB
-                <input className="mono" value={form.db_image} onChange={(e) => set("db_image", e.target.value)} />
-              </label>
-              </div>
-            </div>
-          </section>
-
-          <section className="settings-section">
-            <div className="settings-section-text">
-              <h2>Ports</h2>
-              <p>
-                Each tenant gets the next free port on its server, counting up from these bases. MariaDB
-                is bound to 127.0.0.1 only.
+              <p style={{ margin: 0 }}>
+                Edit them in the <Link to="/cloud/templates">template library</Link>. Each tenant gets the
+                next free port on its server, counting up from its template's port bases.
               </p>
-            </div>
-            <div className="card settings-section-body">
-              <div className="form">
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12 }}>
-                <label>
-                  Nextcloud
-                  <input type="number" min={1024} max={65000} value={form.nextcloud_port_base}
-                    onChange={(e) => set("nextcloud_port_base", Number(e.target.value))} />
-                </label>
-                <label>
-                  Euro-Office
-                  <input type="number" min={1024} max={65000} value={form.onlyoffice_port_base}
-                    onChange={(e) => set("onlyoffice_port_base", Number(e.target.value))} />
-                </label>
-                <label>
-                  MariaDB
-                  <input type="number" min={1024} max={65000} value={form.db_port_base}
-                    onChange={(e) => set("db_port_base", Number(e.target.value))} />
-                </label>
-              </div>
-              </div>
             </div>
           </section>
 
@@ -127,8 +87,8 @@ export function CloudSettingsPage() {
             <div className="settings-section-text">
               <h2>Health checks</h2>
               <p>
-                How often each server's agent checks its running tenants (Nextcloud status, Euro-Office
-                health and container state). Every sweep is a job on the server.
+                How often each server's agent checks its running tenants (each template port's health
+                path and the stack's container state). Every sweep is a job on the server.
               </p>
             </div>
             <div className="card settings-section-body">

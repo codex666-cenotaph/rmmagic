@@ -349,11 +349,12 @@ Results are read via `GET /devices/{id}/health`.
 
 ## CloudManager
 
-Nextcloud + Euro-Office (OnlyOffice-compatible) tenant stacks hosted on
-RMM-managed Linux servers. A **cloud server** is an enrolled device; a
-**cloud tenant** is one customer's Docker Compose stack (MariaDB +
-Nextcloud + Euro-Office) on it. Not to be confused with the RMM tenant
-(your MSP account), which owns all of these rows.
+Customer environments hosted on RMM-managed Linux servers. A **cloud
+server** is an enrolled device; a **cloud tenant** is one customer's
+Docker Compose stack on it, deployed from an **environment template**
+in the library (e.g. the built-in Nextcloud + Euro-Office template).
+Not to be confused with the RMM tenant (your MSP account), which owns
+all of these rows.
 
 Every host-side operation is a **cloud task**: a server-built bash
 script delivered as a `cloud_task` job to the server's agent and run as
@@ -381,24 +382,49 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 | GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
 | GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
 | GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
-| POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, admin_password, server_id, max_users?, storage_gb?}` → `201 {id, task_id}`; allocates the next free ports on the server and queues provisioning |
+| POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, server_id, template_id?, variables?, max_users?, storage_gb?}` → `201 {id, task_id}`; `variables` holds the template's input values by key; without `template_id` the built-in Nextcloud + Euro-Office template is used (and `admin_password` is accepted as shorthand for `variables.ADMIN_PASSWORD`). Allocates the template's ports (next free port on the server from each base) and queues provisioning |
 | GET /cloud/tenants/{id} | cloud.read | includes `provision_log` |
-| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|deprovision}`; 409 while another task for the tenant is in flight |
+| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|deprovision}`; 409 while another task for the tenant is in flight. `redeploy` uses the template's current version: new ports are allocated and new generated secrets created |
 | DELETE /cloud/tenants/{id}?force= | cloud.manage | needs `deprovisioned` status unless `force=true` (leftovers: server cleanup) |
 | GET /cloud/tenants/{id}/health?hours= | cloud.read | `{checks: [...]}` (1–72h) |
+| GET /cloud/templates | cloud.read | `{templates: [...], builtins: [...]}`; seeds the built-in templates on first use |
+| POST /cloud/templates | cloud.manage (tenant-wide) | a template (below), or `{from_builtin, slug?, name?}` → `201 {id}` |
+| GET /cloud/templates/{id} | cloud.read | |
+| PUT /cloud/templates/{id} | cloud.manage (tenant-wide) | full template; bumps `version` (tenants show `template_outdated` until redeployed) |
+| DELETE /cloud/templates/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
 | GET /cloud/settings | cloud.read | `{settings, defaults}` |
-| PUT /cloud/settings | cloud.manage (tenant-wide) | data root, images, port bases, `health_interval_s` |
+| PUT /cloud/settings | cloud.manage (tenant-wide) | `tenant_data_root`, `health_interval_s` |
+
+A template is `{slug, name, description, compose, post_install, ports,
+variables, data_dirs}`:
+
+- `compose`: the `docker-compose.yml`, referencing `${KEY}` for every
+  port and variable plus `${TENANT}`, `${PUBLIC_HOST}`, `${ADMIN_EMAIL}`.
+- `ports`: `[{key, label, base, public?, health_path?}]` — a host port per
+  tenant; public ports become tenant links, `health_path` is fetched by
+  the health sweep.
+- `variables`: `[{key, label, kind, type?, default?, required?, length?, env?, help?}]`
+  with `kind` `input` (asked per tenant), `constant` (template-wide, e.g.
+  an image) or `generated` (random secret per tenant); `type` is `text`,
+  `email`, `number`, `image` or `password` (inputs only). Secrets
+  (generated and password inputs) are written to `secrets/<key>` for
+  Docker secrets, and to `.env` only with `env: true`.
+- `data_dirs`: folders created in the tenant folder before start-up.
+- `post_install`: optional bash run as root in the tenant folder after
+  `docker compose up` on every (re)deploy, with every key and secret in
+  its environment; a non-zero exit leaves the tenant running with a
+  warning.
 
 Tenant statuses: `provisioning`/`starting`/`stopping`/`deprovisioning`
 while a task runs, then `running`/`stopped`/`deprovisioned`, or `error`
-with `last_error`. Tenant credentials (admin password, DB password,
-Euro-Office JWT secret) are sealed with the master key and sent to the
-server only inside provision tasks; on the server they live in
-`<data_path>/secrets/` (mode 600) and are consumed through Docker
-secrets. The worker queues one health task per server with running
-tenants every `health_interval_s` (Nextcloud `/status.php`, Euro-Office
-`/healthcheck` and container state, checked on the server itself) and
-keeps 72h of history.
+with `last_error`. Tenant secrets are sealed with the master key and
+sent to the server only inside provision tasks (as `SECRET_*`
+parameters, redacted from the jobs API and scrubbed once applied); on
+the server they live in `<data_path>/secrets/` (mode 600). The worker
+queues one health task per server with running tenants every
+`health_interval_s` (each template port's `health_path` and container
+state, checked on the server itself) and keeps 72h of history; a check
+is `{time, healthy, checks: {KEY: {ok, ms}}, containers_status}`.
 
 ## AI assistant
 

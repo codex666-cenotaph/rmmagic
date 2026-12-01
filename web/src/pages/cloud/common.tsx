@@ -50,10 +50,49 @@ export function TenantHealthBadge({ tenant }: { tenant: api.CloudTenant }) {
   if (tenant.status !== "running") return <span className="muted">—</span>;
   const h = tenant.health;
   if (!h) return <span className="badge">no checks yet</span>;
-  if (h.nextcloud_reachable && h.onlyoffice_reachable)
-    return <span className="badge badge-ok">healthy</span>;
-  if (h.nextcloud_reachable) return <span className="badge badge-warn">office down</span>;
-  return <span className="badge badge-crit">unreachable</span>;
+  if (h.healthy) return <span className="badge badge-ok">healthy</span>;
+  const checks = Object.values(h.checks ?? {});
+  const up = checks.filter((c) => c.ok).length;
+  if (checks.length > 0 && up === 0)
+    return (
+      <span className="badge badge-crit" title={unhealthyDetail(tenant)}>
+        unreachable
+      </span>
+    );
+  return (
+    <span className="badge badge-warn" title={unhealthyDetail(tenant)}>
+      degraded
+    </span>
+  );
+}
+
+/** What's wrong with a tenant per its latest check, e.g.
+ * "Euro-Office (:8200) not answering · db exited". */
+export function unhealthyDetail(t: api.CloudTenant): string {
+  const h = t.health;
+  if (!h) return "";
+  const parts: string[] = [];
+  for (const [key, c] of Object.entries(h.checks ?? {})) {
+    if (c.ok) continue;
+    const port = t.ports.find((p) => p.key === key);
+    parts.push(`${port?.label ?? key}${port ? ` (:${port.port})` : ""} not answering`);
+  }
+  for (const [svc, state] of Object.entries(h.containers_status ?? {}))
+    if (state !== "running") parts.push(`${svc} ${state}`);
+  return parts.join(" · ") || "unhealthy";
+}
+
+/** Primary latency of a check: the first port that has one. */
+export function primaryCheck(
+  t: api.CloudTenant,
+  h: api.CloudHealthCheck,
+): { label: string; ok: boolean; ms: number | null } | null {
+  for (const p of t.ports) {
+    const c = h.checks?.[p.key];
+    if (c) return { label: p.label, ok: c.ok, ms: c.ms };
+  }
+  const first = Object.entries(h.checks ?? {})[0];
+  return first ? { label: first[0], ok: first[1].ok, ms: first[1].ms } : null;
 }
 
 /** Horizontal usage bar, colored by threshold. */

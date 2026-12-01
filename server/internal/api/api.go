@@ -212,7 +212,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/channels/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdateChannel},
 		{Method: "DELETE", Pattern: "/api/v1/channels/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeleteChannel},
 
-		// CloudManager: Nextcloud/Euro-Office tenants on RMM-managed servers.
+		// CloudManager: customer environments (from templates) on RMM-managed servers.
 		// Host-side work runs as cloud tasks through the device's agent.
 		{Method: "GET", Pattern: "/api/v1/cloud/summary", Perm: auth.PermCloudRead, Handler: s.handleCloudSummary},
 		{Method: "GET", Pattern: "/api/v1/cloud/servers", Perm: auth.PermCloudRead, Handler: s.handleListCloudServers},
@@ -231,6 +231,11 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/action", Perm: auth.PermCloudManage, Handler: s.handleCloudTenantAction},
 		{Method: "DELETE", Pattern: "/api/v1/cloud/tenants/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTenant},
 		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/health", Perm: auth.PermCloudRead, Handler: s.handleCloudTenantHealth},
+		{Method: "GET", Pattern: "/api/v1/cloud/templates", Perm: auth.PermCloudRead, Handler: s.handleListCloudTemplates},
+		{Method: "POST", Pattern: "/api/v1/cloud/templates", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudTemplate},
+		{Method: "GET", Pattern: "/api/v1/cloud/templates/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudTemplate},
+		{Method: "PUT", Pattern: "/api/v1/cloud/templates/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudTemplate},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/templates/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTemplate},
 		{Method: "GET", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudRead, Handler: s.handleGetCloudSettings},
 		{Method: "PUT", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudSettings},
 

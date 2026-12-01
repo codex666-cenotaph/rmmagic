@@ -12,30 +12,19 @@ import (
 
 // --- settings ---
 
-// CloudSettings are the per-tenant CloudManager defaults.
+// CloudSettings are the per-tenant CloudManager defaults. Images and port
+// bases live in environment templates (see cloud_templates).
 type CloudSettings struct {
-	TenantDataRoot     string     `json:"tenant_data_root"`
-	NextcloudImage     string     `json:"nextcloud_image"`
-	OnlyofficeImage    string     `json:"onlyoffice_image"`
-	DBImage            string     `json:"db_image"`
-	NextcloudPortBase  int        `json:"nextcloud_port_base"`
-	OnlyofficePortBase int        `json:"onlyoffice_port_base"`
-	DBPortBase         int        `json:"db_port_base"`
-	HealthIntervalS    int        `json:"health_interval_s"`
-	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
+	TenantDataRoot  string     `json:"tenant_data_root"`
+	HealthIntervalS int        `json:"health_interval_s"`
+	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
 }
 
 // DefaultCloudSettings mirrors the column defaults in 0015_cloudmanager.
 func DefaultCloudSettings() CloudSettings {
 	return CloudSettings{
-		TenantDataRoot:     "/opt/cloudmanager/tenants",
-		NextcloudImage:     "nextcloud:28-apache",
-		OnlyofficeImage:    "ghcr.io/euro-office/documentserver:latest",
-		DBImage:            "mariadb:10.11",
-		NextcloudPortBase:  8100,
-		OnlyofficePortBase: 8200,
-		DBPortBase:         13306,
-		HealthIntervalS:    300,
+		TenantDataRoot:  "/opt/cloudmanager/tenants",
+		HealthIntervalS: 300,
 	}
 }
 
@@ -45,11 +34,8 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 	s := DefaultCloudSettings()
 	var updated time.Time
 	err := tx.QueryRow(ctx, `
-		SELECT tenant_data_root, nextcloud_image, onlyoffice_image, db_image,
-		       nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s, updated_at
-		FROM cloud_settings`).
-		Scan(&s.TenantDataRoot, &s.NextcloudImage, &s.OnlyofficeImage, &s.DBImage,
-			&s.NextcloudPortBase, &s.OnlyofficePortBase, &s.DBPortBase, &s.HealthIntervalS, &updated)
+		SELECT tenant_data_root, health_interval_s, updated_at FROM cloud_settings`).
+		Scan(&s.TenantDataRoot, &s.HealthIntervalS, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefaultCloudSettings(), nil
 	}
@@ -62,21 +48,13 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 
 func SaveCloudSettings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, s CloudSettings) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO cloud_settings (tenant_id, tenant_data_root, nextcloud_image, onlyoffice_image, db_image,
-		                            nextcloud_port_base, onlyoffice_port_base, db_port_base, health_interval_s)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		INSERT INTO cloud_settings (tenant_id, tenant_data_root, health_interval_s)
+		VALUES ($1,$2,$3)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			tenant_data_root = EXCLUDED.tenant_data_root,
-			nextcloud_image = EXCLUDED.nextcloud_image,
-			onlyoffice_image = EXCLUDED.onlyoffice_image,
-			db_image = EXCLUDED.db_image,
-			nextcloud_port_base = EXCLUDED.nextcloud_port_base,
-			onlyoffice_port_base = EXCLUDED.onlyoffice_port_base,
-			db_port_base = EXCLUDED.db_port_base,
 			health_interval_s = EXCLUDED.health_interval_s,
 			updated_at = now()`,
-		tenantID, s.TenantDataRoot, s.NextcloudImage, s.OnlyofficeImage, s.DBImage,
-		s.NextcloudPortBase, s.OnlyofficePortBase, s.DBPortBase, s.HealthIntervalS)
+		tenantID, s.TenantDataRoot, s.HealthIntervalS)
 	return err
 }
 
@@ -248,22 +226,30 @@ func MarkCloudServerHealthQueued(ctx context.Context, tx pgx.Tx, id uuid.UUID) e
 // --- tenants ---
 
 type CloudTenant struct {
-	ID             uuid.UUID
-	ServerID       uuid.UUID
-	ServerName     string
-	Name           string
-	DisplayName    string
-	AdminEmail     string
-	NextcloudPort  int
-	OnlyofficePort int
-	DBPort         int
-	SecretsSealed  []byte
-	DataPath       string
-	Status         string
-	ProvisionLog   string
-	LastError      *string
-	MaxUsers       int
-	StorageGB      int
+	ID            uuid.UUID
+	ServerID      uuid.UUID
+	ServerName    string
+	Name          string
+	DisplayName   string
+	AdminEmail    string
+	SecretsSealed []byte
+	DataPath      string
+	Status        string
+	ProvisionLog  string
+	LastError     *string
+	MaxUsers      int
+	StorageGB     int
+	// Template the tenant is deployed from (nil only for tenants from
+	// before the template library, until the built-in is attached).
+	TemplateID   *uuid.UUID
+	TemplateName *string
+	// Version last deployed vs. the template's current version.
+	TemplateVersion        *int
+	TemplateCurrentVersion *int
+	// Non-secret input values.
+	Variables map[string]string
+	// Allocated ports, key → port.
+	Ports          map[string]int
 	ActiveJobID    *uuid.UUID
 	ActiveJobState *string // status of the active job, if any
 	CreatedAt      time.Time
@@ -272,21 +258,33 @@ type CloudTenant struct {
 
 const cloudTenantSelect = `
 	SELECT t.id, t.server_id, cs.name, t.name, t.display_name, t.admin_email,
-	       t.nextcloud_port, t.onlyoffice_port, t.db_port, t.secrets_sealed, t.data_path,
+	       t.secrets_sealed, t.data_path,
 	       t.status, t.provision_log, t.last_error, t.max_users, t.storage_gb,
+	       t.template_id, tpl.name, t.template_version, tpl.version, t.variables,
+	       COALESCE((SELECT jsonb_object_agg(p.key, p.port) FROM cloud_tenant_ports p
+	                 WHERE p.cloud_tenant_id = t.id), '{}'::jsonb),
 	       t.active_job_id, j.status, t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
+	LEFT JOIN cloud_templates tpl ON tpl.id = t.template_id
 	LEFT JOIN jobs j ON j.id = t.active_job_id`
 
 func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	var t CloudTenant
 	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.Name, &t.DisplayName, &t.AdminEmail,
-		&t.NextcloudPort, &t.OnlyofficePort, &t.DBPort, &t.SecretsSealed, &t.DataPath,
+		&t.SecretsSealed, &t.DataPath,
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
+		&t.TemplateID, &t.TemplateName, &t.TemplateVersion, &t.TemplateCurrentVersion, &t.Variables,
+		&t.Ports,
 		&t.ActiveJobID, &t.ActiveJobState, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
+	}
+	if t.Variables == nil {
+		t.Variables = map[string]string{}
+	}
+	if t.Ports == nil {
+		t.Ports = map[string]int{}
 	}
 	return t, err
 }
@@ -327,29 +325,29 @@ func GetCloudTenantForUpdate(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Clou
 }
 
 type NewCloudTenant struct {
-	ID             uuid.UUID
-	ServerID       uuid.UUID
-	Name           string
-	DisplayName    string
-	AdminEmail     string
-	NextcloudPort  int
-	OnlyofficePort int
-	DBPort         int
-	SecretsSealed  []byte
-	DataPath       string
-	MaxUsers       int
-	StorageGB      int
+	ID            uuid.UUID
+	ServerID      uuid.UUID
+	TemplateID    uuid.UUID
+	Name          string
+	DisplayName   string
+	AdminEmail    string
+	Variables     map[string]string
+	SecretsSealed []byte
+	DataPath      string
+	MaxUsers      int
+	StorageGB     int
 }
 
 func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t NewCloudTenant) error {
+	if t.Variables == nil {
+		t.Variables = map[string]string{}
+	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO cloud_tenants (id, tenant_id, server_id, name, display_name, admin_email,
-		                           nextcloud_port, onlyoffice_port, db_port, secrets_sealed, data_path,
-		                           max_users, storage_gb)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		t.ID, tenantID, t.ServerID, t.Name, t.DisplayName, t.AdminEmail,
-		t.NextcloudPort, t.OnlyofficePort, t.DBPort, t.SecretsSealed, t.DataPath,
-		t.MaxUsers, t.StorageGB)
+		INSERT INTO cloud_tenants (id, tenant_id, server_id, template_id, name, display_name, admin_email,
+		                           variables, secrets_sealed, data_path, max_users, storage_gb)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		t.ID, tenantID, t.ServerID, t.TemplateID, t.Name, t.DisplayName, t.AdminEmail,
+		t.Variables, t.SecretsSealed, t.DataPath, t.MaxUsers, t.StorageGB)
 	return err
 }
 
@@ -393,19 +391,6 @@ func CountCloudTenants(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) (int,
 	var n int
 	err := tx.QueryRow(ctx, `SELECT count(*) FROM cloud_tenants WHERE server_id=$1`, serverID).Scan(&n)
 	return n, err
-}
-
-// NextCloudPorts allocates the next free port of each kind on a server
-// (ports are per host). Callers hold the server row lock (LockCloudServer)
-// so concurrent creates don't race; the UNIQUE constraints are the backstop.
-func NextCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, s CloudSettings) (nc, oo, db int, err error) {
-	err = tx.QueryRow(ctx, `
-		SELECT GREATEST(COALESCE(max(nextcloud_port) + 1, $2), $2),
-		       GREATEST(COALESCE(max(onlyoffice_port) + 1, $3), $3),
-		       GREATEST(COALESCE(max(db_port) + 1, $4), $4)
-		FROM cloud_tenants WHERE server_id = $1`,
-		serverID, s.NextcloudPortBase, s.OnlyofficePortBase, s.DBPortBase).Scan(&nc, &oo, &db)
-	return
 }
 
 func LockCloudServer(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
@@ -575,14 +560,19 @@ func HasPendingCloudTask(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, act
 
 // --- health ---
 
+// HTTPCheck is one health-checked port's result.
+type HTTPCheck struct {
+	OK bool     `json:"ok"`
+	MS *float64 `json:"ms"`
+}
+
 type CloudTenantHealth struct {
-	CheckedAt           time.Time       `json:"time"`
-	NextcloudReachable  bool            `json:"nextcloud_reachable"`
-	NextcloudMS         *float64        `json:"nextcloud_response_ms"`
-	OnlyofficeReachable bool            `json:"onlyoffice_reachable"`
-	OnlyofficeMS        *float64        `json:"onlyoffice_response_ms"`
-	DBRunning           bool            `json:"db_running"`
-	Containers          json.RawMessage `json:"containers_status"`
+	CheckedAt time.Time `json:"time"`
+	// Healthy: every HTTP check answered 200 and no container is down.
+	Healthy bool `json:"healthy"`
+	// Checks by template port key.
+	Checks     map[string]HTTPCheck `json:"checks"`
+	Containers json.RawMessage      `json:"containers_status"`
 }
 
 func InsertCloudTenantHealth(ctx context.Context, tx pgx.Tx, tenantID, cloudTenantID uuid.UUID, h CloudTenantHealth) error {
@@ -590,19 +580,19 @@ func InsertCloudTenantHealth(ctx context.Context, tx pgx.Tx, tenantID, cloudTena
 	if len(containers) == 0 {
 		containers = json.RawMessage("{}")
 	}
+	if h.Checks == nil {
+		h.Checks = map[string]HTTPCheck{}
+	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO cloud_tenant_health (tenant_id, cloud_tenant_id, nextcloud_reachable, nextcloud_ms,
-		                                 onlyoffice_reachable, onlyoffice_ms, db_running, containers)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		tenantID, cloudTenantID, h.NextcloudReachable, h.NextcloudMS,
-		h.OnlyofficeReachable, h.OnlyofficeMS, h.DBRunning, containers)
+		INSERT INTO cloud_tenant_health (tenant_id, cloud_tenant_id, healthy, checks, containers)
+		VALUES ($1,$2,$3,$4,$5)`,
+		tenantID, cloudTenantID, h.Healthy, h.Checks, containers)
 	return err
 }
 
 func ListCloudTenantHealth(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UUID, since time.Time) ([]CloudTenantHealth, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT checked_at, nextcloud_reachable, nextcloud_ms, onlyoffice_reachable, onlyoffice_ms,
-		       db_running, containers
+		SELECT checked_at, healthy, checks, containers
 		FROM cloud_tenant_health
 		WHERE cloud_tenant_id = $1 AND checked_at >= $2
 		ORDER BY checked_at LIMIT 5000`, cloudTenantID, since)
@@ -613,8 +603,7 @@ func ListCloudTenantHealth(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UU
 	out := []CloudTenantHealth{}
 	for rows.Next() {
 		var h CloudTenantHealth
-		if err := rows.Scan(&h.CheckedAt, &h.NextcloudReachable, &h.NextcloudMS, &h.OnlyofficeReachable,
-			&h.OnlyofficeMS, &h.DBRunning, &h.Containers); err != nil {
+		if err := rows.Scan(&h.CheckedAt, &h.Healthy, &h.Checks, &h.Containers); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -625,8 +614,7 @@ func ListCloudTenantHealth(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UU
 // LatestCloudTenantHealth returns each tenant's most recent check.
 func LatestCloudTenantHealth(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]CloudTenantHealth, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT ON (cloud_tenant_id) cloud_tenant_id, checked_at, nextcloud_reachable, nextcloud_ms,
-		       onlyoffice_reachable, onlyoffice_ms, db_running, containers
+		SELECT DISTINCT ON (cloud_tenant_id) cloud_tenant_id, checked_at, healthy, checks, containers
 		FROM cloud_tenant_health
 		ORDER BY cloud_tenant_id, checked_at DESC`)
 	if err != nil {
@@ -637,8 +625,7 @@ func LatestCloudTenantHealth(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]Clou
 	for rows.Next() {
 		var id uuid.UUID
 		var h CloudTenantHealth
-		if err := rows.Scan(&id, &h.CheckedAt, &h.NextcloudReachable, &h.NextcloudMS, &h.OnlyofficeReachable,
-			&h.OnlyofficeMS, &h.DBRunning, &h.Containers); err != nil {
+		if err := rows.Scan(&id, &h.CheckedAt, &h.Healthy, &h.Checks, &h.Containers); err != nil {
 			return nil, err
 		}
 		out[id] = h

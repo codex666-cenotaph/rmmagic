@@ -247,30 +247,53 @@ func applyHealth(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.Clo
 		return nil
 	}
 	var p struct {
-		Tenants string `json:"TENANTS"`
+		Checks string `json:"CHECKS"`
+		Stacks string `json:"STACKS"`
 	}
 	_ = json.Unmarshal(t.Parameters, &p)
-	for _, entry := range strings.Fields(p.Tenants) {
-		idStr, _, _ := strings.Cut(entry, ":")
+	// Port keys checked per tenant, from the task's own parameters.
+	keys := map[string][]string{}
+	var order []string
+	for _, line := range strings.Split(p.Stacks, "\n") {
+		if f := strings.Fields(line); len(f) >= 1 {
+			if _, seen := keys[f[0]]; !seen {
+				keys[f[0]] = []string{}
+				order = append(order, f[0])
+			}
+		}
+	}
+	for _, line := range strings.Split(p.Checks, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		if _, seen := keys[f[0]]; !seen {
+			order = append(order, f[0])
+		}
+		keys[f[0]] = append(keys[f[0]], f[1])
+	}
+	for _, idStr := range order {
 		id, err := uuid.Parse(idStr)
 		if err != nil {
 			continue
 		}
-		h := store.CloudTenantHealth{}
-		if v, has := firstValue(kvs, idStr+".nc"); has {
-			h.NextcloudReachable, h.NextcloudMS = parseHTTPCheck(v)
-		}
-		if v, has := firstValue(kvs, idStr+".oo"); has {
-			h.OnlyofficeReachable, h.OnlyofficeMS = parseHTTPCheck(v)
+		h := store.CloudTenantHealth{Checks: map[string]store.HTTPCheck{}}
+		allUp := true
+		for _, key := range keys[idStr] {
+			c := store.HTTPCheck{}
+			if v, has := firstValue(kvs, idStr+".http."+key); has {
+				c.OK, c.MS = parseHTTPCheck(v)
+			}
+			allUp = allUp && c.OK
+			h.Checks[key] = c
 		}
 		containers := map[string]string{}
 		for _, line := range allValues(kvs, idStr+".ct") {
 			svc, state, _ := strings.Cut(line, "=")
 			containers[svc] = state
-			if svc == "db" && state == "running" {
-				h.DBRunning = true
-			}
+			allUp = allUp && state == "running"
 		}
+		h.Healthy = allUp && (len(h.Checks) > 0 || len(containers) > 0)
 		raw, _ := json.Marshal(containers)
 		h.Containers = raw
 		// Tenant may have been deleted since the sweep was queued.
@@ -322,7 +345,7 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 	case ActionProvision:
 		status = "running"
 		if pi, _ := firstValue(kvs, "post_install"); ok && pi == "failed" {
-			msg := "stack is up, but configuring Nextcloud/Euro-Office failed — see the provisioning log"
+			msg := "stack is up, but the template's post-install hook failed — see the provisioning log"
 			lastErr = &msg
 		}
 	case ActionStart:

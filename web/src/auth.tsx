@@ -7,6 +7,8 @@ interface AuthValue {
   me: Me;
   /** True if any grant (any scope) includes the permission. */
   can: (permission: string) => boolean;
+  /** True if a tenant-wide grant includes the permission. */
+  hasTenantWide: (permission: string) => boolean;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -53,7 +55,10 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const can = (permission: string) =>
     me.grants.some((g) => g.permissions.includes(permission));
 
+  const hasTenantWide = (permission: string) =>
+    me.grants.some((g) => g.scope_type === "tenant" && g.permissions.includes(permission));
+
   return (
-    <AuthContext.Provider value={{ me, can }}>{children}</AuthContext.Provider>
+    <AuthContext.Provider value={{ me, can, hasTenantWide }}>{children}</AuthContext.Provider>
   );
 }
