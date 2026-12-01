@@ -278,15 +278,32 @@ type CloudTenant struct {
 	ActiveJobID    *uuid.UUID
 	ActiveJobState *string // status of the active job, if any
 	BackupPolicyID *uuid.UUID
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Pinned images (see migration 0026); digests once a deploy reported them.
+	Images     TenantImages
+	ManifestAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// TenantImages are a tenant's pinned image references and the digests
+// they resolved to on its server.
+type TenantImages struct {
+	Nextcloud        string  `json:"nextcloud"`
+	Onlyoffice       string  `json:"onlyoffice"`
+	DB               string  `json:"db"`
+	NextcloudDigest  *string `json:"nextcloud_digest"`
+	OnlyofficeDigest *string `json:"onlyoffice_digest"`
+	DBDigest         *string `json:"db_digest"`
 }
 
 const cloudTenantSelect = `
 	SELECT t.id, t.server_id, cs.name, t.name, t.display_name, t.admin_email,
 	       t.nextcloud_port, t.onlyoffice_port, t.db_port, t.secrets_sealed, t.data_path,
 	       t.status, t.provision_log, t.last_error, t.max_users, t.storage_gb,
-	       t.active_job_id, j.status, t.backup_policy_id, t.created_at, t.updated_at
+	       t.active_job_id, j.status, t.backup_policy_id,
+	       t.nextcloud_image, t.onlyoffice_image, t.db_image,
+	       t.nextcloud_digest, t.onlyoffice_digest, t.db_digest, t.manifest_at,
+	       t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
 	LEFT JOIN jobs j ON j.id = t.active_job_id`
@@ -296,7 +313,10 @@ func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.Name, &t.DisplayName, &t.AdminEmail,
 		&t.NextcloudPort, &t.OnlyofficePort, &t.DBPort, &t.SecretsSealed, &t.DataPath,
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
-		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID, &t.CreatedAt, &t.UpdatedAt)
+		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID,
+		&t.Images.Nextcloud, &t.Images.Onlyoffice, &t.Images.DB,
+		&t.Images.NextcloudDigest, &t.Images.OnlyofficeDigest, &t.Images.DBDigest, &t.ManifestAt,
+		&t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -354,6 +374,7 @@ type NewCloudTenant struct {
 	BackupPolicyID *uuid.UUID
 	// Status to create the record in ("" = pending).
 	Status string
+	Images TenantImages
 }
 
 func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t NewCloudTenant) error {
@@ -363,11 +384,15 @@ func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t New
 	_, err := tx.Exec(ctx, `
 		INSERT INTO cloud_tenants (id, tenant_id, server_id, name, display_name, admin_email,
 		                           nextcloud_port, onlyoffice_port, db_port, secrets_sealed, data_path,
-		                           max_users, storage_gb, backup_policy_id, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		                           max_users, storage_gb, backup_policy_id, status,
+		                           nextcloud_image, onlyoffice_image, db_image,
+		                           nextcloud_digest, onlyoffice_digest, db_digest)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
 		t.ID, tenantID, t.ServerID, t.Name, t.DisplayName, t.AdminEmail,
 		t.NextcloudPort, t.OnlyofficePort, t.DBPort, t.SecretsSealed, t.DataPath,
-		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status)
+		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status,
+		t.Images.Nextcloud, t.Images.Onlyoffice, t.Images.DB,
+		t.Images.NextcloudDigest, t.Images.OnlyofficeDigest, t.Images.DBDigest)
 	return err
 }
 
@@ -677,4 +702,66 @@ func LatestCloudTenantHealth(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]Clou
 func PruneCloudTenantHealth(ctx context.Context, tx pgx.Tx, cutoff time.Time) (int64, error) {
 	tag, err := tx.Exec(ctx, `DELETE FROM cloud_tenant_health WHERE checked_at < $1`, cutoff)
 	return tag.RowsAffected(), err
+}
+
+// SetCloudTenantImages records the images a tenant runs: the references
+// (pinned) and, when known, the digests they resolved to. A nil digest
+// leaves the stored one unless clearDigests (the reference changed).
+func SetCloudTenantImages(ctx context.Context, tx pgx.Tx, id uuid.UUID, im TenantImages, clearDigests bool) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_tenants SET
+			nextcloud_image = $2, onlyoffice_image = $3, db_image = $4,
+			nextcloud_digest = CASE WHEN $8 THEN $5 ELSE COALESCE($5, nextcloud_digest) END,
+			onlyoffice_digest = CASE WHEN $8 THEN $6 ELSE COALESCE($6, onlyoffice_digest) END,
+			db_digest = CASE WHEN $8 THEN $7 ELSE COALESCE($7, db_digest) END,
+			updated_at = now()
+		WHERE id = $1`,
+		id, im.Nextcloud, im.Onlyoffice, im.DB, im.NextcloudDigest, im.OnlyofficeDigest, im.DBDigest, clearDigests)
+	return err
+}
+
+// MarkCloudTenantManifest records that the tenant's manifest was written.
+func MarkCloudTenantManifest(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET manifest_at = now() WHERE id = $1`, id)
+	return err
+}
+
+// ReplaceJobOutput overwrites a job's stored output (used to drop secrets
+// a task printed once they have been sealed).
+func ReplaceJobOutput(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, output string) error {
+	_, err := tx.Exec(ctx, `UPDATE job_outputs SET output = $2 WHERE job_id = $1`, jobID, output)
+	return err
+}
+
+// SetCloudTenantSecrets replaces a tenant's sealed secrets (import).
+func SetCloudTenantSecrets(ctx context.Context, tx pgx.Tx, id uuid.UUID, sealed []byte) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET secrets_sealed = $2, updated_at = now() WHERE id = $1`, id, sealed)
+	return err
+}
+
+// TenantsNeedingManifest lists running/stopped tenants whose manifest was
+// never written, with no task in flight and no manifest attempt in the
+// last hour.
+func TenantsNeedingManifest(ctx context.Context, tx pgx.Tx, limit int) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT t.id FROM cloud_tenants t
+		LEFT JOIN jobs j ON j.id = t.active_job_id
+		WHERE t.manifest_at IS NULL AND t.status IN ('running', 'stopped')
+		  AND (t.active_job_id IS NULL OR j.status NOT IN ('pending', 'sent', 'running'))
+		  AND NOT EXISTS (SELECT 1 FROM cloud_tasks ct WHERE ct.cloud_tenant_id = t.id
+		                  AND ct.action = 'manifest' AND ct.created_at > now() - interval '1 hour')
+		ORDER BY t.created_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

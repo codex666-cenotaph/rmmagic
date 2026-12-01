@@ -135,9 +135,11 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	srcID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": src.deviceID, "name": "src",
 		"public_host": "src.example.test", "data_root": "/srv/a"}, 201)["id"].(string)
 	src.reply(src.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
+	src.reply(src.next("discover", "DISCOVER_OK"), true, "DISCOVER_OK\n")
 	dstID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": dst.deviceID, "name": "dst",
 		"public_host": "dst.example.test", "data_root": "/srv/b"}, 201)["id"].(string)
 	dst.reply(dst.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
+	dst.reply(dst.next("discover", "DISCOVER_OK"), true, "DISCOVER_OK\n")
 
 	tn := alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "initech", "display_name": "Initech",
 		"admin_email": "admin@initech.test", "admin_password": "initech-admin-pw", "server_id": srcID}, 201)
@@ -548,6 +550,76 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	}
 	setLastSeen(src.deviceID, 0)
 
+	// --- pinned images: the first deploy records digests, later ones pin them ---
+	dg := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	if im := tenant(tid)["images"].(map[string]any); im["nextcloud"] != "nextcloud:28-apache" || im["nextcloud_digest"] != nil {
+		t.Fatalf("images before any recorded deploy: %v", im)
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "redeploy"}, 202)
+	rd := dst.next("redeploy", "PROVISIONED_OK")
+	if rd.Params["NC_IMAGE"] != "nextcloud:28-apache" || rd.Params["TENANT_ID"] != tid || rd.Params["DISPLAY_NAME"] != "Initech" {
+		t.Fatalf("redeploy params: %v", rd.Params)
+	}
+	imgLines := func(nc, ncd string) string {
+		return "CM:img_nextcloud=" + nc + "|" + ncd + "\nCM:img_onlyoffice=ghcr.io/euro-office/documentserver:latest|" + dg("b") +
+			"\nCM:img_db=mariadb:10.11|" + dg("c") + "\nCM:manifest=1\n"
+	}
+	dst.reply(rd, true, "PROVISIONED_OK\n"+imgLines("nextcloud:28-apache", dg("a"))+"CM:post_install=ok\n")
+	waitFor("digests recorded", func() bool {
+		im := tenant(tid)["images"].(map[string]any)
+		return im["nextcloud_digest"] == dg("a") && tenant(tid)["manifest_at"] != nil
+	})
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "redeploy"}, 202)
+	rd = dst.next("pinned redeploy", "PROVISIONED_OK")
+	if rd.Params["NC_IMAGE"] != "nextcloud:28-apache@"+dg("a") || rd.Params["OO_IMAGE"] != "ghcr.io/euro-office/documentserver:latest@"+dg("b") {
+		t.Fatalf("redeploy must pin digests: %v", rd.Params)
+	}
+	dst.reply(rd, true, "PROVISIONED_OK\n"+imgLines("nextcloud:28-apache", dg("a"))+"CM:post_install=ok\n")
+	waitFor("running", func() bool { return tenant(tid)["status"] == "running" })
+
+	// --- upgrade: to the settings' images, one Nextcloud major at a time ---
+	setNC := func(img string) {
+		t.Helper()
+		set := alpha.get(t, "/api/v1/cloud/settings", 200)["settings"].(map[string]any)
+		set["nextcloud_image"] = img
+		alpha.req(t, "PUT", "/api/v1/cloud/settings", set, 200)
+	}
+	setNC("nextcloud:30-apache")
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "upgrade"}, 409)
+	setNC("nextcloud:29-apache")
+	// Settings changes alone don't touch the tenant: a redeploy keeps 28.
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "redeploy"}, 202)
+	rd = dst.next("redeploy after settings change", "PROVISIONED_OK")
+	if rd.Params["NC_IMAGE"] != "nextcloud:28-apache@"+dg("a") {
+		t.Fatalf("a redeploy must keep the pinned image: %v", rd.Params["NC_IMAGE"])
+	}
+	dst.reply(rd, true, "PROVISIONED_OK\n"+imgLines("nextcloud:28-apache", dg("a"))+"CM:post_install=ok\n")
+	waitFor("running", func() bool { return tenant(tid)["status"] == "running" })
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "upgrade"}, 202)
+	up := dst.next("upgrade", "PROVISIONED_OK")
+	if up.Params["NC_IMAGE"] != "nextcloud:29-apache" {
+		t.Fatalf("upgrade must pull the settings' tag unpinned: %v", up.Params["NC_IMAGE"])
+	}
+	dst.reply(up, true, "PROVISIONED_OK\n"+imgLines("nextcloud:29-apache", dg("e"))+"CM:post_install=ok\n")
+	waitFor("upgraded", func() bool {
+		im := tenant(tid)["images"].(map[string]any)
+		return im["nextcloud"] == "nextcloud:29-apache" && im["nextcloud_digest"] == dg("e") && tenant(tid)["status"] == "running"
+	})
+	// A failed upgrade leaves the record on the old images.
+	setNC("nextcloud:30-apache")
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "upgrade"}, 202)
+	up = dst.next("failed upgrade", "PROVISIONED_OK")
+	dst.reply(up, false, imgLines("nextcloud:30-apache", dg("f"))+"ERROR: docker compose up failed\n")
+	waitFor("upgrade failed", func() bool { return tenant(tid)["status"] == "error" })
+	if im := tenant(tid)["images"].(map[string]any); im["nextcloud"] != "nextcloud:29-apache" {
+		t.Fatalf("failed upgrade changed the pinned image: %v", im)
+	}
+	setNC("nextcloud:28-apache")
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/action", obj{"action": "redeploy"}, 202)
+	rd = dst.next("redeploy after failed upgrade", "PROVISIONED_OK")
+	dst.reply(rd, true, "PROVISIONED_OK\n"+imgLines("nextcloud:29-apache", dg("e"))+"CM:post_install=ok\n")
+	waitFor("running again", func() bool { return tenant(tid)["status"] == "running" })
+
 	// --- isolation ---
 	beta.get(t, "/api/v1/cloud/migrations/"+migID, 404)
 	if n := len(beta.get(t, "/api/v1/cloud/migrations", 200)["migrations"].([]any)); n != 0 {
@@ -577,4 +649,115 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		}
 		dst.reply(c, true, "HEALTH_OK\n") // health sweep from the same tick
 	}
+	// The same tick back-fills the manifest of the stopped copy on src.
+	mf := src.next("manifest back-fill", "MANIFEST_OK")
+	if mf.Params["TENANT_ID"] != copyID || mf.Params["NAME"] != "initech-dr" {
+		t.Fatalf("manifest params: %v", mf.Params)
+	}
+	src.reply(mf, true, "CM:img_nextcloud=nextcloud:27-apache|"+"sha256:"+strings.Repeat("9", 64)+
+		"\nCM:img_onlyoffice=oo:1|\nCM:img_db=mariadb:10.6|\nCM:manifest=1\nMANIFEST_OK\n")
+	waitFor("back-filled", func() bool {
+		c := tenant(copyID)
+		return c["manifest_at"] != nil && c["images"].(map[string]any)["nextcloud"] == "nextcloud:27-apache"
+	})
+
+	// --- the host is decommissioned and added back: discover + reattach/import ---
+	alpha.post(t, "/api/v1/devices/"+src.deviceID+"/decommission", nil, 200)
+	src2 := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "src-box-again")
+	src2ID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": src2.deviceID, "name": "src-again",
+		"public_host": "src.example.test", "data_root": "/srv/a"}, 201)["id"].(string)
+	src2.reply(src2.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
+	disc := src2.next("discover", "DISCOVER_OK")
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	manifest := func(id, name string, nc int) string {
+		return b64(fmt.Sprintf(`{"format":1,"tenant_id":%q,"name":%q,"display_name":"Found %s","admin_email":"a@found.test",`+
+			`"nextcloud_image":"nextcloud:28-apache","nextcloud_digest":"sha256:%s","onlyoffice_image":"oo:1","onlyoffice_digest":"",`+
+			`"db_image":"mariadb:10.11","db_digest":"","nextcloud_port":%d,"onlyoffice_port":%d,"db_port":%d,`+
+			`"max_users":25,"storage_gb":10,"backup_policy_id":"","updated_at":"2026-12-01T00:00:00Z"}`,
+			id, name, name, strings.Repeat("1", 64), nc, nc+100, nc+5000))
+	}
+	orphanID := "7a7a7a7a-1111-4222-8333-944445555666"
+	src2.reply(disc, true,
+		"CM:stack=initech-dr|0|"+manifest(copyID, "initech-dr", 8100)+"\n"+
+			"CM:stack_secret=initech-dr|"+b64("dr-db-pw")+"|"+b64("dr-admin")+"|"+b64("dr-jwt")+"\n"+
+			"CM:stack=orphan-co|1|"+manifest(orphanID, "orphan-co", 8150)+"\n"+
+			"CM:stack_secret=orphan-co|"+b64("orphan-db-pw")+"|"+b64("orphan-admin")+"|"+b64("orphan-jwt")+"\n"+
+			"CM:stack=initech|1|"+manifest("8b8b8b8b-1111-4222-8333-944445555666", "initech", 8160)+"\n"+
+			"CM:stack_secret=initech|"+b64("x")+"|"+b64("y")+"|"+b64("z")+"\n"+
+			"CM:stack_legacy=ancient\nDISCOVER_OK\n")
+	var discID string
+	waitFor("discovery applied", func() bool {
+		ts := alpha.get(t, "/api/v1/cloud/servers/"+src2ID+"/tasks", 200)["tasks"].([]any)
+		for _, x := range ts {
+			x := x.(map[string]any)
+			if x["action"] == "discover" && x["applied"] == true {
+				discID = x["id"].(string)
+				return true
+			}
+		}
+		return false
+	})
+	dt := alpha.get(t, "/api/v1/cloud/tasks/"+discID, 200)
+	if raw, _ := json.Marshal(dt); strings.Contains(string(raw), "orphan-db-pw") || strings.Contains(string(raw), b64("orphan-db-pw")) ||
+		strings.Contains(string(raw), `"sealed"`) {
+		t.Fatalf("discovery leaks secrets through the API: %s", raw)
+	}
+	statuses := map[string]string{}
+	for _, x := range dt["result"].(map[string]any)["stacks"].([]any) {
+		x := x.(map[string]any)
+		statuses[x["folder"].(string)] = x["status"].(string)
+	}
+	if statuses["initech-dr"] != "reattach" || statuses["orphan-co"] != "importable" || statuses["initech"] != "conflict" {
+		t.Fatalf("stack statuses: %v", statuses)
+	}
+	res := alpha.post(t, "/api/v1/cloud/servers/"+src2ID+"/import", obj{"task_id": discID,
+		"folders": []string{"initech-dr", "orphan-co", "initech"}}, 200)["results"].(map[string]any)
+	if res["initech-dr"] != "reattached" || res["orphan-co"] != "imported" || res["initech"] == "imported" {
+		t.Fatalf("import results: %v", res)
+	}
+	re := tenant(copyID)
+	if re["server_id"] != src2ID || re["data_path"] != "/srv/a/initech-dr" || re["status"] != "stopped" {
+		t.Fatalf("reattached tenant: %v", re)
+	}
+	orphan := tenant(orphanID)
+	if orphan["name"] != "orphan-co" || orphan["display_name"] != "Found orphan-co" || orphan["status"] != "running" ||
+		orphan["nextcloud_port"] != float64(8150) || orphan["images"].(map[string]any)["nextcloud_digest"] != "sha256:"+strings.Repeat("1", 64) {
+		t.Fatalf("imported tenant: %v", orphan)
+	}
+	// Its secrets came from disk: a redeploy delivers them.
+	alpha.post(t, "/api/v1/cloud/tenants/"+orphanID+"/action", obj{"action": "redeploy"}, 202)
+	or := src2.next("imported redeploy", "PROVISIONED_OK")
+	if or.Params["SECRET_DB_PASSWORD"] != "orphan-db-pw" || or.Params["SECRET_JWT_SECRET"] != "orphan-jwt" ||
+		or.Params["NC_IMAGE"] != "nextcloud:28-apache@sha256:"+strings.Repeat("1", 64) {
+		t.Fatalf("imported tenant redeploy params: %v", or.Params)
+	}
+	src2.reply(or, true, "PROVISIONED_OK\nCM:post_install=ok\n")
+	// The stored discovery output holds no secrets.
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		var out string
+		if err := tx.QueryRow(ctx, `SELECT output FROM job_outputs WHERE job_id = $1`, discID).Scan(&out); err != nil {
+			return err
+		}
+		if strings.Contains(out, "stack_secret") || strings.Contains(out, b64("orphan-db-pw")) {
+			return fmt.Errorf("discovery output still holds secrets")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Read again, the discovery reflects the import.
+	statuses = map[string]string{}
+	for _, x := range alpha.get(t, "/api/v1/cloud/tasks/"+discID, 200)["result"].(map[string]any)["stacks"].([]any) {
+		x := x.(map[string]any)
+		statuses[x["folder"].(string)] = x["status"].(string)
+	}
+	if statuses["initech-dr"] != "known" || statuses["orphan-co"] != "known" {
+		t.Fatalf("statuses after import: %v", statuses)
+	}
+	// Importing twice is refused per stack.
+	res = alpha.post(t, "/api/v1/cloud/servers/"+src2ID+"/import", obj{"task_id": discID, "folders": []string{"orphan-co"}}, 200)["results"].(map[string]any)
+	if res["orphan-co"] == "imported" {
+		t.Fatal("a stack was imported twice")
+	}
+	beta.post(t, "/api/v1/cloud/servers/"+src2ID+"/import", obj{"task_id": discID, "folders": []string{"orphan-co"}}, 404)
 }

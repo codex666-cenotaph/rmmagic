@@ -51,15 +51,35 @@ printf '%s' "$(param SECRET_DB_PASSWORD)root" >"$P/secrets/db_root_password"
 printf '%s' "$(param SECRET_ADMIN_PASSWORD)" >"$P/secrets/nc_admin_password"
 chmod 600 "$P"/secrets/*
 
+# Images: the tenant's pinned ones (name@digest once known). A restore
+# deploys what the restored manifest says the data ran on, so older data
+# never starts on newer images than it was saved with.
+NCI=$(param NC_IMAGE)
+OOI=$(param OO_IMAGE)
+DBI=$(param DB_IMAGE)
+if [ "$(param USE_MANIFEST_IMAGES)" = 1 ] && [ -f "$P/$MANIFEST_FILE" ]; then
+	mimg() { # key -> ref[@digest] from the manifest, if valid
+		local r d
+		r=$(mf_get "$P/$MANIFEST_FILE" "${1}_image")
+		d=$(mf_get "$P/$MANIFEST_FILE" "${1}_digest")
+		case "$r" in "" | *[!A-Za-z0-9./:_-]*) return 1 ;; esac
+		case "$d" in sha256:*) printf '%s@%s' "$r" "$d" ;; *) printf '%s' "$r" ;; esac
+	}
+	v=$(mimg nextcloud) && NCI=$v
+	v=$(mimg onlyoffice) && OOI=$v
+	v=$(mimg db) && DBI=$v
+	echo "Using the images recorded with the restored data: $NCI, $OOI, $DBI"
+fi
+
 cat >"$P/.env" <<ENV
 COMPOSE_PROJECT_NAME=$NAME
 TENANT=$NAME
 NC_PORT=$NC_PORT
 OO_PORT=$OO_PORT
 DB_PORT=$DB_PORT
-NC_IMAGE=$(param NC_IMAGE)
-OO_IMAGE=$(param OO_IMAGE)
-DB_IMAGE=$(param DB_IMAGE)
+NC_IMAGE=$NCI
+OO_IMAGE=$OOI
+DB_IMAGE=$DBI
 OO_JWT_SECRET=$(param SECRET_JWT_SECRET)
 ENV
 chmod 600 "$P/.env"
@@ -74,6 +94,8 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
       MARIADB_DATABASE: nextcloud
+      # After an image upgrade, run mariadb-upgrade on the existing data.
+      MARIADB_AUTO_UPGRADE: "1"
       MARIADB_USER: nextcloud
       MARIADB_PASSWORD_FILE: /run/secrets/db_password
     secrets: [db_password, db_root_password]
@@ -172,6 +194,7 @@ fi
 step "Starting services"
 docker compose up -d 2>&1 || die "docker compose up failed"
 echo "PROVISIONED_OK"
+write_manifest "$P" "$NCI" "$OOI" "$DBI" "$NC_PORT" "$OO_PORT" "$DB_PORT"
 
 step "Waiting for Nextcloud to finish installing"
 NC="docker compose exec -T -u www-data nextcloud php occ"

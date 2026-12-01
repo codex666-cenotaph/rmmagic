@@ -223,6 +223,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/probe", Perm: auth.PermCloudManage, Handler: s.handleCloudServerProbe},
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/cleanup", Perm: auth.PermCloudManage, Handler: s.handleCloudServerCleanup},
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/browse", Perm: auth.PermCloudManage, Handler: s.handleCloudServerBrowse},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/discover", Perm: auth.PermCloudManage, Handler: s.handleCloudServerDiscover},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/import", Perm: auth.PermCloudManage, Handler: s.handleCloudServerImport},
 		{Method: "GET", Pattern: "/api/v1/cloud/servers/{id}/tasks", Perm: auth.PermCloudRead, Handler: s.handleListCloudServerTasks},
 		{Method: "GET", Pattern: "/api/v1/cloud/tasks/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudTask},
 		{Method: "GET", Pattern: "/api/v1/cloud/tenants", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenants},

@@ -308,6 +308,8 @@ func (s *Server) createCloudMigrations(w http.ResponseWriter, r *http.Request, p
 					AdminEmail: t.AdminEmail, NextcloudPort: nc, OnlyofficePort: oo, DBPort: db,
 					SecretsSealed: sealed, DataPath: m.TargetPath, MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 					Status: "migrating",
+					// A copy runs exactly what its source runs.
+					Images: t.Images,
 				}); err != nil {
 					if isUniqueViolation(err) {
 						return errCloudConflict{"a tenant named " + targetName + " already exists"}

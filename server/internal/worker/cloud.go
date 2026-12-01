@@ -79,7 +79,12 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		more, err := w.scheduleCloudBackups(ctx, tenantID)
+		more, err := w.backfillManifests(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		created = append(created, more...)
+		more, err = w.scheduleCloudBackups(ctx, tenantID)
 		if err != nil {
 			return err
 		}
@@ -199,6 +204,46 @@ func (w *Worker) scheduleCloudBackups(ctx context.Context, tenantID uuid.UUID) (
 				return err
 			}
 			created = append(created, t)
+		}
+		return nil
+	})
+	return created, err
+}
+
+// backfillManifests has the agent write a manifest for tenants deployed
+// before manifests existed (and reports what images they really run).
+func (w *Worker) backfillManifests(ctx context.Context, tenantID uuid.UUID) ([]cloud.Task, error) {
+	var created []cloud.Task
+	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		ids, err := store.TenantsNeedingManifest(ctx, tx, 20)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			t, err := store.GetCloudTenant(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			cs, err := store.GetCloudServer(ctx, tx, t.ServerID)
+			if err != nil {
+				return err
+			}
+			if cs.DeviceStatus != "active" || cs.DeviceLastSeen == nil || time.Since(*cs.DeviceLastSeen) > cloudOnlineWindow {
+				continue
+			}
+			params := map[string]string{"NAME": t.Name, "DATA_PATH": t.DataPath, "ADMIN_EMAIL": t.AdminEmail}
+			for k, v := range cloud.ManifestParams(t) {
+				params[k] = v
+			}
+			for k, v := range cloud.ImageParams(t.Images) {
+				params[k] = v
+			}
+			task, err := cloud.CreateTask(ctx, tx, tenantID, cs, &t.ID, cloud.ActionManifest, params, nil, 0)
+			if err != nil {
+				w.Log.Warn("cloud manifest not queued", "cloud_tenant_id", id, "error", err)
+				continue
+			}
+			created = append(created, task)
 		}
 		return nil
 	})

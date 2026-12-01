@@ -377,13 +377,15 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 | DELETE /cloud/servers/{id} | cloud.manage | 409 while tenant records remain; the device stays enrolled |
 | POST /cloud/servers/{id}/probe | cloud.manage | task: CPU/RAM/disk at the data root, OS, kernel, Docker |
 | POST /cloud/servers/{id}/browse | cloud.manage | `{path}` → task whose result is `{path, parent, exists, dirs}` |
+| POST /cloud/servers/{id}/discover | cloud.manage | task: lists tenant stacks under the data root by their manifests; result `{data_root, stacks: [{folder, running, status, detail, manifest, existing_tenant_id?}], legacy: [folders without a manifest]}` (read through `GET /cloud/tasks/{id}`, re-classified on every read). Also queued when a server is added |
+| POST /cloud/servers/{id}/import | cloud.manage | `{task_id, folders: [..]}` (a discovery of this server, under a day old) → `{results: {folder: "imported"\|"reattached"\|reason}}` |
 | POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record, partial copies of ended migrations, and revokes transfer keys of ended migrations (in-flight migrations are kept); result `{removed: [...], revoked: [...]}` |
 | GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
 | GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
 | GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
 | POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, admin_password, server_id, max_users?, storage_gb?}` → `201 {id, task_id}`; allocates the next free ports on the server and queues provisioning |
 | GET /cloud/tenants/{id} | cloud.read | includes `provision_log` |
-| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|deprovision}`; 409 while another task for the tenant is in flight |
+| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|upgrade\|deprovision}` → `202 {task_id, warning?}`; 409 while another task for the tenant is in flight. `upgrade`: redeploy on the images in Cloud Settings (see *Pinned images*) |
 | DELETE /cloud/tenants/{id}?force= | cloud.manage | needs `deprovisioned` status unless `force=true` (leftovers: server cleanup) |
 | GET /cloud/tenants/{id}/health?hours= | cloud.read | `{checks: [...]}` (1–72h) |
 | GET /cloud/settings | cloud.read | `{settings, defaults}` |
@@ -403,6 +405,44 @@ keeps 72h of history.
 `PUT /cloud/settings` also takes `migration_parallel` (1–10, default 2)
 and `default_backup_policy_id` (policy given to newly provisioned
 tenants, or null).
+
+### Pinned images and tenant manifests
+
+Every tenant runs the images it was provisioned (or last upgraded) with,
+in its record as `images: {nextcloud, onlyoffice, db, *_digest}`.
+Redeploy, move, copy and restore keep them; changing the images in
+Cloud Settings never changes an existing tenant. After each deploy the
+agent reports the registry digest each reference resolved to, and later
+deploys pull `name@digest`, so a moving tag such as `:latest` recreates
+the same image. `upgrade` deploys the settings' images (by tag) and
+records their new digests on success; a failed upgrade leaves the record
+on the old images (redeploy returns to them). Nextcloud upgrades are
+refused when they skip a major version or go back one; MariaDB runs with
+`MARIADB_AUTO_UPGRADE=1`. Back up first: a Nextcloud upgrade migrates its
+data on start.
+
+The same facts are written next to the tenant's data as
+`<data_path>/rmmagic-tenant.json` (format 1: tenant ID, name, display
+name, admin email, images and digests, ports, plan, backup policy; no
+secrets) by every deploy, and back-filled by the worker for older tenants
+(`manifest_at` in tenant JSON). It travels with moves, copies and
+backups — a restore deploys the images recorded with the restored data —
+and lets **discover/import** adopt a server's stacks again, e.g. after
+the host was decommissioned and added back:
+
+| Status | Meaning | Import does |
+|---|---|---|
+| `importable` | no record with that tenant ID | creates the record with the manifest's ID, name, ports, images and plan, and the secrets read from the stack |
+| `reattach` | the record sits on a server whose device is decommissioned | moves the record to this server (path, ports from the manifest, secrets from the stack) |
+| `known` | already this server's tenant | — |
+| `elsewhere` | the tenant runs on another active server: a stale copy | — (Clean up removes it) |
+| `conflict` | name or ports taken by another tenant | — |
+| `invalid` | unreadable manifest or missing secrets | — |
+
+A discovery prints each stack's secrets once; the server seals them with
+the master key when it applies the result and removes them from the
+stored job output in the same transaction. Stacks without a manifest are
+listed as `legacy` and can't be imported.
 
 ### Moving and copying tenants
 

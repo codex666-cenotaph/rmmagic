@@ -1464,6 +1464,9 @@ export interface CloudTenant {
   active_task_status: JobStatus | null;
   health: CloudHealthCheck | null;
   backup_policy_id: string | null;
+  /** Pinned images (what redeploy/move/restore use) and their digests. */
+  images: TenantImages;
+  manifest_at: string | null;
   last_backup: CloudBackup | null;
   migration_id: string | null;
   migration_stage: CloudMigrationStage | null;
@@ -1489,7 +1492,10 @@ export type CloudTaskAction =
   | "migrate_remove_source"
   | "backup"
   | "backup_check"
-  | "restore";
+  | "restore"
+  | "upgrade"
+  | "manifest"
+  | "discover";
 
 export interface CloudTask {
   id: string;
@@ -1585,9 +1591,9 @@ export const createCloudTenant = (body: {
   max_users: number;
   storage_gb: number;
 }) => request<{ id: string; task_id: string }>("POST", "/cloud/tenants", body);
-export type CloudTenantAction = "start" | "stop" | "redeploy" | "deprovision";
+export type CloudTenantAction = "start" | "stop" | "redeploy" | "upgrade" | "deprovision";
 export const cloudTenantAction = (id: string, action: CloudTenantAction) =>
-  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/action`, { action });
+  request<{ task_id: string; warning?: string }>("POST", `/cloud/tenants/${id}/action`, { action });
 export const deleteCloudTenant = (id: string, force = false) =>
   request<{ ok: true }>("DELETE", `/cloud/tenants/${id}${force ? "?force=true" : ""}`);
 export const getCloudTenantHealth = (id: string, hours = 6) =>
@@ -1830,3 +1836,53 @@ export const runCloudTenantBackup = (id: string) =>
   request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backup`, {});
 export const restoreCloudTenant = (id: string, backupId: string) =>
   request<{ task_id: string }>("POST", `/cloud/tenants/${id}/restore`, { backup_id: backupId });
+
+// ---- CloudManager: pinned images, discovery / import ----
+
+export interface TenantImages {
+  nextcloud: string;
+  onlyoffice: string;
+  db: string;
+  nextcloud_digest: string | null;
+  onlyoffice_digest: string | null;
+  db_digest: string | null;
+}
+
+export type DiscoveredStatus = "known" | "reattach" | "elsewhere" | "importable" | "conflict" | "invalid";
+
+export interface DiscoveredStack {
+  folder: string;
+  running: boolean;
+  status: DiscoveredStatus;
+  detail: string;
+  existing_tenant_id?: string;
+  manifest: {
+    tenant_id: string;
+    name: string;
+    display_name: string;
+    admin_email: string;
+    nextcloud_image: string;
+    onlyoffice_image: string;
+    db_image: string;
+    nextcloud_port: number;
+    onlyoffice_port: number;
+    db_port: number;
+    updated_at: string;
+  };
+}
+
+export interface DiscoverResult {
+  ok: boolean;
+  error: string | null;
+  data_root: string;
+  stacks: DiscoveredStack[];
+  legacy: string[];
+}
+
+export const discoverCloudServer = (id: string) =>
+  request<{ task_id: string }>("POST", `/cloud/servers/${id}/discover`, {});
+export const importCloudStacks = (id: string, taskId: string, folders: string[]) =>
+  request<{ results: Record<string, string> }>("POST", `/cloud/servers/${id}/import`, {
+    task_id: taskId,
+    folders,
+  });

@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -478,5 +479,143 @@ func TestCleanupScript(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, keep)); err != nil {
 			t.Fatalf("%s was removed", keep)
 		}
+	}
+}
+
+// fakeDocker puts a docker stub first on PATH: compose commands succeed,
+// 'occ status' reports installed, images resolve to a fixed digest.
+func fakeDocker(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+case "$*" in
+  "image inspect"*) echo "$4@sha256:` + strings.Repeat("ab", 32) + `"; exit 0 ;;
+  *"occ status"*) echo '{"installed":true}'; exit 0 ;;
+  "compose ps"*) [ -f .running ] && echo id; exit 0 ;;
+  "compose up"*|"compose start"*) touch .running; exit 0 ;;
+  "compose stop"*|"compose down"*) rm -f .running; exit 0 ;;
+  inspect*) echo healthy; exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return bin
+}
+
+func TestProvisionWritesManifest(t *testing.T) {
+	fakeDocker(t)
+	root := t.TempDir()
+	p := filepath.Join(root, "acme")
+	params := map[string]string{
+		"NAME": "acme", "DATA_PATH": p, "PUBLIC_HOST": "cloud.test", "NC_PORT": "8100", "OO_PORT": "8200", "DB_PORT": "13306",
+		"NC_IMAGE": "nextcloud:28-apache", "OO_IMAGE": "ghcr.io/euro-office/documentserver:latest",
+		"DB_IMAGE": "mariadb:10.11@sha256:" + strings.Repeat("cd", 32),
+		"ADMIN_EMAIL": "admin@acme.test", "TENANT_ID": "0b6e2f3a-1111-4222-8333-944445555666",
+		"DISPLAY_NAME": `Acme "Corp" \ Co`, "MAX_USERS": "50", "STORAGE_GB": "100",
+		"SECRET_DB_PASSWORD": "dbpw", "SECRET_ADMIN_PASSWORD": "adminpw", "SECRET_JWT_SECRET": "jwt",
+	}
+	out, err := runScript(t, ActionProvision, params)
+	if err != nil {
+		t.Fatalf("provision: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(p, "rmmagic-tenant.json"))
+	if err != nil {
+		t.Fatalf("no manifest: %v\n%s", err, out)
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("manifest is not valid JSON: %v\n%s", err, raw)
+	}
+	if m.DisplayName != `Acme "Corp" \ Co` || m.NextcloudImage != "nextcloud:28-apache" ||
+		m.NextcloudDigest != "sha256:"+strings.Repeat("ab", 32) || m.DBImage != "mariadb:10.11" ||
+		m.DBDigest != "sha256:"+strings.Repeat("cd", 32) || m.NextcloudPort != 8100 || m.Format != 1 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	im, ok := reportedImages(ParseOutput(out))
+	if !ok || im.DB != "mariadb:10.11" || im.DBDigest == nil || *im.DBDigest != "sha256:"+strings.Repeat("cd", 32) {
+		t.Fatalf("reported images = %+v %v", im, ok)
+	}
+	env, _ := os.ReadFile(filepath.Join(p, ".env"))
+	if !strings.Contains(string(env), "DB_IMAGE=mariadb:10.11@sha256:") {
+		t.Fatalf(".env must deploy the pinned digest:\n%s", env)
+	}
+
+	// The back-fill reads what is deployed (.env), not its parameters.
+	_ = os.Remove(filepath.Join(p, "rmmagic-tenant.json"))
+	params["NC_IMAGE"] = "nextcloud:99"
+	out, err = runScript(t, ActionManifest, params)
+	if err != nil {
+		t.Fatalf("manifest: %v\n%s", err, out)
+	}
+	if v, _ := firstValue(ParseOutput(out), "img_nextcloud"); !strings.HasPrefix(v, "nextcloud:28-apache|sha256:") {
+		t.Fatalf("back-fill must report the deployed image, got %q", v)
+	}
+
+	// Discovery finds it with its secrets; a stack without manifest is legacy.
+	if err := os.MkdirAll(filepath.Join(root, "old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "old", "docker-compose.yml"), []byte("x"), 0o644)
+	out, err = runScript(t, ActionDiscover, map[string]string{"DATA_ROOT": root})
+	if err != nil {
+		t.Fatalf("discover: %v\n%s", err, out)
+	}
+	kvs := ParseOutput(out)
+	if l := allValues(kvs, "stack_legacy"); len(l) != 1 || l[0] != "old" {
+		t.Fatalf("legacy = %v", l)
+	}
+	st := allValues(kvs, "stack")
+	sec := allValues(kvs, "stack_secret")
+	if len(st) != 1 || !strings.HasPrefix(st[0], "acme|1|") || len(sec) != 1 {
+		t.Fatalf("stacks = %v / %v\n%s", st, sec, out)
+	}
+	f := strings.Split(sec[0], "|")
+	if b, _ := base64.StdEncoding.DecodeString(f[1]); string(b) != "dbpw" {
+		t.Fatalf("db password = %q", b)
+	}
+	if b, _ := base64.StdEncoding.DecodeString(f[3]); string(b) != "jwt" {
+		t.Fatalf("jwt = %q", b)
+	}
+	if strings.Count(stripLines(out, "CM:stack_secret="), "stack_secret") != 0 {
+		t.Fatal("stripLines left the secrets in")
+	}
+
+	// A restore deploys what the restored manifest says, not the parameters.
+	params["USE_MANIFEST_IMAGES"] = "1"
+	params["NC_IMAGE"] = "nextcloud:29-apache"
+	out, err = runScript(t, ActionProvision, params)
+	if err != nil {
+		t.Fatalf("redeploy: %v\n%s", err, out)
+	}
+	env, _ = os.ReadFile(filepath.Join(p, ".env"))
+	if !strings.Contains(string(env), "NC_IMAGE=nextcloud:28-apache@sha256:"+strings.Repeat("ab", 32)) {
+		t.Fatalf("restore must use the manifest's images:\n%s", env)
+	}
+}
+
+func TestPinnedAndUpgradeRules(t *testing.T) {
+	d := "sha256:" + strings.Repeat("ef", 32)
+	if got := Pinned("nextcloud:28-apache", &d); got != "nextcloud:28-apache@"+d {
+		t.Fatalf("Pinned = %q", got)
+	}
+	bad := "md5:x"
+	if got := Pinned("nextcloud:28-apache", &bad); got != "nextcloud:28-apache" {
+		t.Fatalf("bad digest pinned: %q", got)
+	}
+	im := func(nc string) store.TenantImages { return store.TenantImages{Nextcloud: nc} }
+	if _, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:29-apache")); err != nil {
+		t.Fatalf("28 -> 29: %v", err)
+	}
+	if _, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:30-apache")); err == nil {
+		t.Fatal("28 -> 30 must be refused")
+	}
+	if _, err := CheckUpgrade(im("nextcloud:29.0.4-apache"), im("nextcloud:28")); err == nil {
+		t.Fatal("downgrade must be refused")
+	}
+	if w, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:latest")); err != nil || w == "" {
+		t.Fatalf("unversioned tag: warning %q, err %v", w, err)
 	}
 }

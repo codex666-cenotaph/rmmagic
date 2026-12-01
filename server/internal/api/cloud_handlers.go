@@ -119,6 +119,9 @@ type cloudTenantJSON struct {
 	ActiveTaskStatus *string                  `json:"active_task_status"`
 	Health           *store.CloudTenantHealth `json:"health"`
 	BackupPolicyID   *uuid.UUID               `json:"backup_policy_id"`
+	// Pinned images (refs + digests) and when the manifest was last written.
+	Images     store.TenantImages `json:"images"`
+	ManifestAt *time.Time         `json:"manifest_at"`
 	LastBackup       *store.CloudBackup       `json:"last_backup"`
 	// Active move/copy touching this tenant, if any.
 	MigrationID    *uuid.UUID `json:"migration_id"`
@@ -137,7 +140,7 @@ func toCloudTenantJSON(t store.CloudTenant, publicHost string, h *store.CloudTen
 		DataPath:      t.DataPath, Status: t.Status, ProvisionLog: t.ProvisionLog, LastError: t.LastError,
 		MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 		ActiveTaskID: t.ActiveJobID, ActiveTaskStatus: t.ActiveJobState, Health: h,
-		BackupPolicyID: t.BackupPolicyID,
+		BackupPolicyID: t.BackupPolicyID, Images: t.Images, ManifestAt: t.ManifestAt,
 		CreatedAt:      t.CreatedAt, UpdatedAt: t.UpdatedAt,
 	}
 }
@@ -205,6 +208,17 @@ func toCloudTaskJSON(t store.CloudTask, withOutput bool) cloudTaskJSON {
 	}
 	if len(out.Result) == 0 {
 		out.Result = json.RawMessage("null")
+	}
+	if t.Action == cloud.ActionDiscover {
+		var r cloud.DiscoverResult
+		if json.Unmarshal(out.Result, &r) == nil {
+			for i := range r.Stacks {
+				r.Stacks[i].Sealed = ""
+			}
+			if raw, err := json.Marshal(r); err == nil {
+				out.Result = raw
+			}
+		}
 	}
 	if withOutput {
 		out.Output = t.Output
@@ -534,6 +548,14 @@ func (s *Server) handleCreateCloudServer(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 		tasks = append(tasks, t)
+		// ... and any tenant stacks already on its disk (a host added back
+		// after a decommission): offered for import on the server page.
+		t, err = cloud.CreateTask(ctx, tx, p.TenantID, cs, nil, cloud.ActionDiscover,
+			map[string]string{"DATA_ROOT": cloud.DataRootFor(cs, set)}, userIDPtr(p), 0)
+		if err != nil {
+			return err
+		}
+		tasks = append(tasks, t)
 		return recordAudit(ctx, tx, "cloud.server.create", "cloud_server", id,
 			map[string]any{"name": req.Name, "device_id": dev.ID, "hostname": dev.Hostname})
 	})
@@ -713,6 +735,63 @@ func (s *Server) handleCloudServerCleanup(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// handleCloudServerDiscover finds tenant stacks (with manifests) under
+// the server's data root, to import or reattach them.
+func (s *Server) handleCloudServerDiscover(w http.ResponseWriter, r *http.Request) {
+	s.serverTask(w, r, cloud.ActionDiscover, func(_ context.Context, _ pgx.Tx, cs store.CloudServer, set store.CloudSettings) (map[string]string, error) {
+		return map[string]string{"DATA_ROOT": cloud.DataRootFor(cs, set)}, nil
+	})
+}
+
+// handleCloudServerImport imports (or reattaches) stacks a discover task
+// found on this server.
+func (s *Server) handleCloudServerImport(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		TaskID  uuid.UUID `json:"task_id"`
+		Folders []string  `json:"folders"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if len(req.Folders) == 0 || len(req.Folders) > 200 {
+		writeError(w, http.StatusBadRequest, "select 1-200 stacks")
+		return
+	}
+	var results map[string]string
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, id)
+		if err != nil {
+			return err
+		}
+		task, err := store.GetCloudTask(ctx, tx, req.TaskID)
+		if err != nil {
+			return err
+		}
+		if task.ServerID != cs.ID || task.Action != cloud.ActionDiscover || task.AppliedAt == nil {
+			return errBadRequest{"task_id must be a finished discovery of this server"}
+		}
+		if time.Since(task.CreatedAt) > 24*time.Hour {
+			return errCloudConflict{"that discovery is more than a day old; run it again"}
+		}
+		results, err = cloud.ImportStacks(ctx, tx, s.Box, p.TenantID, task, req.Folders)
+		if err != nil {
+			return err
+		}
+		return recordAudit(ctx, tx, "cloud.server.import", "cloud_server", cs.ID,
+			map[string]any{"name": cs.Name, "results": results})
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
 func (s *Server) handleCloudServerBrowse(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
@@ -779,6 +858,14 @@ func (s *Server) handleGetCloudTask(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out = toCloudTaskJSON(t, true)
+		// A discovery shows the stacks as they stand now (imported since?).
+		if t.Action == cloud.ActionDiscover && t.AppliedAt != nil {
+			if r, err := cloud.RefreshDiscoverResult(ctx, tx, t); err == nil {
+				if raw, err := json.Marshal(r); err == nil {
+					out.Result = raw
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -982,6 +1069,8 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 			MaxUsers: req.MaxUsers, StorageGB: req.StorageGB,
 			// New tenants get the default backup policy, if one is set.
 			BackupPolicyID: set.DefaultBackupPolicyID,
+			// ... and the current images, pinned from now on.
+			Images: cloud.SettingsImages(set),
 		}
 		if err := store.CreateCloudTenant(ctx, tx, p.TenantID, nt); err != nil {
 			return err
@@ -1057,10 +1146,13 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 		action, transitional = cloud.ActionProvision, "provisioning"
 	case "deprovision":
 		action, transitional = cloud.ActionDeprovision, "deprovisioning"
+	case "upgrade":
+		action, transitional = cloud.ActionUpgrade, "provisioning"
 	default:
-		writeError(w, http.StatusBadRequest, "action must be start, stop, redeploy or deprovision")
+		writeError(w, http.StatusBadRequest, "action must be start, stop, redeploy, upgrade or deprovision")
 		return
 	}
+	var warning string
 	var task cloud.Task
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		t, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, id, true)
@@ -1088,6 +1180,26 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 			}
 			params = cloud.ProvisionParams(t, cs, set, sec)
 		}
+		if action == cloud.ActionUpgrade {
+			if t.Status == "deprovisioned" {
+				return errCloudConflict{"the tenant is deprovisioned"}
+			}
+			to := cloud.SettingsImages(set)
+			if warning, err = cloud.CheckUpgrade(t.Images, to); err != nil {
+				return errCloudConflict{err.Error()}
+			}
+			sec, err := cloud.OpenSecrets(s.Box, p.TenantID, t.ID, t.SecretsSealed)
+			if err != nil {
+				return err
+			}
+			// The settings' references, unpinned: pull what the tags point
+			// at now; the deploy records the new digests.
+			t.Images = to
+			params = cloud.ProvisionParams(t, cs, set, sec)
+			if t.Status == "stopped" {
+				params["STOP_AFTER"] = "1"
+			}
+		}
 		task, err = cloud.CreateTask(ctx, tx, p.TenantID, cs, &t.ID, action, params, userIDPtr(p), 0)
 		if err != nil {
 			return err
@@ -1102,7 +1214,7 @@ func (s *Server) handleCloudTenantAction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.deliverCloudTasks(ctx, p.TenantID, []cloud.Task{task})
-	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": task.JobID})
+	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": task.JobID, "warning": warning})
 }
 
 // handleDeleteCloudTenant drops a tenant record. Without force the stack

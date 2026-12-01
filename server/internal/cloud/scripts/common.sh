@@ -266,3 +266,65 @@ check() { cm check "$1|$2|$3|$4"; [ "$2" = fail ] && echo "CHECK FAILED: $3: $4"
 fatal() { check "$1" fail "$2" "$3"; die "$3"; }
 check_value() { cm check_value "$1|$2"; }
 human_kb() { awk -v k="$1" 'BEGIN{ if (k>=1048576) printf "%.1f GB", k/1048576; else printf "%.0f MB", k/1024 }'; }
+
+# --- tenant manifest (<data_path>/rmmagic-tenant.json) ---
+# What a tenant is and which images it runs, kept next to its data so it
+# travels with moves, copies and backups and lets a server's stacks be
+# imported again. No secrets (those stay in secrets/ and .env, mode 600).
+# One key per line: written and read by these scripts, parsed as JSON by
+# the server.
+MANIFEST_FILE=rmmagic-tenant.json
+
+jesc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# Registry digest (sha256:...) of a local image reference, or "".
+image_digest() {
+	case "$1" in *@sha256:*) printf '%s' "${1##*@}"; return ;; esac
+	docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" 2>/dev/null |
+		sed -n 's/.*@\(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n 1
+}
+
+# Strip a pinned digest: nextcloud:28-apache@sha256:... -> nextcloud:28-apache
+image_ref() { printf '%s' "${1%%@*}"; }
+
+# mf_get FILE KEY: a string or number value from a manifest.
+mf_get() { sed -n "s/^  \"$2\": \"\{0,1\}\([^\"]*\)\"\{0,1\},\{0,1\}\$/\1/p" "$1" | head -n 1; }
+
+# write_manifest DIR NC_IMAGE OO_IMAGE DB_IMAGE NC_PORT OO_PORT DB_PORT
+# (images as deployed, possibly name@digest); the rest from parameters.
+write_manifest() {
+	local dir="$1" nc="$2" oo="$3" db="$4" tmp
+	local ncd ood dbd
+	ncd=$(image_digest "$nc")
+	ood=$(image_digest "$oo")
+	dbd=$(image_digest "$db")
+	tmp="$dir/.$MANIFEST_FILE.tmp"
+	cat >"$tmp" <<MF
+{
+  "format": 1,
+  "tenant_id": "$(jesc "$(param TENANT_ID)")",
+  "name": "$(jesc "$(param NAME)")",
+  "display_name": "$(jesc "$(param DISPLAY_NAME)")",
+  "admin_email": "$(jesc "$(param ADMIN_EMAIL)")",
+  "nextcloud_image": "$(jesc "$(image_ref "$nc")")",
+  "nextcloud_digest": "$ncd",
+  "onlyoffice_image": "$(jesc "$(image_ref "$oo")")",
+  "onlyoffice_digest": "$ood",
+  "db_image": "$(jesc "$(image_ref "$db")")",
+  "db_digest": "$dbd",
+  "nextcloud_port": ${5:-0},
+  "onlyoffice_port": ${6:-0},
+  "db_port": ${7:-0},
+  "max_users": $(param MAX_USERS | tr -cd 0-9 | sed 's/^$/0/'),
+  "storage_gb": $(param STORAGE_GB | tr -cd 0-9 | sed 's/^$/0/'),
+  "backup_policy_id": "$(param BACKUP_POLICY_ID | tr -cd '0-9a-f-')",
+  "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+MF
+	chmod 644 "$tmp" && mv -f "$tmp" "$dir/$MANIFEST_FILE"
+	cm img_nextcloud "$(image_ref "$nc")|$ncd"
+	cm img_onlyoffice "$(image_ref "$oo")|$ood"
+	cm img_db "$(image_ref "$db")|$dbd"
+	cm manifest 1
+	echo "Manifest written: $dir/$MANIFEST_FILE"
+}

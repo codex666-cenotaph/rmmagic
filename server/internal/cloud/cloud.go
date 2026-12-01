@@ -57,6 +57,11 @@ const (
 	ActionBackup      = "backup"
 	ActionBackupCheck = "backup_check"
 	ActionRestore     = "restore"
+
+	// Images and manifests, see images.go.
+	ActionUpgrade  = "upgrade"  // redeploy on the images from settings
+	ActionManifest = "manifest" // (re)write the tenant's manifest
+	ActionDiscover = "discover" // find stacks on a server's disk
 )
 
 type actionSpec struct {
@@ -86,6 +91,10 @@ var actions = map[string]actionSpec{
 	ActionBackup:      {[]string{"backup.sh"}, 6 * 3600, 6 * time.Hour},
 	ActionBackupCheck: {[]string{"backup_check.sh"}, 300, time.Hour},
 	ActionRestore:     {[]string{"restore.sh", "provision.sh"}, 6 * 3600, 24 * time.Hour},
+
+	ActionUpgrade:  {[]string{"provision.sh"}, 3600, 24 * time.Hour},
+	ActionManifest: {[]string{"manifest.sh"}, 120, time.Hour},
+	ActionDiscover: {[]string{"discover.sh"}, 300, time.Hour},
 }
 
 // Script returns the full script body for an action: the shared prelude
@@ -253,24 +262,30 @@ func RandomPassword(n int) (string, error) {
 	return string(b), nil
 }
 
-// ProvisionParams builds the provision task's parameters. SECRET_* keys
-// are redacted from the jobs API and scrubbed once the task is applied.
-func ProvisionParams(t store.CloudTenant, srv store.CloudServer, set store.CloudSettings, sec Secrets) map[string]string {
-	return map[string]string{
+// ProvisionParams builds the provision task's parameters: the tenant's
+// pinned images (name@digest once a deploy recorded the digest) and what
+// its manifest records. SECRET_* keys are redacted from the jobs API and
+// scrubbed once the task is applied.
+func ProvisionParams(t store.CloudTenant, srv store.CloudServer, _ store.CloudSettings, sec Secrets) map[string]string {
+	p := map[string]string{
 		"NAME":                  t.Name,
 		"DATA_PATH":             t.DataPath,
 		"PUBLIC_HOST":           srv.PublicHost,
 		"NC_PORT":               fmt.Sprint(t.NextcloudPort),
 		"OO_PORT":               fmt.Sprint(t.OnlyofficePort),
 		"DB_PORT":               fmt.Sprint(t.DBPort),
-		"NC_IMAGE":              set.NextcloudImage,
-		"OO_IMAGE":              set.OnlyofficeImage,
-		"DB_IMAGE":              set.DBImage,
 		"ADMIN_EMAIL":           t.AdminEmail,
 		"SECRET_DB_PASSWORD":    sec.DBPassword,
 		"SECRET_ADMIN_PASSWORD": sec.AdminPassword,
 		"SECRET_JWT_SECRET":     sec.JWTSecret,
 	}
+	for k, v := range ImageParams(t.Images) {
+		p[k] = v
+	}
+	for k, v := range ManifestParams(t) {
+		p[k] = v
+	}
+	return p
 }
 
 // DataRootFor resolves a server's effective tenant data root.

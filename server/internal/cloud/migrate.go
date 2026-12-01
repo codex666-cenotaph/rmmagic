@@ -219,7 +219,14 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 		params = map[string]string{
 			"NAME": m.TargetName, "DATA_PATH": m.TargetPath, "MIGRATION_ID": m.ID.String(),
 			"AUTH_KEY": m.SSHPublicKey,
-			"NC_IMAGE": set.NextcloudImage, "OO_IMAGE": set.OnlyofficeImage, "DB_IMAGE": set.DBImage,
+		}
+		// Pre-pull the images the tenant runs (pinned), not the settings'.
+		if m.CloudTenantID != nil {
+			if src, err := store.GetCloudTenant(ctx, tx, *m.CloudTenantID); err == nil {
+				for k, v := range ImageParams(src.Images) {
+					params[k] = v
+				}
+			}
 		}
 		// The target tests the key against its own sshd before any copying.
 		key, err := box.Open(m.SSHKeySealed, migrationKeyAD(tenantID, m.ID))

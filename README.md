@@ -119,6 +119,13 @@ agents online, target folder free, sshd and the key, SSH from the source,
 a 16 MB test copy (throughput and a copy-time estimate), integrity, disk
 space and the backup destination — without touching the tenants.
 
+**Images and manifests:** each tenant keeps the images it was created
+with (pinned by digest) until you **Upgrade** it in the tenant dialog;
+changing Cloud Settings never changes a running tenant. A manifest
+(`rmmagic-tenant.json`) next to each tenant's data records what it is and
+runs, so **Find stacks on disk** on a server page can import its stacks
+again — e.g. after a host is decommissioned and added back.
+
 **Backups:** Cloud Settings → *Backup destinations* (folder/NFS mount,
 SFTP or S3) and *Backup policies* (schedule + retention); assign a
 policy in the tenant dialog's Backups tab or as the default for new

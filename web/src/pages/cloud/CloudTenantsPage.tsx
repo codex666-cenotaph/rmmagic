@@ -463,6 +463,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                       nextcloud {t.nextcloud_port} · office {t.onlyoffice_port} · db 127.0.0.1:{t.db_port}
                     </td>
                   </tr>
+                  <TenantImagesRow t={t} />
                   <tr>
                     <th>Plan</th>
                     <td>
@@ -495,6 +496,97 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
         </>
       )}
     </Modal>
+  );
+}
+
+const shortDigest = (d: string | null) => (d ? d.replace("sha256:", "").slice(0, 12) : null);
+
+/** The tenant's pinned images, and an upgrade to Cloud Settings' images
+ * when those differ. */
+function TenantImagesRow({ t }: { t: api.CloudTenant }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ["cloud-settings"], queryFn: api.getCloudSettings });
+  const upgrade = useMutation({
+    mutationFn: () => api.cloudTenantAction(t.id, "upgrade"),
+    onSuccess: (r) => {
+      if (r.warning) alert(`Upgrade started. Note: ${r.warning}.`);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["cloud-tenants"] });
+    },
+  });
+  const set = settings.data?.settings;
+  const rows: [string, string, string | null, string | undefined][] = [
+    ["Nextcloud", t.images.nextcloud, t.images.nextcloud_digest, set?.nextcloud_image],
+    ["Euro-Office", t.images.onlyoffice, t.images.onlyoffice_digest, set?.onlyoffice_image],
+    ["MariaDB", t.images.db, t.images.db_digest, set?.db_image],
+  ];
+  // Same rule as the server: Nextcloud never goes back a major version.
+  const major = (ref: string) => Number(/:(\d+)(?:[.-]|$)/.exec(ref.split("@")[0])?.[1] ?? 0);
+  const ncOlder =
+    !!set && major(set.nextcloud_image) > 0 && major(set.nextcloud_image) < major(t.images.nextcloud);
+  const newer = rows.filter(([label, cur, , want]) => want && want !== cur && !(label === "Nextcloud" && ncOlder));
+  const busy = TENANT_BUSY.includes(t.status) || upgrade.isPending;
+  return (
+    <tr>
+      <th>Images</th>
+      <td>
+        <div style={{ display: "grid", gap: 2 }}>
+          {rows.map(([label, ref, digest]) => (
+            <div key={label} className="mono" style={{ fontSize: 12.5 }}>
+              {ref}
+              {digest ? (
+                <span className="muted" title={digest}>
+                  {" "}
+                  @{shortDigest(digest)}
+                </span>
+              ) : (
+                <span className="muted"> (digest recorded on the next deploy)</span>
+              )}
+            </div>
+          ))}
+        </div>
+        {newer.length > 0 && t.status !== "deprovisioned" && (
+          <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="badge badge-warn">upgrade available</span>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {newer.map(([label, , , want]) => `${label} → ${want}`).join(", ")}
+            </span>
+            {can("cloud.manage") && (
+              <button
+                type="button"
+                className="btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    confirm(
+                      `Upgrade ${t.display_name} to ${newer.map(([, , , w]) => w).join(", ")}? ` +
+                        `The stack is redeployed on the new images (Nextcloud and MariaDB upgrade their data on start). ` +
+                        `${t.backup_policy_id ? "Consider a backup first (Backups tab)." : "This tenant has no backups: consider one first."}`,
+                    )
+                  )
+                    upgrade.mutate();
+                }}
+              >
+                Upgrade
+              </button>
+            )}
+          </div>
+        )}
+        {ncOlder && (
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            Cloud Settings has an older Nextcloud ({set!.nextcloud_image}); Nextcloud can't be downgraded.
+          </div>
+        )}
+        {t.manifest_at == null && (
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            No manifest on the server yet (written automatically).
+          </div>
+        )}
+        <ErrorText error={upgrade.error} />
+      </td>
+    </tr>
   );
 }
 

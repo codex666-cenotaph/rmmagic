@@ -167,8 +167,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 	case ActionCleanup:
 		result = map[string]any{"ok": ok, "removed": allValues(kvs, "removed"),
 			"revoked": allValues(kvs, "revoked"), "error": errIf(!ok, t.Status, out)}
-	case ActionProvision, ActionStart, ActionStop, ActionDeprovision:
+	case ActionProvision, ActionUpgrade, ActionStart, ActionStop, ActionDeprovision:
 		err = applyLifecycle(ctx, tx, t, ok, kvs, out)
+	case ActionManifest:
+		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
+	case ActionDiscover:
+		result, err = applyDiscover(ctx, tx, box, tenantID, t, ok, kvs, out)
 	case ActionBackup:
 		result, err = applyBackup(ctx, tx, t, ok, kvs, out)
 	case ActionRestore:
@@ -185,6 +189,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 	}
 	if err != nil {
 		return nil, err
+	}
+	switch t.Action {
+	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionManifest:
+		if err := recordImages(ctx, tx, t, ok, kvs); err != nil {
+			return nil, err
+		}
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -357,7 +367,7 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 	var status string
 	var lastErr *string
 	switch t.Action {
-	case ActionProvision:
+	case ActionProvision, ActionUpgrade:
 		status = "running"
 		if v, _ := firstValue(kvs, "stopped"); v == "1" {
 			status = "stopped"
@@ -388,7 +398,7 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 		lastErr = &msg
 	}
 	var log *string
-	if t.Action == ActionProvision || t.Action == ActionDeprovision || t.Action == ActionRestore || !ok {
+	if t.Action == ActionProvision || t.Action == ActionUpgrade || t.Action == ActionDeprovision || t.Action == ActionRestore || !ok {
 		l := tail(stripResultLines(out), maxLogBytes)
 		if l == "" {
 			l = errorSummary(t.Status, out)

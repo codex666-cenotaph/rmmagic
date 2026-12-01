@@ -133,6 +133,12 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)
 		return s["cpu_cores"] == float64(8)
 	})
+	// A new server also gets a discovery of the stacks already on its disk.
+	cmd, spec = nextCommand("discover")
+	if !strings.Contains(spec.Body, "DISCOVER_OK") || spec.Parameters["DATA_ROOT"] != "/srv/cloud" {
+		t.Fatalf("second task after create must be a discovery: %v", spec.Parameters)
+	}
+	reply(cmd, true, "CM:stack_legacy=old-stack\nDISCOVER_OK\n")
 	srvJSON := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)
 	if srvJSON["ram_gb"] != float64(32) || srvJSON["os_info"] != "Ubuntu 24.04 LTS" || srvJSON["status"] != "online" {
 		t.Fatalf("server facts not applied: %v", srvJSON)

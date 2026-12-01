@@ -40,7 +40,7 @@ export function CloudSettingsPage() {
     <div>
       <PageHeader
         title="Cloud Settings"
-        description="Defaults for tenant stacks, migrations and backups. Existing stacks pick up image changes on their next redeploy."
+        description="Defaults for tenant stacks, migrations and backups. Existing tenants keep their images until you upgrade them (tenant dialog → Upgrade)."
       />
       <form onSubmit={submit}>
         <fieldset disabled={!canManage} style={{ border: 0, padding: 0, margin: 0 }}>
@@ -72,7 +72,8 @@ export function CloudSettingsPage() {
             <div className="settings-section-text">
               <h2>Images</h2>
               <p>
-                Container images for each tenant stack. Euro-Office is an AGPL fork of OnlyOffice
+                Images for new tenants and for upgrades. Each tenant runs the images it was created or last
+                upgraded with (pinned by digest), so changing these never changes a running tenant. Euro-Office is an AGPL fork of OnlyOffice
                 DocumentServer, compatible with the Nextcloud ONLYOFFICE connector.
               </p>
             </div>

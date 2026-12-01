@@ -355,6 +355,8 @@ func StartRestore(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uui
 		params[k] = v
 	}
 	params["SNAPSHOT"] = *snap.SnapshotID
+	// Deploy what the restored data was saved with (its manifest).
+	params["USE_MANIFEST_IMAGES"] = "1"
 	params["HOST_TAG"] = t.ID.String()
 	if t.Status == "stopped" {
 		params["STOP_AFTER"] = "1"
