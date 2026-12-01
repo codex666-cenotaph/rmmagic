@@ -12,6 +12,7 @@ import {
   listAssistantConversations,
 } from "../api/client";
 import { fmtTime } from "./ui";
+import { Markdown } from "./Markdown";
 
 // LiveTool is a tool run shown while the assistant is still working.
 interface LiveTool {
@@ -464,7 +465,9 @@ export function Assistant({
                   ))}
                 </div>
               )}
-              <div className="assistant-bubble">{t.content}</div>
+              <div className={`assistant-bubble${t.role === "assistant" ? " assistant-md" : ""}`}>
+                {t.role === "assistant" ? <Markdown text={t.content} /> : t.content}
+              </div>
             </div>
           ))}
           {pending && !busy && (

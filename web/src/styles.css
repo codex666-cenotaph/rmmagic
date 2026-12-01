@@ -4562,3 +4562,56 @@ table.scripts-table tr.group-row:hover {
 .nowrap {
   white-space: nowrap;
 }
+
+/* Rendered Markdown in assistant replies. */
+.assistant-bubble.assistant-md {
+  white-space: normal;
+}
+
+.md > * {
+  margin: 0;
+}
+
+.md > * + * {
+  margin-top: 8px;
+}
+
+.md ul,
+.md ol {
+  padding-left: 20px;
+}
+
+.md li + li {
+  margin-top: 2px;
+}
+
+.md .md-heading {
+  font-weight: 600;
+}
+
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  word-break: break-word;
+}
+
+.md pre {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.md pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  word-break: normal;
+}
