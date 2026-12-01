@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
+
+var errScheduleScriptChange = errors.New("script_id of an existing schedule can't be changed; create a new schedule instead")
 
 // Schedules fire in UTC: cron expressions are evaluated against UTC
 // wall-clock time by the worker.
@@ -29,9 +32,15 @@ type scheduleJSON struct {
 	Enabled          bool            `json:"enabled"`
 	CheckType        string          `json:"check_type"`
 	WarningExitCodes []int32         `json:"warning_exit_codes"`
-	NextRunAt        time.Time       `json:"next_run_at"`
-	LastRunAt        *time.Time      `json:"last_run_at"`
-	CreatedAt        time.Time       `json:"created_at"`
+	// RequiresAIClearance: set up by the AI assistant; only fires while
+	// the script is cleared for AI.
+	RequiresAIClearance bool `json:"requires_ai_clearance"`
+	// PausedNotCleared: requires AI clearance but the script currently
+	// isn't cleared, so the worker skips it.
+	PausedNotCleared bool       `json:"paused_not_cleared"`
+	NextRunAt        time.Time  `json:"next_run_at"`
+	LastRunAt        *time.Time `json:"last_run_at"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 func toScheduleJSON(s store.Schedule) scheduleJSON {
@@ -44,7 +53,9 @@ func toScheduleJSON(s store.Schedule) scheduleJSON {
 		Name: s.Name, Cron: s.Cron, Target: s.Target, Parameters: s.Parameters,
 		TimeoutS: s.TimeoutS, ExpiresInS: s.ExpiresInS, Enabled: s.Enabled,
 		CheckType: s.CheckType, WarningExitCodes: codes,
-		NextRunAt: s.NextRunAt, LastRunAt: s.LastRunAt, CreatedAt: s.CreatedAt,
+		RequiresAIClearance: s.RequiresAIClearance,
+		PausedNotCleared:    s.RequiresAIClearance && !s.ScriptAICleared,
+		NextRunAt:           s.NextRunAt, LastRunAt: s.LastRunAt, CreatedAt: s.CreatedAt,
 	}
 }
 
@@ -187,14 +198,34 @@ func (s *Server) upsertSchedule(w http.ResponseWriter, r *http.Request, id uuid.
 	targetJSON, _ := json.Marshal(req.Target)
 	nextRun := cronSched.Next(time.Now().UTC())
 
+	// A schedule set up by the AI assistant may only use a script a person
+	// cleared for AI, and keeps that requirement when it fires.
+	viaAI := false
+	if via, _ := ctx.Value(ctxVia).(string); via == "assistant" {
+		viaAI = true
+	}
+
 	confirmed := true
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if id != uuid.Nil {
+			// Updates keep the schedule's script; it can't be swapped.
+			existing, err := store.GetSchedule(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if req.ScriptID != existing.ScriptID {
+				return errScheduleScriptChange
+			}
+		}
 		sc, err := store.GetScript(ctx, tx, req.ScriptID)
 		if err != nil {
 			return err
 		}
 		if sc.ArchivedAt != nil {
 			return store.ErrNotFound
+		}
+		if viaAI && !sc.AICleared {
+			return errScriptNotAICleared
 		}
 		devices, err := resolveAuthorizedTarget(ctx, tx, req.Target, auth.PermScriptsExecute)
 		if err != nil {
@@ -210,26 +241,31 @@ func (s *Server) upsertSchedule(w http.ResponseWriter, r *http.Request, id uuid.
 		if id == uuid.Nil {
 			id, err = store.CreateSchedule(ctx, tx, p.TenantID, req.ScriptID, p.UserID,
 				req.Name, req.Cron, targetJSON, req.Parameters,
-				req.TimeoutS, req.ExpiresInS, enabled, req.CheckType, req.WarningExitCodes, nextRun)
+				req.TimeoutS, req.ExpiresInS, enabled, req.CheckType, req.WarningExitCodes, nextRun, viaAI)
 			if err != nil {
 				return err
 			}
 			return recordAudit(ctx, tx, "schedule.create", "schedule", id,
-				map[string]any{"name": req.Name, "cron": req.Cron, "device_count": len(devices)})
+				map[string]any{"name": req.Name, "cron": req.Cron, "device_count": len(devices), "check_type": req.CheckType})
 		}
-		// Update: the schedule must belong to this tenant (RLS) and exist.
-		if _, err := store.GetSchedule(ctx, tx, id); err != nil {
-			return err
-		}
+		// Update: existence was checked above. A person saving the schedule
+		// takes it over (clears the AI requirement); the assistant sets it.
 		if err := store.UpdateSchedule(ctx, tx, id,
 			req.Name, req.Cron, targetJSON, req.Parameters,
-			req.TimeoutS, req.ExpiresInS, enabled, req.CheckType, req.WarningExitCodes, nextRun); err != nil {
+			req.TimeoutS, req.ExpiresInS, enabled, req.CheckType, req.WarningExitCodes, nextRun, viaAI); err != nil {
 			return err
 		}
 		return recordAudit(ctx, tx, "schedule.update", "schedule", id,
 			map[string]any{"name": req.Name, "cron": req.Cron, "enabled": enabled})
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errScriptNotAICleared):
+		writeError(w, http.StatusForbidden, errScriptNotAICleared.Error())
+		return
+	case errors.Is(err, errScheduleScriptChange):
+		writeError(w, http.StatusBadRequest, errScheduleScriptChange.Error())
+		return
+	case err != nil:
 		writeStoreError(w, err)
 		return
 	}

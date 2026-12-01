@@ -305,11 +305,17 @@ Cron-style recurring dispatch, evaluated in UTC by the worker role.
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /schedules | scripts.read | `{schedules: [{id, script_id, script_name, name, cron, target, parameters, timeout_s, expires_in_s, enabled, check_type, warning_exit_codes, next_run_at, last_run_at, created_at}]}` |
+| GET /schedules | scripts.read | `{schedules: [{id, script_id, script_name, name, cron, target, parameters, timeout_s, expires_in_s, enabled, check_type, warning_exit_codes, requires_ai_clearance, paused_not_cleared, next_run_at, last_run_at, created_at}]}` |
 | POST /schedules | scripts.execute | `{script_id, name, cron, target, parameters?, timeout_s?, expires_in_s?, enabled?, check_type?, warning_exit_codes?, confirm_token?}` → 201 `{id, next_run_at}` |
 | GET /schedules/{id} | scripts.read | one schedule object |
 | PUT /schedules/{id} | scripts.execute | same body as POST → 200 |
 | DELETE /schedules/{id} | scripts.execute | 204 |
+
+Schedules created or changed by the AI assistant need a script that is
+cleared for AI (otherwise 403) and get `requires_ai_clearance: true`: the
+worker only fires them while the script stays cleared (`paused_not_cleared`
+reports when it is skipped). Saving the schedule as a person clears the
+flag. A schedule's `script_id` can't be changed on update (400).
 
 `cron` is a 5-field expression or `@hourly`/`@daily`/`@weekly`/`@monthly`.
 Creating or updating a schedule applies the same blast-radius 409

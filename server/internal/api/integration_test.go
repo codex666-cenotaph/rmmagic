@@ -231,6 +231,7 @@ func TestAPIIntegration(t *testing.T) {
 	testAssistantSurvivesRefresh(t, srv, ts.URL, alpha)
 	testAssistantCustomPrompt(t, srv, alpha)
 	testTargetsAndSchedulesFlow(t, ts.URL, alpha, beta, siteID, srv, appStore, priv)
+	testAssistantHealthCheckFlow(t, srv, appStore, priv, alpha, me, siteID)
 	testAppsAndUpdatesFlow(t, ts.URL, alpha, beta, siteID)
 	testPolicyJSONShape(t, alpha)
 	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)

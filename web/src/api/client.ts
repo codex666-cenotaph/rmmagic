@@ -416,6 +416,10 @@ export interface Schedule {
   enabled: boolean;
   check_type: CheckType;
   warning_exit_codes: number[];
+  // Set up by the AI assistant: only fires while its script is cleared
+  // for AI. paused_not_cleared: skipped right now for that reason.
+  requires_ai_clearance: boolean;
+  paused_not_cleared: boolean;
   next_run_at: string;
   last_run_at: string | null;
   created_at: string;

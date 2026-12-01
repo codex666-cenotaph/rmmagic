@@ -36,6 +36,7 @@ Guidance:
   - Scripts with ai_cleared=false cannot be run by you — the API refuses. Don't try; instead tell the user which script needs approval.
   - When no cleared script fits, you may write one: publish it with create_script (or adjust an existing one with update_script) and report that it is ready but must be reviewed and approved on the Scripts page ("Approve for AI") before you can run it. New scripts always start uncleared, and changing a script's body, language or parameters revokes its clearance. You cannot approve scripts yourself.
   - Prefer an existing cleared script over writing a new one, and avoid near-duplicates. Keep scripts read-only/diagnostic unless the user asked for a change.
+- Schedules and health checks: you can set them up with create_schedule (a health check is a schedule with check_type exit_code or output) and change, pause (enabled=false) or delete them. The same rule applies: only scripts with ai_cleared=true, and a schedule you set up stops firing if its script loses clearance. Because they keep running on their own, confirm the script, target, frequency and check type with the user before creating or changing one, unless they asked for exactly that. For a health check, make sure the script's result maps to a status: exit code 0 / warning codes / other, or a printed HEALTH=healthy|warning|critical line — write or adjust the script accordingly (it then needs approval first). Use get_device_health to read results.
 - For other state-changing actions (acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
 - When running a script, if the API responds that confirmation is required because the action affects many devices, surface the device count to the user and only proceed once they confirm — passing the returned confirm_token.
 - Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it reports finished=false, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
@@ -109,6 +110,79 @@ func tool(name, desc string, props map[string]any, required []string) toolSpec {
 // scriptAuthoringHint tells the model how scripts receive parameters.
 const scriptAuthoringHint = "Parameters reach the script as environment variables named RMM_PARAM_<name> " +
 	"(e.g. $RMM_PARAM_container in bash, $env:RMM_PARAM_container in PowerShell)."
+
+// healthCheckHint explains how a health check maps script results to a
+// status.
+const healthCheckHint = "check_type: none = plain schedule; exit_code = exit 0 is healthy, codes in " +
+	"warning_exit_codes are a warning, anything else is critical; output = the script prints a line " +
+	"HEALTH=healthy, HEALTH=warning or HEALTH=critical. Cron is 5-field and evaluated in UTC " +
+	"(health checks typically */5 * * * *)."
+
+// scheduleProps is the shared input schema for create/update_schedule.
+func scheduleProps() map[string]any {
+	return map[string]any{
+		"script_id": strProp("Script UUID to run (must be cleared for AI)."),
+		"name":      strProp("Name, e.g. \"OnlyOffice reachable\"."),
+		"cron":      strProp("5-field cron expression in UTC, or @hourly/@daily/@weekly/@monthly."),
+		"target": map[string]any{
+			"type":        "object",
+			"description": "Which devices: exactly one of device_ids, site_id, customer_id, os or tag.",
+			"properties": map[string]any{
+				"device_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Device UUIDs."},
+				"site_id":     strProp("Site UUID."),
+				"customer_id": strProp("Customer UUID."),
+				"os":          strProp("OS, e.g. linux or windows."),
+				"tag":         strProp("Device tag."),
+			},
+		},
+		"check_type": map[string]any{"type": "string", "enum": []string{"none", "exit_code", "output"},
+			"description": "none (plain schedule), exit_code or output (health check)."},
+		"warning_exit_codes": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
+			"description": "For check_type exit_code: exit codes that mean warning (optional)."},
+		"parameters":    objProp("Script parameters as a JSON object of strings (optional)."),
+		"timeout_s":     intProp("Per-run timeout in seconds (default 300)."),
+		"enabled":       map[string]any{"type": "boolean", "description": "Whether it runs (default true)."},
+		"confirm_token": strProp("Confirmation token from a prior confirmation_required response (optional)."),
+	}
+}
+
+// scheduleToolBody builds the schedules API body from tool arguments;
+// validation is left to the API.
+func scheduleToolBody(a map[string]any) ([]byte, error) {
+	sid, err := argUUID(a, "script_id")
+	if err != nil {
+		return nil, err
+	}
+	target, ok := a["target"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("target must be an object with one of device_ids, site_id, customer_id, os, tag")
+	}
+	body := map[string]any{
+		"script_id": sid,
+		"name":      argString(a, "name"),
+		"cron":      argString(a, "cron"),
+		"target":    target,
+	}
+	if v := argString(a, "check_type"); v != "" {
+		body["check_type"] = v
+	}
+	if v, ok := a["warning_exit_codes"]; ok && v != nil {
+		body["warning_exit_codes"] = v
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		body["parameters"] = v
+	}
+	if n := argInt(a, "timeout_s"); n > 0 {
+		body["timeout_s"] = n
+	}
+	if v, ok := a["enabled"].(bool); ok {
+		body["enabled"] = v
+	}
+	if t := argString(a, "confirm_token"); t != "" {
+		body["confirm_token"] = t
+	}
+	return json.Marshal(body)
+}
 
 // scriptProps is the shared input schema for create_script/update_script.
 func scriptProps() map[string]any {
@@ -338,6 +412,70 @@ func assistantTools() []assistantTool {
 				}
 				b, _ := json.Marshal(body)
 				return "POST", "/api/v1/scripts/" + sid + "/dispatch", b, nil
+			},
+		},
+		{
+			def: tool("list_schedules",
+				"List recurring schedules and health checks. A schedule with check_type exit_code or output is a "+
+					"health check; requires_ai_clearance marks ones set up by the assistant, and paused_not_cleared "+
+					"means it is skipped because its script is no longer cleared for AI.",
+				map[string]any{}, nil),
+			build: func(map[string]any) (string, string, []byte, error) {
+				return "GET", "/api/v1/schedules", nil, nil
+			},
+		},
+		{
+			def: tool("get_schedule", "Get one schedule or health check.",
+				map[string]any{"schedule_id": strProp("Schedule UUID.")}, []string{"schedule_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				return "GET", "/api/v1/schedules/" + id, nil, err
+			},
+		},
+		{
+			def: tool("create_schedule",
+				"Create a recurring schedule, or a health check when check_type is exit_code or output "+
+					"(requires scripts.execute). The script must be cleared for AI; the schedule only keeps "+
+					"firing while it stays cleared. "+healthCheckHint,
+				scheduleProps(), []string{"script_id", "name", "cron", "target"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				b, err := scheduleToolBody(a)
+				return "POST", "/api/v1/schedules", b, err
+			},
+		},
+		{
+			def: tool("update_schedule",
+				"Replace an existing schedule or health check (full replacement: fetch it with get_schedule first "+
+					"and resend unchanged fields; script_id must stay the same). Use enabled=false to pause it. "+
+					healthCheckHint,
+				func() map[string]any {
+					p := scheduleProps()
+					p["schedule_id"] = strProp("UUID of the schedule to update.")
+					return p
+				}(), []string{"schedule_id", "script_id", "name", "cron", "target"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				b, err := scheduleToolBody(a)
+				return "PUT", "/api/v1/schedules/" + id, b, err
+			},
+		},
+		{
+			def: tool("delete_schedule", "Delete a schedule or health check (requires scripts.execute).",
+				map[string]any{"schedule_id": strProp("Schedule UUID.")}, []string{"schedule_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				return "DELETE", "/api/v1/schedules/" + id, nil, err
+			},
+		},
+		{
+			def: tool("get_device_health", "Get a device's health-check results (latest status per health check).",
+				map[string]any{"device_id": strProp("Device UUID.")}, []string{"device_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "device_id")
+				return "GET", "/api/v1/devices/" + id + "/health", nil, err
 			},
 		},
 		{

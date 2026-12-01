@@ -149,9 +149,23 @@ function ScheduleManager({ healthcheck }: { healthcheck: boolean }) {
                 <span className={`badge ${s.enabled ? "on" : "off"}`}>
                   {s.enabled ? "enabled" : "disabled"}
                 </span>
+                {s.requires_ai_clearance && (
+                  <span
+                    className="badge"
+                    style={{ marginLeft: 4 }}
+                    title="Set up by the AI assistant. It only runs while its script is cleared for AI; saving it yourself removes this requirement."
+                  >
+                    AI
+                  </span>
+                )}
+                {s.enabled && s.paused_not_cleared && (
+                  <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                    Paused: script not cleared for AI. Approve it on the Scripts page to resume.
+                  </div>
+                )}
               </td>
               <td>{fmtRelative(s.last_run_at)}</td>
-              <td>{s.enabled ? fmtTime(s.next_run_at) : "—"}</td>
+              <td>{s.enabled && !s.paused_not_cleared ? fmtTime(s.next_run_at) : "—"}</td>
               <td>
                 {canExecute && (
                   <span className="row-actions">
