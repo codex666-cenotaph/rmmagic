@@ -60,6 +60,9 @@ type Server struct {
 
 	internalOnce    sync.Once
 	internalHandler http.Handler
+	// testProvider, when set (tests only), replaces the configured AI
+	// provider so chat flows can be exercised without a real model.
+	testProvider provider
 }
 
 func NewServer(st *store.Store, box *secrets.Box, log *slog.Logger, cookieSecure bool) *Server {
@@ -125,6 +128,9 @@ func (s *Server) Routes() []Route {
 		// tool it runs is authorized against the user's own grants.
 		// Configuring it (provider/model/API key) is a tenant-admin action.
 		{Method: "POST", Pattern: "/api/v1/assistant/chat", Perm: PermSelf, Handler: s.handleAssistantChat},
+		{Method: "GET", Pattern: "/api/v1/assistant/conversations", Perm: PermSelf, Handler: s.handleListAssistantConversations},
+		{Method: "GET", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleGetAssistantConversation},
+		{Method: "DELETE", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleDeleteAssistantConversation},
 		{Method: "GET", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleGetAssistantSettings},
 		{Method: "PUT", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleUpdateAssistantSettings},
 

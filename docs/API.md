@@ -393,3 +393,16 @@ secrets. The worker queues one health task per server with running
 tenants every `health_interval_s` (Nextcloud `/status.php`, Euro-Office
 `/healthcheck` and container state, checked on the server itself) and
 keeps 72h of history.
+
+## AI assistant
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| POST /assistant/chat | any user | `{message, conversation_id?}` → `{reply, tool_calls, conversation_id}`. The server stores the conversation and loads its history itself; omit `conversation_id` to start a new one. 404 for someone else's conversation, 409 while the previous message in it is still being answered. With `Accept: application/x-ndjson` the reply is streamed as progress events ending in `done` / `error` (both carry `conversation_id`). The legacy `{messages: [...]}` form (full history from the client) still works and is not stored. A stored turn keeps running if the client disconnects; its reply is saved. |
+| GET /assistant/conversations | any user | `{conversations: [{id, title, created_at, updated_at}]}` — the caller's own, most recent first (max 100) |
+| GET /assistant/conversations/{id} | any user | `{conversation, messages: [{id, role, content, tool_calls, is_error, created_at}], pending}`; `pending` is true while the last message is still being answered |
+| DELETE /assistant/conversations/{id} | any user | 204 |
+| GET /assistant/settings · PUT /assistant/settings | tenant.manage | provider, model, API key (never returned) |
+
+Conversations are private to the user who had them. The model receives the
+last 40 stored messages as history.

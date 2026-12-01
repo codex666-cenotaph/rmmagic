@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
@@ -29,8 +30,15 @@ const assistantStepLimitMsg = "I wasn't able to finish that within the allowed n
 // assistantChatReq is the request body: the running conversation as a flat
 // list of user/assistant text turns. The client keeps the history; the
 // server is stateless.
+//
+// Preferred form: {"message": "...", "conversation_id": "..."} — the server
+// keeps the history in the database (omit conversation_id to start a new
+// conversation). Legacy form: {"messages": [...]} with the full history,
+// which is not stored.
 type assistantChatReq struct {
-	Messages []assistantMessage `json:"messages"`
+	Messages       []assistantMessage `json:"messages"`
+	Message        string             `json:"message"`
+	ConversationID *uuid.UUID         `json:"conversation_id"`
 }
 
 type assistantMessage struct {
@@ -50,6 +58,9 @@ type assistantToolCall struct {
 // environment-configured default. It returns (nil, nil) when the assistant
 // is not configured/enabled for this tenant.
 func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provider, error) {
+	if s.testProvider != nil {
+		return s.testProvider, nil
+	}
 	var (
 		settings store.AssistantSettings
 		found    bool
@@ -104,6 +115,28 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// Stored conversation: load history and save the new user message.
+	var convID uuid.UUID
+	persist := strings.TrimSpace(req.Message) != ""
+	if persist {
+		if p.UserID == uuid.Nil {
+			writeError(w, http.StatusBadRequest, "conversation history needs a user session")
+			return
+		}
+		var err error
+		convID, req.Messages, err = s.beginAssistantTurn(ctx, p, req.ConversationID, strings.TrimSpace(req.Message))
+		if errors.Is(err, errAssistantBusy) {
+			writeError(w, http.StatusConflict, errAssistantBusy.Error())
+			return
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		// Keep the turn running if the user refreshes or closes the page:
+		// its reply is saved and shown when they come back.
+		ctx = context.WithoutCancel(ctx)
+	}
 	hasContent := false
 	for _, m := range req.Messages {
 		if m.Content != "" {
@@ -112,7 +145,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !hasContent {
-		writeError(w, http.StatusBadRequest, "messages required")
+		writeError(w, http.StatusBadRequest, "message required")
 		return
 	}
 
@@ -164,8 +197,12 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 
 	// Responders for the final result: one JSON body, or the last event of
 	// the progress stream.
+	var convOut *uuid.UUID
+	if persist {
+		convOut = &convID
+	}
 	finish := func(reply string, calls []assistantToolCall) {
-		writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "tool_calls": calls})
+		writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "tool_calls": calls, "conversation_id": convOut})
 	}
 	fail := func(status int, msg string) { writeError(w, status, msg) }
 	if wantsAssistantStream(r) {
@@ -173,11 +210,24 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		ctx = withProgress(ctx, st.send)
 		finish = func(reply string, calls []assistantToolCall) {
 			st.close()
-			st.send(assistantEvent{Type: "done", Reply: reply, ToolCalls: calls})
+			st.send(assistantEvent{Type: "done", Reply: reply, ToolCalls: calls, ConversationID: convOut})
 		}
 		fail = func(status int, msg string) {
 			st.close()
-			st.send(assistantEvent{Type: "error", Status: status, Error: msg})
+			st.send(assistantEvent{Type: "error", Status: status, Error: msg, ConversationID: convOut})
+		}
+	}
+	if persist {
+		// Save the outcome before responding, so a reload right after the
+		// reply always finds it.
+		respond, respondErr := finish, fail
+		finish = func(reply string, calls []assistantToolCall) {
+			s.saveAssistantReply(ctx, p, convID, reply, calls, false)
+			respond(reply, calls)
+		}
+		fail = func(status int, msg string) {
+			s.saveAssistantReply(ctx, p, convID, "Sorry — "+msg+".", nil, true)
+			respondErr(status, msg)
 		}
 	}
 

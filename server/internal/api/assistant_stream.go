@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Streaming progress for the assistant chat.
@@ -48,6 +50,8 @@ type assistantEvent struct {
 	ToolCalls []assistantToolCall `json:"tool_calls,omitempty"`
 	Status    int                 `json:"status,omitempty"`
 	Error     string              `json:"error,omitempty"`
+	// ConversationID is set on done/error events of stored conversations.
+	ConversationID *uuid.UUID `json:"conversation_id,omitempty"`
 }
 
 // assistantStream writes events to the response, flushing each one. It is

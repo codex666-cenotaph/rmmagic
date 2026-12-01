@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -142,4 +145,135 @@ func testAIClearanceFlow(t *testing.T, srv *Server, baseURL string, alpha *clien
 	if st := alpha.req(t, "PUT", "/api/v1/scripts/"+scriptID+"/ai-clearance", obj{"cleared": false}, 200); st["ai_cleared"] != false {
 		t.Fatalf("revoke failed: %v", st)
 	}
+}
+
+// echoProvider is a fake model: it calls list_devices once and replies
+// with the last user message and how much history it was given.
+type echoProvider struct{}
+
+func (echoProvider) chat(ctx context.Context, _ string, _ []assistantTool, history []assistantMessage, exec toolExecutor) (string, []assistantToolCall, error) {
+	exec(ctx, "list_devices", json.RawMessage(`{}`))
+	last := history[len(history)-1].Content
+	return fmt.Sprintf("echo: %s (history %d)", last, len(history)),
+		[]assistantToolCall{{Name: "list_devices", Input: json.RawMessage(`{}`)}}, nil
+}
+
+// testAssistantHistoryFlow checks stored conversations: chat turns are
+// saved and fed back as history, conversations are private to their user,
+// streaming reports the conversation ID, and deletion works.
+func testAssistantHistoryFlow(t *testing.T, srv *Server, baseURL string, alpha, beta *client) {
+	t.Helper()
+	srv.testProvider = echoProvider{}
+	defer func() { srv.testProvider = nil }()
+
+	first := alpha.post(t, "/api/v1/assistant/chat", obj{"message": "why is office down?"}, 200)
+	convID, _ := first["conversation_id"].(string)
+	if convID == "" || first["reply"] != "echo: why is office down? (history 1)" {
+		t.Fatalf("first turn: %v", first)
+	}
+	second := alpha.post(t, "/api/v1/assistant/chat", obj{"message": "and now?", "conversation_id": convID}, 200)
+	if second["reply"] != "echo: and now? (history 3)" || second["conversation_id"] != convID {
+		t.Fatalf("second turn should see stored history: %v", second)
+	}
+
+	list := alpha.get(t, "/api/v1/assistant/conversations", 200)["conversations"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["title"] != "why is office down?" {
+		t.Fatalf("conversations: %v", list)
+	}
+	conv := alpha.get(t, "/api/v1/assistant/conversations/"+convID, 200)
+	msgs := conv["messages"].([]any)
+	if len(msgs) != 4 || conv["pending"] != false {
+		t.Fatalf("expected 4 stored messages, not pending: %v", conv)
+	}
+	if tc := msgs[1].(map[string]any)["tool_calls"].([]any); len(tc) != 1 {
+		t.Errorf("assistant message should keep its tool calls: %v", msgs[1])
+	}
+
+	// Private: other tenants and other users can't read or continue it.
+	beta.get(t, "/api/v1/assistant/conversations/"+convID, 404)
+	beta.post(t, "/api/v1/assistant/chat", obj{"message": "hi", "conversation_id": convID}, 404)
+	beta.req(t, "DELETE", "/api/v1/assistant/conversations/"+convID, nil, 404)
+
+	// Streaming reports the conversation ID on the final event.
+	req, _ := http.NewRequest("POST", baseURL+"/api/v1/assistant/chat",
+		strings.NewReader(`{"message":"stream it","conversation_id":"`+convID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", assistantStreamType)
+	resp, err := alpha.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), `"type":"done"`) || !strings.Contains(string(body), `"conversation_id":"`+convID+`"`) {
+		t.Fatalf("stream done event missing conversation_id: %s", body)
+	}
+
+	alpha.req(t, "DELETE", "/api/v1/assistant/conversations/"+convID, nil, 204)
+	alpha.get(t, "/api/v1/assistant/conversations/"+convID, 404)
+}
+
+// slowProvider answers after a delay, to simulate a long turn.
+type slowProvider struct{ delay time.Duration }
+
+func (p slowProvider) chat(ctx context.Context, _ string, _ []assistantTool, history []assistantMessage, _ toolExecutor) (string, []assistantToolCall, error) {
+	select {
+	case <-time.After(p.delay):
+	case <-ctx.Done():
+		return "", nil, ctx.Err()
+	}
+	return "done: " + history[len(history)-1].Content, nil, nil
+}
+
+// testAssistantSurvivesRefresh: the client goes away mid-turn (page
+// refresh); the turn still completes and its reply is stored, and the
+// conversation reports pending=true meanwhile.
+func testAssistantSurvivesRefresh(t *testing.T, srv *Server, baseURL string, alpha *client) {
+	t.Helper()
+	srv.testProvider = slowProvider{delay: 1500 * time.Millisecond}
+	defer func() { srv.testProvider = nil }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", baseURL+"/api/v1/assistant/chat",
+		strings.NewReader(`{"message":"long task"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", assistantStreamType)
+	resp, err := alpha.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stream starts right away; the conversation exists by then.
+	time.Sleep(200 * time.Millisecond)
+	cancel() // "refresh"
+	resp.Body.Close()
+
+	list := alpha.get(t, "/api/v1/assistant/conversations", 200)["conversations"].([]any)
+	var convID string
+	for _, c := range list {
+		if c.(map[string]any)["title"] == "long task" {
+			convID = c.(map[string]any)["id"].(string)
+		}
+	}
+	if convID == "" {
+		t.Fatalf("conversation not created: %v", list)
+	}
+	if conv := alpha.get(t, "/api/v1/assistant/conversations/"+convID, 200); conv["pending"] != true {
+		t.Fatalf("conversation should be pending mid-turn: %v", conv)
+	}
+	// A second message while the first is being answered is refused.
+	alpha.post(t, "/api/v1/assistant/chat", obj{"message": "x", "conversation_id": convID}, 409)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		conv := alpha.get(t, "/api/v1/assistant/conversations/"+convID, 200)
+		msgs := conv["messages"].([]any)
+		if len(msgs) == 2 {
+			if msgs[1].(map[string]any)["content"] != "done: long task" || conv["pending"] != false {
+				t.Fatalf("unexpected stored reply: %v", conv)
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("reply was not stored after the client disconnected")
 }

@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  AssistantConversation,
   AssistantMessage,
   AssistantProgress,
+  AssistantStoredMessage,
   AssistantToolCall,
   chatAssistantStream,
+  deleteAssistantConversation,
+  getAssistantConversation,
+  listAssistantConversations,
 } from "../api/client";
+import { fmtTime } from "./ui";
 
 // LiveTool is a tool run shown while the assistant is still working.
 interface LiveTool {
@@ -75,6 +81,44 @@ interface Turn extends AssistantMessage {
 const GREETING =
   "Hi — I'm the rmmagic assistant. Ask me about your devices, alerts, jobs, or scripts, and I can run safe actions on your behalf.";
 
+// Remembers the open conversation across page refreshes (per browser).
+// The conversation itself lives on the server.
+const CONVERSATION_KEY = "rmm.assistant.conversation";
+
+function loadConversationId(): string | null {
+  try {
+    return window.localStorage.getItem(CONVERSATION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeConversationId(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(CONVERSATION_KEY, id);
+    else window.localStorage.removeItem(CONVERSATION_KEY);
+  } catch {
+    // storage unavailable (private mode): history still works this session
+  }
+}
+
+const greetingTurn = (): Turn => ({ role: "assistant", content: GREETING });
+
+function turnsFrom(msgs: AssistantStoredMessage[]): Turn[] {
+  return [
+    greetingTurn(),
+    ...msgs.map((m) => ({
+      role: m.role,
+      content: m.content,
+      toolCalls: m.tool_calls && m.tool_calls.length > 0 ? m.tool_calls : undefined,
+    })),
+  ];
+}
+
+// How often to check on an answer that is still being produced after a
+// page refresh.
+const PENDING_POLL_MS = 3000;
+
 export function Assistant({
   open,
   onClose,
@@ -83,21 +127,75 @@ export function Assistant({
   onClose: () => void;
 }) {
   const [disabled, setDisabled] = useState(false);
-  const [turns, setTurns] = useState<Turn[]>([
-    { role: "assistant", content: GREETING },
-  ]);
+  const [turns, setTurns] = useState<Turn[]>([greetingTurn()]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // pending: a reply from before a page refresh is still being produced.
+  const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState<LiveProgress | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [view, setView] = useState<"chat" | "history">("chat");
+  const [history, setHistory] = useState<AssistantConversation[] | null>(null);
+  const [historyError, setHistoryError] = useState("");
   const bodyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const restoredRef = useRef(false);
+
+  function selectConversation(id: string | null) {
+    setConversationId(id);
+    storeConversationId(id);
+  }
+
+  // loadConversation shows a stored conversation; returns false if it is
+  // gone (deleted, or belongs to another account).
+  async function loadConversation(id: string): Promise<boolean> {
+    try {
+      const detail = await getAssistantConversation(id);
+      setTurns(turnsFrom(detail.messages));
+      selectConversation(id);
+      setPending(detail.pending);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        selectConversation(null);
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  // Restore the last conversation the first time the panel opens.
+  useEffect(() => {
+    if (!open || restoredRef.current) return;
+    restoredRef.current = true;
+    const id = loadConversationId();
+    if (id) void loadConversation(id).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // While an answer from before a refresh is pending, poll until it lands.
+  useEffect(() => {
+    if (!pending || !conversationId) return;
+    const id = conversationId;
+    const timer = window.setInterval(() => {
+      void getAssistantConversation(id)
+        .then((d) => {
+          if (!d.pending) {
+            setTurns(turnsFrom(d.messages));
+            setPending(false);
+          }
+        })
+        .catch(() => setPending(false));
+    }, PENDING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [pending, conversationId]);
 
   useEffect(() => {
     if (bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [turns, busy, open, progress]);
+  }, [turns, busy, open, progress, pending, view]);
 
   // Tick once a second while working so the elapsed time stays current.
   useEffect(() => {
@@ -106,34 +204,69 @@ export function Assistant({
     return () => window.clearInterval(id);
   }, [busy]);
 
-  // Abort an in-flight request if the panel unmounts.
+  // Abort an in-flight request if the panel unmounts. The server keeps
+  // working on it and stores the reply.
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  function newChat() {
+    if (busy) return;
+    selectConversation(null);
+    setTurns([greetingTurn()]);
+    setPending(false);
+    setView("chat");
+  }
+
+  async function openHistory() {
+    setView("history");
+    setHistoryError("");
+    try {
+      setHistory((await listAssistantConversations()).conversations);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "could not load history");
+    }
+  }
+
+  async function pickConversation(id: string) {
+    if (busy) return;
+    setView("chat");
+    if (!(await loadConversation(id).catch(() => false))) {
+      setTurns([greetingTurn(), { role: "assistant", content: "That conversation is no longer available." }]);
+    }
+  }
+
+  async function removeConversation(c: AssistantConversation) {
+    if (!confirm(`Delete the conversation "${c.title || "Untitled"}"?`)) return;
+    try {
+      await deleteAssistantConversation(c.id);
+      setHistory((h) => (h ? h.filter((x) => x.id !== c.id) : h));
+      if (c.id === conversationId) newChat();
+      setView("history");
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "delete failed");
+    }
+  }
 
   async function send() {
     const text = input.trim();
-    if (!text || busy) return;
-    const next: Turn[] = [...turns, { role: "user", content: text }];
-    setTurns(next);
+    if (!text || busy || pending) return;
+    setTurns((prev) => [...prev, { role: "user", content: text }]);
     setInput("");
     setBusy(true);
-
-    // Send only the actual conversation (drop the local greeting).
-    const history: AssistantMessage[] = next
-      .filter((t, i) => !(i === 0 && t.role === "assistant"))
-      .map((t) => ({ role: t.role, content: t.content }));
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const started = Date.now();
     setNow(started);
     setProgress({ step: 0, tools: [], startedAt: started });
+    const convAtSend = conversationId;
 
     try {
       const res = await chatAssistantStream(
-        history,
+        { message: text, conversation_id: convAtSend },
         (ev) => setProgress((p) => (p ? applyProgress(p, ev) : p)),
         ctrl.signal,
       );
+      if (res.conversation_id) selectConversation(res.conversation_id);
       setTurns((prev) => [
         ...prev,
         {
@@ -154,6 +287,17 @@ export function Assistant({
               "The AI assistant isn't configured on this server. An administrator can enable it by setting RMM_ANTHROPIC_API_KEY.",
           },
         ]);
+      } else if (err instanceof ApiError && err.status === 404 && convAtSend) {
+        // The conversation was deleted elsewhere: start fresh.
+        selectConversation(null);
+        setTurns((prev) => [
+          ...prev,
+          { role: "assistant", content: "That conversation no longer exists — send your message again to start a new one." },
+        ]);
+      } else if (!(err instanceof ApiError) && convAtSend) {
+        // Connection dropped: the server keeps working and stores the
+        // reply, so pick it up from the conversation.
+        await loadConversation(convAtSend).catch(() => undefined);
       } else {
         const msg = err instanceof Error ? err.message : "request failed";
         setTurns((prev) => [
@@ -185,65 +329,131 @@ export function Assistant({
           Assistant
           <span className="assistant-sub">reads your fleet · acts with your permissions</span>
         </span>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close assistant">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <path d="M18 6 6 18M6 6l12 12" />
-          </svg>
-        </button>
+        <span className="assistant-header-actions">
+          <button
+            type="button"
+            className={`icon-btn${view === "history" ? " active" : ""}`}
+            onClick={() => (view === "history" ? setView("chat") : void openHistory())}
+            aria-label="Chat history"
+            aria-pressed={view === "history"}
+            title="Chat history"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5M12 7v5l3 2" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={newChat}
+            disabled={busy}
+            aria-label="New chat"
+            title="New chat"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close assistant">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </span>
       </div>
-      <div className="assistant-body" ref={bodyRef}>
-        {turns.map((t, i) => (
-          <div key={i} className={`assistant-msg ${t.role}`}>
-            {t.toolCalls && t.toolCalls.length > 0 && (
-              <div className="assistant-tools">
-                {t.toolCalls.map((c, j) => (
-                  <span key={j} className="assistant-tool-chip">
-                    {c.name}
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="assistant-bubble">{t.content}</div>
-          </div>
-        ))}
-        {busy && (
-          <div className="assistant-msg assistant" aria-live="polite">
-            {progress && progress.tools.length > 0 && (
-              <div className="assistant-tools">
-                {progress.tools.map((tl, j) => (
-                  <span
-                    key={j}
-                    className={`assistant-tool-chip ${tl.state}`}
-                    title={tl.state === "error" ? "returned an error" : undefined}
-                  >
-                    {tl.state === "running" && (
-                      <span className="assistant-spinner" aria-hidden="true" />
-                    )}
-                    {tl.name}
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="assistant-bubble assistant-progress">
-              <span className="assistant-spinner" aria-hidden="true" />
-              <span>{progressLabel(progress)}</span>
-              {progress && (
-                <span className="assistant-elapsed">
-                  {Math.max(0, Math.floor((now - progress.startedAt) / 1000))}s
-                </span>
-              )}
+      {view === "history" ? (
+        <div className="assistant-body assistant-history" ref={bodyRef}>
+          <div className="assistant-history-title">Your conversations</div>
+          {historyError && <p className="error">{historyError}</p>}
+          {history === null && !historyError && <p className="muted">Loading…</p>}
+          {history && history.length === 0 && <p className="muted">No saved conversations yet.</p>}
+          {history?.map((c) => (
+            <div
+              key={c.id}
+              className={`assistant-history-item${c.id === conversationId ? " current" : ""}`}
+            >
+              <button type="button" className="assistant-history-open" onClick={() => void pickConversation(c.id)}>
+                <span className="assistant-history-name">{c.title || "Untitled"}</span>
+                <span className="assistant-history-time">{fmtTime(c.updated_at)}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => void removeConversation(c)}
+                aria-label={`Delete conversation ${c.title}`}
+                title="Delete"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                </svg>
+              </button>
             </div>
-          </div>
-        )}
-      </div>
+          ))}
+        </div>
+      ) : (
+        <div className="assistant-body" ref={bodyRef}>
+          {turns.map((t, i) => (
+            <div key={i} className={`assistant-msg ${t.role}`}>
+              {t.toolCalls && t.toolCalls.length > 0 && (
+                <div className="assistant-tools">
+                  {t.toolCalls.map((c, j) => (
+                    <span key={j} className="assistant-tool-chip">
+                      {c.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="assistant-bubble">{t.content}</div>
+            </div>
+          ))}
+          {pending && !busy && (
+            <div className="assistant-msg assistant" aria-live="polite">
+              <div className="assistant-bubble assistant-progress">
+                <span className="assistant-spinner" aria-hidden="true" />
+                <span>Still working on this — the answer appears here when it's ready.</span>
+              </div>
+            </div>
+          )}
+          {busy && (
+            <div className="assistant-msg assistant" aria-live="polite">
+              {progress && progress.tools.length > 0 && (
+                <div className="assistant-tools">
+                  {progress.tools.map((tl, j) => (
+                    <span
+                      key={j}
+                      className={`assistant-tool-chip ${tl.state}`}
+                      title={tl.state === "error" ? "returned an error" : undefined}
+                    >
+                      {tl.state === "running" && (
+                        <span className="assistant-spinner" aria-hidden="true" />
+                      )}
+                      {tl.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="assistant-bubble assistant-progress">
+                <span className="assistant-spinner" aria-hidden="true" />
+                <span>{progressLabel(progress)}</span>
+                {progress && (
+                  <span className="assistant-elapsed">
+                    {Math.max(0, Math.floor((now - progress.startedAt) / 1000))}s
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="assistant-input">
         <textarea
           rows={2}
           autoFocus
           value={input}
-          disabled={disabled || busy}
+          disabled={disabled || busy || pending}
           placeholder={
-            disabled ? "Assistant unavailable" : "Ask about your fleet…"
+            disabled ? "Assistant unavailable" : pending ? "Waiting for the previous answer…" : "Ask about your fleet…"
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKeyDown}
@@ -251,7 +461,7 @@ export function Assistant({
         <button
           type="button"
           onClick={() => void send()}
-          disabled={disabled || busy || !input.trim()}
+          disabled={disabled || busy || pending || !input.trim()}
         >
           Send
         </button>

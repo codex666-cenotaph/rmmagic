@@ -911,7 +911,41 @@ export interface AssistantToolCall {
 export interface AssistantReply {
   reply: string;
   tool_calls: AssistantToolCall[] | null;
+  // Set when the server stores the conversation (chat history).
+  conversation_id?: string | null;
 }
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistantStoredMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  tool_calls: AssistantToolCall[] | null;
+  is_error: boolean;
+  created_at: string;
+}
+
+export interface AssistantConversationDetail {
+  conversation: AssistantConversation;
+  messages: AssistantStoredMessage[];
+  // The last message is still being answered (e.g. after a page refresh).
+  pending: boolean;
+}
+
+export const listAssistantConversations = () =>
+  request<{ conversations: AssistantConversation[] }>("GET", "/assistant/conversations");
+
+export const getAssistantConversation = (id: string) =>
+  request<AssistantConversationDetail>("GET", `/assistant/conversations/${id}`);
+
+export const deleteAssistantConversation = (id: string) =>
+  request<void>("DELETE", `/assistant/conversations/${id}`);
 
 // chatAssistant sends the running conversation and returns the assistant's
 // next reply plus the tools it invoked. The server is stateless — pass the
@@ -928,15 +962,22 @@ export type AssistantProgress =
 type AssistantStreamEvent =
   | AssistantProgress
   | { type: "ping" }
-  | { type: "done"; reply: string; tool_calls?: AssistantToolCall[] | null }
-  | { type: "error"; status?: number; error: string };
+  | {
+      type: "done";
+      reply: string;
+      tool_calls?: AssistantToolCall[] | null;
+      conversation_id?: string;
+    }
+  | { type: "error"; status?: number; error: string; conversation_id?: string };
 
-// chatAssistantStream is chatAssistant with live progress: the server
+// chatAssistantStream sends one message in a stored conversation (omit
+// conversation_id to start a new one) with live progress: the server
 // streams newline-delimited JSON events (model steps, tool runs) and ends
-// with the final reply. onProgress is called for each progress event.
-// Falls back to a plain JSON reply if the server doesn't stream.
+// with the final reply, which carries the conversation_id. onProgress is
+// called for each progress event. Falls back to a plain JSON reply if the
+// server doesn't stream.
 export async function chatAssistantStream(
-  messages: AssistantMessage[],
+  req: { message: string; conversation_id?: string | null },
   onProgress: (ev: AssistantProgress) => void,
   signal?: AbortSignal,
 ): Promise<AssistantReply> {
@@ -947,7 +988,10 @@ export async function chatAssistantStream(
       "Content-Type": "application/json",
       Accept: "application/x-ndjson",
     },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({
+      message: req.message,
+      ...(req.conversation_id ? { conversation_id: req.conversation_id } : {}),
+    }),
     signal,
   });
   if (!res.ok) throw await apiErrorFrom(res);
@@ -964,7 +1008,11 @@ export async function chatAssistantStream(
     const ev = JSON.parse(line) as AssistantStreamEvent;
     switch (ev.type) {
       case "done":
-        return { reply: ev.reply ?? "", tool_calls: ev.tool_calls ?? null };
+        return {
+          reply: ev.reply ?? "",
+          tool_calls: ev.tool_calls ?? null,
+          conversation_id: ev.conversation_id ?? null,
+        };
       case "error":
         throw new ApiError(ev.status ?? 502, ev.error, ev);
       case "ping":
