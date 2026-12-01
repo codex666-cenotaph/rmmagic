@@ -402,7 +402,12 @@ keeps 72h of history.
 | GET /assistant/conversations | any user | `{conversations: [{id, title, created_at, updated_at}]}` — the caller's own, most recent first (max 100) |
 | GET /assistant/conversations/{id} | any user | `{conversation, messages: [{id, role, content, tool_calls, is_error, created_at}], pending}`; `pending` is true while the last message is still being answered |
 | DELETE /assistant/conversations/{id} | any user | 204 |
-| GET /assistant/settings · PUT /assistant/settings | tenant.manage | provider, model, API key (never returned) |
+| GET /assistant/settings | tenant.manage | `{enabled, provider, model, key_set, custom_prompt, default_prompt}`; `default_prompt` is the built-in instructions (read-only) |
+| PUT /assistant/settings | tenant.manage | `{enabled, provider, model, api_key?, custom_prompt?}` → 204. Omitting `api_key` / `custom_prompt` keeps the stored value; `custom_prompt: ""` clears it (max 8000 characters) |
 
 Conversations are private to the user who had them. The model receives the
 last 40 stored messages as history.
+
+`custom_prompt` is the tenant's own way of working. It is appended after the
+built-in instructions, which win on conflict; permission checks and the
+"cleared for AI" rule are enforced by the API regardless of any prompt.

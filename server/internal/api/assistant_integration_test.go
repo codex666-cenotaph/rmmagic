@@ -277,3 +277,45 @@ func testAssistantSurvivesRefresh(t *testing.T, srv *Server, baseURL string, alp
 	}
 	t.Fatal("reply was not stored after the client disconnected")
 }
+
+// promptProbe reports whether its system prompt contains a marker.
+type promptProbe struct{ marker string }
+
+func (p promptProbe) chat(_ context.Context, system string, _ []assistantTool, _ []assistantMessage, _ toolExecutor) (string, []assistantToolCall, error) {
+	return fmt.Sprintf("marker:%v", strings.Contains(system, p.marker)), nil, nil
+}
+
+// testAssistantCustomPrompt: the tenant's own instructions are stored,
+// returned with the built-in prompt, kept on partial updates, bounded, and
+// actually sent to the model.
+func testAssistantCustomPrompt(t *testing.T, srv *Server, alpha *client) {
+	t.Helper()
+	const marker = "Werkwijze-ACME-42: altijd eerst de klant noemen."
+	alpha.req(t, "PUT", "/api/v1/assistant/settings", obj{
+		"enabled": false, "provider": "mistral", "model": "", "custom_prompt": "  " + marker + "  ",
+	}, 204)
+	got := alpha.get(t, "/api/v1/assistant/settings", 200)
+	if got["custom_prompt"] != marker || got["default_prompt"] != assistantSystemPrompt {
+		t.Fatalf("settings: custom=%q default set=%v", got["custom_prompt"], got["default_prompt"] != nil)
+	}
+	// Omitting custom_prompt keeps it.
+	alpha.req(t, "PUT", "/api/v1/assistant/settings", obj{"enabled": false, "provider": "anthropic", "model": ""}, 204)
+	if got := alpha.get(t, "/api/v1/assistant/settings", 200); got["custom_prompt"] != marker {
+		t.Fatalf("custom prompt lost on partial update: %v", got["custom_prompt"])
+	}
+	alpha.req(t, "PUT", "/api/v1/assistant/settings", obj{
+		"enabled": false, "provider": "anthropic", "custom_prompt": strings.Repeat("x", maxCustomPromptLen+1),
+	}, 400)
+
+	srv.testProvider = promptProbe{marker: marker}
+	defer func() { srv.testProvider = nil }()
+	if r := alpha.post(t, "/api/v1/assistant/chat", obj{"message": "hi"}, 200); r["reply"] != "marker:true" {
+		t.Fatalf("custom prompt not sent to the model: %v", r["reply"])
+	}
+
+	// Clearing it removes it from the prompt.
+	alpha.req(t, "PUT", "/api/v1/assistant/settings", obj{"enabled": false, "provider": "anthropic", "custom_prompt": ""}, 204)
+	if r := alpha.post(t, "/api/v1/assistant/chat", obj{"message": "hi"}, 200); r["reply"] != "marker:false" {
+		t.Fatalf("cleared prompt still sent: %v", r["reply"])
+	}
+}

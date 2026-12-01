@@ -229,6 +229,7 @@ func TestAPIIntegration(t *testing.T) {
 	testAssistantWritesFlow(t, srv, ts.URL, alpha, me)
 	testAssistantHistoryFlow(t, srv, ts.URL, alpha, beta)
 	testAssistantSurvivesRefresh(t, srv, ts.URL, alpha)
+	testAssistantCustomPrompt(t, srv, alpha)
 	testTargetsAndSchedulesFlow(t, ts.URL, alpha, beta, siteID, srv, appStore, priv)
 	testAppsAndUpdatesFlow(t, ts.URL, alpha, beta, siteID)
 	testPolicyJSONShape(t, alpha)

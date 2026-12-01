@@ -45,3 +45,16 @@ func TestConversationTitle(t *testing.T) {
 		t.Errorf("long title not clipped: %q", got)
 	}
 }
+
+func TestBuildSystemPrompt(t *testing.T) {
+	if got := buildSystemPrompt("   "); got != assistantSystemPrompt {
+		t.Error("empty custom prompt must leave the built-in prompt unchanged")
+	}
+	got := buildSystemPrompt("Antwoord altijd in het Nederlands.")
+	if !strings.HasPrefix(got, assistantSystemPrompt) {
+		t.Error("built-in instructions must come first")
+	}
+	if !strings.HasSuffix(got, "Antwoord altijd in het Nederlands.") || !strings.Contains(got, "Organization instructions") {
+		t.Errorf("custom instructions not appended: %q", got[len(assistantSystemPrompt):])
+	}
+}

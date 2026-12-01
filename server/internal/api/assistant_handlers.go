@@ -55,12 +55,10 @@ type assistantToolCall struct {
 
 // resolveProvider determines the effective assistant configuration for the
 // tenant: per-tenant DB settings take precedence, falling back to the
-// environment-configured default. It returns (nil, nil) when the assistant
-// is not configured/enabled for this tenant.
-func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provider, error) {
-	if s.testProvider != nil {
-		return s.testProvider, nil
-	}
+// environment-configured default. It also returns the system prompt (the
+// built-in one plus the tenant's own instructions). It returns a nil
+// provider when the assistant is not configured/enabled for this tenant.
+func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provider, string, error) {
 	var (
 		settings store.AssistantSettings
 		found    bool
@@ -71,7 +69,11 @@ func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provid
 		return e
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	prompt := buildSystemPrompt(settings.CustomPrompt)
+	if s.testProvider != nil {
+		return s.testProvider, prompt, nil
 	}
 
 	if found && settings.Enabled {
@@ -79,28 +81,30 @@ func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provid
 		if len(settings.APIKeyEnc) > 0 {
 			plain, err := s.Box.Open(settings.APIKeyEnc, assistantAD(p.TenantID))
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			apiKey = string(plain)
 		}
 		if apiKey == "" {
-			return nil, nil
+			return nil, "", nil
 		}
-		return newProvider(settings.Provider, apiKey, settings.Model)
+		prov, err := newProvider(settings.Provider, apiKey, settings.Model)
+		return prov, prompt, err
 	}
 
 	// Environment fallback (Anthropic key from RMM_ANTHROPIC_API_KEY).
 	if s.Assistant != nil && s.Assistant.APIKey != "" {
-		return newProvider(s.Assistant.Provider, s.Assistant.APIKey, s.Assistant.Model)
+		prov, err := newProvider(s.Assistant.Provider, s.Assistant.APIKey, s.Assistant.Model)
+		return prov, prompt, err
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 
-	prov, err := s.resolveProvider(ctx, p)
+	prov, systemPrompt, err := s.resolveProvider(ctx, p)
 	if err != nil {
 		s.Log.Error("assistant provider setup failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -233,7 +237,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 
 	turnCtx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
 	defer cancel()
-	reply, calls, err := prov.chat(turnCtx, assistantSystemPrompt, tools, req.Messages, exec)
+	reply, calls, err := prov.chat(turnCtx, systemPrompt, tools, req.Messages, exec)
 	if err != nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		// The turn ran out of time, but tools may already have had effects
 		// (e.g. a dispatched script). Report what happened instead of failing.

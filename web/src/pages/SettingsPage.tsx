@@ -149,6 +149,9 @@ function RemoteAccessSection() {
   );
 }
 
+// Mirrors maxCustomPromptLen on the server.
+const MAX_CUSTOM_PROMPT = 8000;
+
 function AssistantSection() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
@@ -160,6 +163,7 @@ function AssistantSection() {
   const [provider, setProvider] = useState<api.AssistantProvider>("anthropic");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [customPrompt, setCustomPrompt] = useState("");
   const [saved, setSaved] = useState(false);
 
   // Hydrate the form once settings load.
@@ -168,6 +172,7 @@ function AssistantSection() {
       setEnabled(data.enabled);
       setProvider(data.provider);
       setModel(data.model);
+      setCustomPrompt(data.custom_prompt ?? "");
     }
   }, [data]);
 
@@ -179,6 +184,7 @@ function AssistantSection() {
         model: model.trim(),
         // Only send the key when the admin typed a new one.
         api_key: apiKey.trim() ? apiKey.trim() : undefined,
+        custom_prompt: customPrompt,
       }),
     onSuccess: () => {
       setApiKey("");
@@ -253,6 +259,34 @@ function AssistantSection() {
               }
             />
           </label>
+
+          <label>
+            Instructions (base prompt)
+            <textarea
+              value={customPrompt}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              rows={8}
+              maxLength={MAX_CUSTOM_PROMPT}
+              placeholder={
+                "Your way of working, e.g.:\n" +
+                "- Answer in Dutch.\n" +
+                "- Always name the customer and site of a device.\n" +
+                "- Prefer diagnostics before proposing changes; never restart services during office hours (08:00–18:00)."
+              }
+            />
+            <span className="hint">
+              Added to the assistant's built-in instructions for everyone in this tenant.
+              Safety rules (each user's permissions, scripts cleared for AI) always apply.{" "}
+              {customPrompt.length.toLocaleString()} / {MAX_CUSTOM_PROMPT.toLocaleString()}
+            </span>
+          </label>
+
+          {data?.default_prompt && (
+            <details className="prompt-builtin">
+              <summary>Show built-in instructions</summary>
+              <pre>{data.default_prompt}</pre>
+            </details>
+          )}
 
           <div className="form-actions">
             <button type="submit" className="primary" disabled={saveMut.isPending}>

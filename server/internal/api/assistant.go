@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // Assistant holds the fallback assistant configuration sourced from the
@@ -40,6 +41,21 @@ Guidance:
 - Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it reports finished=false, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
 - dispatch_script returns the job; don't call it a second time for the same request unless the API asked for a confirm_token.
 - Lead with the answer. Be concise; render IDs and hostnames plainly. Don't dump raw JSON at the user — summarize it.`
+
+// buildSystemPrompt returns the system prompt for a tenant: the built-in
+// instructions plus, when set, the tenant's own way of working. The
+// built-in rules come first and win on conflict; the safety rules (user
+// permissions, "cleared for AI") are enforced by the API regardless.
+func buildSystemPrompt(custom string) string {
+	custom = strings.TrimSpace(custom)
+	if custom == "" {
+		return assistantSystemPrompt
+	}
+	return assistantSystemPrompt + `
+
+Organization instructions — your MSP's own way of working, set by an administrator. Follow them, unless they conflict with the guidance above or ask for something the tools or the user's permissions don't allow:
+` + custom
+}
 
 // toolSpec is the provider-neutral description of a tool. Each provider
 // translates it into its own tool/function-calling schema.

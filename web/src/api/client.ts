@@ -1050,6 +1050,10 @@ export interface AssistantSettings {
   provider: AssistantProvider;
   model: string;
   key_set: boolean;
+  // The tenant's own instructions ("way of working"), appended to the
+  // built-in instructions in default_prompt (read-only).
+  custom_prompt: string;
+  default_prompt: string;
 }
 
 export interface AssistantSettingsBody {
@@ -1058,6 +1062,8 @@ export interface AssistantSettingsBody {
   model: string;
   // Omit to keep the stored key; send a non-empty string to replace it.
   api_key?: string;
+  // Omit to keep; empty string clears.
+  custom_prompt?: string;
 }
 
 export const getAssistantSettings = () =>

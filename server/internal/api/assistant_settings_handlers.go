@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,7 +27,15 @@ type assistantSettingsJSON struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	KeySet   bool   `json:"key_set"`
+	// CustomPrompt is the tenant's own instructions ("way of working"),
+	// appended to DefaultPrompt, the built-in instructions (read-only).
+	CustomPrompt  string `json:"custom_prompt"`
+	DefaultPrompt string `json:"default_prompt"`
 }
+
+// maxCustomPromptLen bounds the tenant instructions (in characters); they
+// are sent with every model call.
+const maxCustomPromptLen = 8000
 
 func (s *Server) handleGetAssistantSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -46,6 +56,8 @@ func (s *Server) handleGetAssistantSettings(w http.ResponseWriter, r *http.Reque
 				Provider: settings.Provider,
 				Model:    settings.Model,
 				KeySet:   len(settings.APIKeyEnc) > 0,
+
+				CustomPrompt: settings.CustomPrompt,
 			}
 		}
 		return nil
@@ -54,6 +66,7 @@ func (s *Server) handleGetAssistantSettings(w http.ResponseWriter, r *http.Reque
 		writeStoreError(w, err)
 		return
 	}
+	out.DefaultPrompt = assistantSystemPrompt
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -67,6 +80,9 @@ func (s *Server) handleUpdateAssistantSettings(w http.ResponseWriter, r *http.Re
 		Model    string `json:"model"`
 		// APIKey, when non-nil, replaces the stored key; nil/omitted keeps it.
 		APIKey *string `json:"api_key"`
+		// CustomPrompt, when non-nil, replaces the tenant's instructions
+		// (empty clears them); nil/omitted keeps them.
+		CustomPrompt *string `json:"custom_prompt"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -77,6 +93,14 @@ func (s *Server) handleUpdateAssistantSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	req.Model = strings.TrimSpace(req.Model)
+	if req.CustomPrompt != nil {
+		trimmed := strings.TrimSpace(*req.CustomPrompt)
+		if utf8.RuneCountInString(trimmed) > maxCustomPromptLen {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("custom_prompt must be at most %d characters", maxCustomPromptLen))
+			return
+		}
+		req.CustomPrompt = &trimmed
+	}
 
 	var sealed []byte
 	if req.APIKey != nil {
@@ -96,12 +120,13 @@ func (s *Server) handleUpdateAssistantSettings(w http.ResponseWriter, r *http.Re
 			return err
 		}
 		if err := store.UpsertAssistantSettings(ctx, tx, p.TenantID,
-			req.Enabled, req.Provider, req.Model, sealed); err != nil {
+			req.Enabled, req.Provider, req.Model, sealed, req.CustomPrompt); err != nil {
 			return err
 		}
 		return recordAudit(ctx, tx, "assistant.settings", "tenant", p.TenantID, map[string]any{
 			"enabled": req.Enabled, "provider": req.Provider, "model": req.Model,
-			"key_updated": sealed != nil,
+			"key_updated":    sealed != nil,
+			"prompt_updated": req.CustomPrompt != nil,
 		})
 	})
 	if err != nil {
