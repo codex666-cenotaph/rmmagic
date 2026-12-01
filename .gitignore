@@ -8,8 +8,12 @@ node_modules/
 web/dist/
 .DS_Store
 go.work.sum
+# Built binaries (not the cmd/rmmagent and cmd/rmmserver source folders:
+# a directory of the same name is re-included below).
 rmmagent
 rmmserver
+!rmmagent/
+!rmmserver/
 *.tsbuildinfo
 .run/
 deploy/rmmagic.env
