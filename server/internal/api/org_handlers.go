@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -42,12 +43,31 @@ func recordAudit(ctx context.Context, tx pgx.Tx, action, targetType string, targ
 		actorType = "api_token"
 		actorID = *p.APITokenID
 	}
-	ip, _ := ctx.Value(ctxIP).(string)
+	ip := auditIP(ctx)
+	if via, _ := ctx.Value(ctxVia).(string); via != "" {
+		merged := make(map[string]any, len(details)+1)
+		for k, v := range details {
+			merged[k] = v
+		}
+		merged["via"] = via
+		details = merged
+	}
 	return store.InsertAudit(ctx, tx, p.TenantID, store.AuditEntry{
 		ActorType: actorType, ActorID: &actorID, Action: action,
 		TargetType: &targetType, TargetID: &targetID, IP: &ip,
 		Details: mustJSON(details),
 	})
+}
+
+// auditIP returns the request's client IP for the audit log, or "" when it
+// is missing or not a valid address (audit_log.ip is an inet column, so a
+// bad value would fail the whole transaction it is recorded in).
+func auditIP(ctx context.Context) string {
+	ip, _ := ctx.Value(ctxIP).(string)
+	if net.ParseIP(ip) == nil {
+		return ""
+	}
+	return ip
 }
 
 func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {

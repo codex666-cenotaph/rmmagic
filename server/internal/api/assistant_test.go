@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -175,6 +176,16 @@ func TestJobTerminal(t *testing.T) {
 	for _, s := range []string{"pending", "sent", "running"} {
 		if jobTerminal(s) {
 			t.Errorf("%s should not be terminal", s)
+		}
+	}
+}
+
+func TestAuditIPRejectsNonAddresses(t *testing.T) {
+	cases := map[string]string{"10.0.0.5": "10.0.0.5", "::1": "::1", "assistant": "", "": ""}
+	for in, want := range cases {
+		ctx := context.WithValue(context.Background(), ctxIP, in)
+		if got := auditIP(ctx); got != want {
+			t.Errorf("auditIP(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

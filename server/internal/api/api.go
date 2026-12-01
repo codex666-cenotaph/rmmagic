@@ -274,6 +274,9 @@ type ctxKey int
 const (
 	ctxSession ctxKey = iota
 	ctxIP
+	// ctxVia marks requests replayed on a user's behalf by an in-process
+	// caller (e.g. "assistant"); it is recorded in audit entry details.
+	ctxVia
 )
 
 func sessionFrom(ctx context.Context) (*sessionInfo, bool) {
