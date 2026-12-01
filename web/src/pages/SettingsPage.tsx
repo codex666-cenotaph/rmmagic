@@ -1,42 +1,89 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
+type SettingsTab = "account" | "assistant" | "remote" | "codesign";
+
+const TAB_LABELS: Record<SettingsTab, string> = {
+  account: "Account",
+  assistant: "AI assistant",
+  remote: "Remote access",
+  codesign: "Code signing",
+};
+
 export function SettingsPage() {
   const { me, can } = useAuth();
+  const [params, setParams] = useSearchParams();
+
+  // Only offer the tabs this user can use.
+  const tabs: SettingsTab[] = ["account"];
+  if (can("tenant.manage")) tabs.push("assistant", "remote");
+  if (can("devices.read")) tabs.push("codesign");
+
+  // The open tab lives in the URL (?tab=) so a refresh or a shared link
+  // lands on the same tab.
+  const requested = params.get("tab") as SettingsTab | null;
+  const tab: SettingsTab = requested && tabs.includes(requested) ? requested : "account";
+  const selectTab = (t: SettingsTab) =>
+    setParams(t === "account" ? {} : { tab: t }, { replace: true });
 
   return (
     <div>
       <PageHeader title="Settings" description="Your account security and tenant-wide configuration." />
-      <SettingsSection title="Account" description="The identity you're signed in with.">
-        <dl className="meta-grid">
-          <div>
-            <dt>Email</dt>
-            <dd>{me.user.email}</dd>
-          </div>
-          <div>
-            <dt>Tenant</dt>
-            <dd>
-              {me.tenant.name} <span className="muted mono">{me.tenant.slug}</span>
-            </dd>
-          </div>
-        </dl>
-      </SettingsSection>
-      <MfaSection />
-      {can("tenant.manage") && <AssistantSection />}
-      {can("tenant.manage") && <RemoteAccessSection />}
-      {can("devices.read") && (
-        <SettingsSection
-          title="Code signing"
-          description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
-        >
-          <CodesignStatus />
-        </SettingsSection>
+      {tabs.length > 1 && (
+        <div className="tabs" role="tablist" aria-label="Settings sections">
+          {tabs.map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              id={`settings-tab-${t}`}
+              aria-selected={tab === t}
+              aria-controls="settings-tabpanel"
+              className={tab === t ? "tab active" : "tab"}
+              onClick={() => selectTab(t)}
+            >
+              {TAB_LABELS[t]}
+            </button>
+          ))}
+        </div>
       )}
+      <div id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
+        {tab === "account" && (
+          <>
+            <SettingsSection title="Account" description="The identity you're signed in with.">
+              <dl className="meta-grid">
+                <div>
+                  <dt>Email</dt>
+                  <dd>{me.user.email}</dd>
+                </div>
+                <div>
+                  <dt>Tenant</dt>
+                  <dd>
+                    {me.tenant.name} <span className="muted mono">{me.tenant.slug}</span>
+                  </dd>
+                </div>
+              </dl>
+            </SettingsSection>
+            <MfaSection />
+          </>
+        )}
+        {tab === "assistant" && <AssistantSection />}
+        {tab === "remote" && <RemoteAccessSection />}
+        {tab === "codesign" && (
+          <SettingsSection
+            title="Code signing"
+            description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
+          >
+            <CodesignStatus />
+          </SettingsSection>
+        )}
+      </div>
     </div>
   );
 }
