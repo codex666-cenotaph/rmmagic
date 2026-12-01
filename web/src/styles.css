@@ -3539,12 +3539,18 @@ button.tab.active::after {
 }
 
 .assistant-tool-chip {
-  font-size: 11px;
-  padding: 1px 8px;
+  font-size: 11.5px;
+  padding: 2px 9px;
   border-radius: 99px;
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.assistant-tool-count {
+  margin-left: 4px;
   font-family: var(--font-mono);
+  font-size: 10.5px;
+  opacity: 0.75;
 }
 
 .assistant-tool-chip.running,

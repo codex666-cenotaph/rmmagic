@@ -25,31 +25,90 @@ interface LiveProgress {
   startedAt: number;
 }
 
-// toolLabel turns a tool name into a short human description.
-const TOOL_LABELS: Record<string, string> = {
-  list_devices: "Listing devices",
-  get_device: "Reading device",
-  get_device_inventory: "Reading inventory",
-  list_scripts: "Listing scripts",
-  get_script: "Reading script",
-  create_script: "Publishing script",
-  update_script: "Updating script",
-  dispatch_script: "Running script",
-  list_jobs: "Listing jobs",
-  get_job: "Checking job",
-  get_job_output: "Reading job output",
-  list_alerts: "Listing alerts",
-  ack_alert: "Acknowledging alert",
-  list_customers: "Listing customers",
-  list_sites: "Listing sites",
-  list_policies: "Listing policies",
-  set_device_tags: "Updating tags",
-  list_software: "Listing software",
-  get_device_software: "Reading device software",
+// Friendly descriptions of the assistant's tools, shown on the step chips
+// and the progress line. The technical tool name stays available as a
+// tooltip. Dutch when the browser prefers Dutch, English otherwise.
+const TOOL_LABELS: Record<"en" | "nl", Record<string, string>> = {
+  en: {
+    list_customers: "Fetching customers",
+    list_sites: "Fetching sites",
+    list_devices: "Fetching devices",
+    get_device: "Reading device details",
+    get_device_stats: "Reading device performance",
+    get_device_inventory: "Reading device inventory",
+    get_device_software: "Reading installed software",
+    get_device_health: "Reading health checks",
+    list_software: "Fetching software overview",
+    set_device_tags: "Updating device tags",
+    list_scripts: "Looking up scripts",
+    get_script: "Reading script",
+    create_script: "Publishing new script",
+    update_script: "Updating script",
+    dispatch_script: "Running script",
+    list_jobs: "Fetching jobs",
+    get_job: "Checking job status",
+    get_job_output: "Reading job output",
+    list_schedules: "Fetching schedules",
+    get_schedule: "Reading schedule",
+    create_schedule: "Creating schedule",
+    update_schedule: "Updating schedule",
+    delete_schedule: "Deleting schedule",
+    list_policies: "Fetching policies",
+    list_alerts: "Fetching alerts",
+    get_alert: "Reading alert",
+    ack_alert: "Acknowledging alert",
+  },
+  nl: {
+    list_customers: "Klanten ophalen",
+    list_sites: "Sites ophalen",
+    list_devices: "Devices ophalen",
+    get_device: "Gegevens van device ophalen",
+    get_device_stats: "Prestaties van device ophalen",
+    get_device_inventory: "Inventaris van device ophalen",
+    get_device_software: "Geïnstalleerde software ophalen",
+    get_device_health: "Health checks ophalen",
+    list_software: "Software-overzicht ophalen",
+    set_device_tags: "Tags van device aanpassen",
+    list_scripts: "Scripts opzoeken",
+    get_script: "Script inlezen",
+    create_script: "Nieuw script publiceren",
+    update_script: "Script aanpassen",
+    dispatch_script: "Script uitvoeren",
+    list_jobs: "Jobs ophalen",
+    get_job: "Status van job controleren",
+    get_job_output: "Uitvoer van job ophalen",
+    list_schedules: "Schedules ophalen",
+    get_schedule: "Schedule inlezen",
+    create_schedule: "Schedule aanmaken",
+    update_schedule: "Schedule aanpassen",
+    delete_schedule: "Schedule verwijderen",
+    list_policies: "Policies ophalen",
+    list_alerts: "Alerts ophalen",
+    get_alert: "Alert inlezen",
+    ack_alert: "Alert bevestigen",
+  },
 };
 
+const LABEL_LANG: "en" | "nl" =
+  typeof navigator !== "undefined" &&
+  (navigator.languages ?? [navigator.language]).some((l) => l?.toLowerCase().startsWith("nl"))
+    ? "nl"
+    : "en";
+
 function toolLabel(name: string): string {
-  return TOOL_LABELS[name] ?? name.replace(/_/g, " ");
+  return TOOL_LABELS[LABEL_LANG][name] ?? TOOL_LABELS.en[name] ?? name.replace(/_/g, " ");
+}
+
+// collapseRuns merges consecutive identical steps into one chip with a
+// count ("Script uitvoeren ×2").
+function collapseRuns<T>(items: T[], key: (t: T) => string): { item: T; count: number }[] {
+  const out: { item: T; count: number }[] = [];
+  for (const it of items) {
+    const last = out[out.length - 1];
+    if (last && key(last.item) === key(it)) last.count++;
+    else out.push({ item: it, count: 1 });
+  }
+  return out;
 }
 
 function applyProgress(p: LiveProgress, ev: AssistantProgress): LiveProgress {
@@ -397,9 +456,10 @@ export function Assistant({
             <div key={i} className={`assistant-msg ${t.role}`}>
               {t.toolCalls && t.toolCalls.length > 0 && (
                 <div className="assistant-tools">
-                  {t.toolCalls.map((c, j) => (
-                    <span key={j} className="assistant-tool-chip">
-                      {c.name}
+                  {collapseRuns(t.toolCalls, (c) => c.name).map(({ item: c, count }, j) => (
+                    <span key={j} className="assistant-tool-chip" title={c.name}>
+                      {toolLabel(c.name)}
+                      {count > 1 && <span className="assistant-tool-count">×{count}</span>}
                     </span>
                   ))}
                 </div>
@@ -419,18 +479,21 @@ export function Assistant({
             <div className="assistant-msg assistant" aria-live="polite">
               {progress && progress.tools.length > 0 && (
                 <div className="assistant-tools">
-                  {progress.tools.map((tl, j) => (
-                    <span
-                      key={j}
-                      className={`assistant-tool-chip ${tl.state}`}
-                      title={tl.state === "error" ? "returned an error" : undefined}
-                    >
-                      {tl.state === "running" && (
-                        <span className="assistant-spinner" aria-hidden="true" />
-                      )}
-                      {tl.name}
-                    </span>
-                  ))}
+                  {collapseRuns(progress.tools, (tl) => `${tl.name}:${tl.state}`).map(
+                    ({ item: tl, count }, j) => (
+                      <span
+                        key={j}
+                        className={`assistant-tool-chip ${tl.state}`}
+                        title={tl.state === "error" ? `${tl.name} — returned an error` : tl.name}
+                      >
+                        {tl.state === "running" && (
+                          <span className="assistant-spinner" aria-hidden="true" />
+                        )}
+                        {toolLabel(tl.name)}
+                        {count > 1 && <span className="assistant-tool-count">×{count}</span>}
+                      </span>
+                    ),
+                  )}
                 </div>
               )}
               <div className="assistant-bubble assistant-progress">
