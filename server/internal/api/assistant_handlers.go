@@ -3,9 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
@@ -14,15 +18,27 @@ import (
 
 // maxAssistantTurns bounds the agentic loop so a misbehaving model can't
 // spin forever; each turn is one model call plus any tool executions.
-const maxAssistantTurns = 8
+const maxAssistantTurns = 12
+
+// assistantTurnTimeout bounds one chat request end to end. It must stay
+// below the reverse proxy's read timeout for /api/v1/assistant/chat (300s
+// in web/nginx.conf) so the user gets a readable reply, not a 504.
+const assistantTurnTimeout = 270 * time.Second
 
 const assistantStepLimitMsg = "I wasn't able to finish that within the allowed number of steps. Please narrow the request and try again."
 
 // assistantChatReq is the request body: the running conversation as a flat
 // list of user/assistant text turns. The client keeps the history; the
 // server is stateless.
+//
+// Preferred form: {"message": "...", "conversation_id": "..."} — the server
+// keeps the history in the database (omit conversation_id to start a new
+// conversation). Legacy form: {"messages": [...]} with the full history,
+// which is not stored.
 type assistantChatReq struct {
-	Messages []assistantMessage `json:"messages"`
+	Messages       []assistantMessage `json:"messages"`
+	Message        string             `json:"message"`
+	ConversationID *uuid.UUID         `json:"conversation_id"`
 }
 
 type assistantMessage struct {
@@ -39,9 +55,10 @@ type assistantToolCall struct {
 
 // resolveProvider determines the effective assistant configuration for the
 // tenant: per-tenant DB settings take precedence, falling back to the
-// environment-configured default. It returns (nil, nil) when the assistant
-// is not configured/enabled for this tenant.
-func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provider, error) {
+// environment-configured default. It also returns the system prompt (the
+// built-in one plus the tenant's own instructions). It returns a nil
+// provider when the assistant is not configured/enabled for this tenant.
+func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provider, string, error) {
 	var (
 		settings store.AssistantSettings
 		found    bool
@@ -52,7 +69,11 @@ func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provid
 		return e
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	prompt := buildSystemPrompt(settings.CustomPrompt)
+	if s.testProvider != nil {
+		return s.testProvider, prompt, nil
 	}
 
 	if found && settings.Enabled {
@@ -60,28 +81,30 @@ func (s *Server) resolveProvider(ctx context.Context, p *auth.Principal) (provid
 		if len(settings.APIKeyEnc) > 0 {
 			plain, err := s.Box.Open(settings.APIKeyEnc, assistantAD(p.TenantID))
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			apiKey = string(plain)
 		}
 		if apiKey == "" {
-			return nil, nil
+			return nil, "", nil
 		}
-		return newProvider(settings.Provider, apiKey, settings.Model)
+		prov, err := newProvider(settings.Provider, apiKey, settings.Model)
+		return prov, prompt, err
 	}
 
 	// Environment fallback (Anthropic key from RMM_ANTHROPIC_API_KEY).
 	if s.Assistant != nil && s.Assistant.APIKey != "" {
-		return newProvider(s.Assistant.Provider, s.Assistant.APIKey, s.Assistant.Model)
+		prov, err := newProvider(s.Assistant.Provider, s.Assistant.APIKey, s.Assistant.Model)
+		return prov, prompt, err
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 
-	prov, err := s.resolveProvider(ctx, p)
+	prov, systemPrompt, err := s.resolveProvider(ctx, p)
 	if err != nil {
 		s.Log.Error("assistant provider setup failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -96,6 +119,28 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// Stored conversation: load history and save the new user message.
+	var convID uuid.UUID
+	persist := strings.TrimSpace(req.Message) != ""
+	if persist {
+		if p.UserID == uuid.Nil {
+			writeError(w, http.StatusBadRequest, "conversation history needs a user session")
+			return
+		}
+		var err error
+		convID, req.Messages, err = s.beginAssistantTurn(ctx, p, req.ConversationID, strings.TrimSpace(req.Message))
+		if errors.Is(err, errAssistantBusy) {
+			writeError(w, http.StatusConflict, errAssistantBusy.Error())
+			return
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		// Keep the turn running if the user refreshes or closes the page:
+		// its reply is saved and shown when they come back.
+		ctx = context.WithoutCancel(ctx)
+	}
 	hasContent := false
 	for _, m := range req.Messages {
 		if m.Content != "" {
@@ -104,9 +149,13 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !hasContent {
-		writeError(w, http.StatusBadRequest, "messages required")
+		writeError(w, http.StatusBadRequest, "message required")
 		return
 	}
+
+	// polls counts, per job, how often this turn looked at a job that had
+	// not finished yet, so the model can be stopped from busy-polling.
+	polls := map[string]int{}
 
 	// Tool set + executor bound to this user's principal.
 	tools := assistantTools()
@@ -114,7 +163,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	for _, t := range tools {
 		byName[t.def.name] = t
 	}
-	exec := func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
+	var exec toolExecutor = func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
 		t, ok := byName[name]
 		if !ok {
 			return "unknown tool: " + name, true
@@ -130,25 +179,152 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err.Error(), true
 		}
+		if name == "get_job" || name == "get_job_output" {
+			if msg, isErr, handled := s.jobPollCheck(ctx, p, polls, argString(args, "job_id")); handled {
+				return msg, isErr
+			}
+		}
 		status, respBody := s.executeInternal(ctx, p, method, path, body)
 		if status < 200 || status >= 300 {
 			return string(respBody), status >= 400
 		}
 		return string(respBody), false
 	}
+	// Report each tool run to the progress stream (no-op when not streaming).
+	run := exec
+	exec = func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
+		reportProgress(ctx, assistantEvent{Type: "tool_start", Name: name, Input: input})
+		out, isErr := run(ctx, name, input)
+		reportProgress(ctx, assistantEvent{Type: "tool_end", Name: name, IsError: boolPtr(isErr)})
+		return out, isErr
+	}
 
-	reply, calls, err := prov.chat(ctx, assistantSystemPrompt, tools, req.Messages, exec)
+	// Responders for the final result: one JSON body, or the last event of
+	// the progress stream.
+	var convOut *uuid.UUID
+	if persist {
+		convOut = &convID
+	}
+	finish := func(reply string, calls []assistantToolCall) {
+		writeJSON(w, http.StatusOK, map[string]any{"reply": reply, "tool_calls": calls, "conversation_id": convOut})
+	}
+	fail := func(status int, msg string) { writeError(w, status, msg) }
+	if wantsAssistantStream(r) {
+		st := startAssistantStream(w)
+		ctx = withProgress(ctx, st.send)
+		finish = func(reply string, calls []assistantToolCall) {
+			st.close()
+			st.send(assistantEvent{Type: "done", Reply: reply, ToolCalls: calls, ConversationID: convOut})
+		}
+		fail = func(status int, msg string) {
+			st.close()
+			st.send(assistantEvent{Type: "error", Status: status, Error: msg, ConversationID: convOut})
+		}
+	}
+	if persist {
+		// Save the outcome before responding, so a reload right after the
+		// reply always finds it.
+		respond, respondErr := finish, fail
+		finish = func(reply string, calls []assistantToolCall) {
+			s.saveAssistantReply(ctx, p, convID, reply, calls, false)
+			respond(reply, calls)
+		}
+		fail = func(status int, msg string) {
+			s.saveAssistantReply(ctx, p, convID, "Sorry — "+msg+".", nil, true)
+			respondErr(status, msg)
+		}
+	}
+
+	turnCtx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
+	defer cancel()
+	reply, calls, err := prov.chat(turnCtx, systemPrompt, tools, req.Messages, exec)
+	if err != nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		// The turn ran out of time, but tools may already have had effects
+		// (e.g. a dispatched script). Report what happened instead of failing.
+		s.Log.Warn("assistant turn timed out", "tool_calls", len(calls))
+		finish(assistantIncompleteReply("That took longer than allowed", calls), calls)
+		return
+	}
+	if err == nil && reply == assistantStepLimitMsg {
+		s.Log.Warn("assistant turn hit step limit", "tool_calls", len(calls))
+		reply = assistantIncompleteReply("I ran out of steps for this request", calls)
+	}
 	if err != nil {
 		s.Log.Error("assistant chat failed", "error", err)
 		// Surface a trimmed upstream detail so the operator can tell a rate
 		// limit from a bad key from a model error.
-		writeError(w, http.StatusBadGateway, "assistant request failed: "+clip(err.Error(), 300))
+		fail(http.StatusBadGateway, "assistant request failed: "+clip(err.Error(), 300))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"reply":      reply,
-		"tool_calls": calls,
+	finish(reply, calls)
+}
+
+// assistantIncompleteReply explains a turn that stopped early (time or
+// step limit), naming the tools that already ran so the user knows whether
+// e.g. a script was published or dispatched.
+func assistantIncompleteReply(reason string, calls []assistantToolCall) string {
+	if len(calls) == 0 {
+		return reason + " — the AI provider did not finish responding. Please try again."
+	}
+	names := make([]string, len(calls))
+	for i, c := range calls {
+		names[i] = c.Name
+	}
+	return fmt.Sprintf("%s, so I stopped before finishing. Steps already completed: %s. "+
+		"If a script was dispatched it keeps running on the device — ask me to check the job output in a moment.",
+		reason, strings.Join(names, ", "))
+}
+
+// jobTerminal reports whether a job status is final.
+func jobTerminal(status string) bool {
+	switch status {
+	case "succeeded", "failed", "timed_out", "expired":
+		return true
+	}
+	return false
+}
+
+// jobPollCheck intercepts get_job/get_job_output for a job that has not
+// finished yet. The output endpoint answers 404 until the agent reports
+// back, which models misread and retry in a loop until the step limit.
+// Instead it returns an explicit "still running" result, and a hard stop
+// once the same job was already seen unfinished in this turn. handled is
+// false when the job is finished (or can't be read), so the normal tool
+// call proceeds.
+func (s *Server) jobPollCheck(ctx context.Context, p *auth.Principal, polls map[string]int, jobID string) (msg string, isErr, handled bool) {
+	if jobID == "" {
+		return "", false, false
+	}
+	status, body := s.executeInternal(ctx, p, "GET", "/api/v1/jobs/"+jobID, nil)
+	if status != http.StatusOK {
+		return "", false, false
+	}
+	var j struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(body, &j) != nil || j.Status == "" || jobTerminal(j.Status) {
+		return "", false, false
+	}
+	return jobPendingResult(polls, jobID, j.Status)
+}
+
+// jobPendingResult builds the tool result for an unfinished job and
+// records the poll.
+func jobPendingResult(polls map[string]int, jobID, status string) (string, bool, bool) {
+	polls[jobID]++
+	if polls[jobID] > 1 {
+		return fmt.Sprintf("STOP POLLING: job %s is still %q and will not finish within this reply. "+
+			"Do not call get_job or get_job_output for it again now. Tell the user the job ID, that it is "+
+			"still running, and that they can ask you to check the output shortly.", jobID, status), true, true
+	}
+	out, _ := json.Marshal(map[string]any{
+		"job_id":   jobID,
+		"status":   status,
+		"finished": false,
+		"note": "The job has not finished yet, so no output is available. Check at most once more; " +
+			"if it is still not finished, tell the user it is running and stop.",
 	})
+	return string(out), false, true
 }
 
 // clip truncates s to at most n characters for safe inclusion in an error.

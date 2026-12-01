@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 )
@@ -95,6 +96,96 @@ func TestAssistantToolsAreUniqueAndValid(t *testing.T) {
 		seen[name] = true
 		if tl.build == nil {
 			t.Errorf("tool %q has no build function", name)
+		}
+	}
+}
+
+func TestAssistantCreateScriptBuildsBody(t *testing.T) {
+	tl := findTool(t, "create_script")
+	method, path, body, err := tl.build(map[string]any{
+		"name":     "docker logs",
+		"language": "bash",
+		"body":     "docker logs --tail 200 \"$RMM_PARAM_container\"",
+		"parameters": []any{
+			map[string]any{"name": "container", "required": true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "POST" || path != "/api/v1/scripts" {
+		t.Fatalf("got %s %s", method, path)
+	}
+	var got scriptBody
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("body not JSON: %s", body)
+	}
+	if msg := got.validate(); msg != "" {
+		t.Errorf("body fails API validation: %s (%s)", msg, body)
+	}
+	if got.Name != "docker logs" || got.Language != "bash" {
+		t.Errorf("unexpected body: %s", body)
+	}
+}
+
+func TestAssistantUpdateScriptBuildsPath(t *testing.T) {
+	tl := findTool(t, "update_script")
+	method, path, _, err := tl.build(map[string]any{
+		"script_id": "66666666-6666-6666-6666-666666666666",
+		"name":      "x", "language": "bash", "body": "echo hi",
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if method != "PATCH" || path != "/api/v1/scripts/66666666-6666-6666-6666-666666666666" {
+		t.Fatalf("got %s %s", method, path)
+	}
+	if _, _, _, err := tl.build(map[string]any{"name": "x"}); err == nil {
+		t.Error("expected error without script_id")
+	}
+	if _, _, _, err := findTool(t, "create_script").build(map[string]any{"parameters": "nope"}); err == nil {
+		t.Error("expected error for non-array parameters")
+	}
+}
+
+func TestJobPendingResultStopsSecondPoll(t *testing.T) {
+	polls := map[string]int{}
+	msg, isErr, handled := jobPendingResult(polls, "j1", "running")
+	if !handled || isErr {
+		t.Fatalf("first poll: handled=%v isErr=%v", handled, isErr)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(msg), &got); err != nil || got["finished"] != false {
+		t.Fatalf("first poll result: %s", msg)
+	}
+	msg, isErr, handled = jobPendingResult(polls, "j1", "running")
+	if !handled || !isErr {
+		t.Fatalf("second poll should be a stop error, got handled=%v isErr=%v", handled, isErr)
+	}
+	if _, _, _ = jobPendingResult(polls, "j2", "sent"); polls["j2"] != 1 {
+		t.Error("polls should be tracked per job")
+	}
+}
+
+func TestJobTerminal(t *testing.T) {
+	for _, s := range []string{"succeeded", "failed", "timed_out", "expired"} {
+		if !jobTerminal(s) {
+			t.Errorf("%s should be terminal", s)
+		}
+	}
+	for _, s := range []string{"pending", "sent", "running"} {
+		if jobTerminal(s) {
+			t.Errorf("%s should not be terminal", s)
+		}
+	}
+}
+
+func TestAuditIPRejectsNonAddresses(t *testing.T) {
+	cases := map[string]string{"10.0.0.5": "10.0.0.5", "::1": "::1", "assistant": "", "": ""}
+	for in, want := range cases {
+		ctx := context.WithValue(context.Background(), ctxIP, in)
+		if got := auditIP(ctx); got != want {
+			t.Errorf("auditIP(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -466,6 +466,8 @@ export function AppShell() {
             <Outlet />
           </main>
         </div>
+        {/* Docked to the right: the page makes room instead of being covered. */}
+        <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} />
       </div>
       {navOpen && (
         <div className="nav-scrim" onClick={() => setNavOpen(false)} />
@@ -478,7 +480,6 @@ export function AppShell() {
           onClose={() => setPaletteOpen(false)}
         />
       )}
-      <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} />
     </div>
   );
 }

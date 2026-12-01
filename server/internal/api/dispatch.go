@@ -133,3 +133,8 @@ func (s *Server) requireBlastRadiusAck(w http.ResponseWriter,
 // errNoTargetDevices distinguishes an empty resolution from store errors
 // so handlers can return 400 instead of 404/500.
 var errNoTargetDevices = errors.New("target resolves to no active devices")
+
+// errScriptNotAICleared refuses an AI-initiated dispatch of a script that
+// no person has approved for AI use.
+var errScriptNotAICleared = errors.New("script is not cleared for AI: a person must review it and " +
+	"approve it (Scripts page → Approve for AI) before the assistant can run it")

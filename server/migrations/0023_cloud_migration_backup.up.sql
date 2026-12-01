@@ -1,3 +1,8 @@
+-- (Numbered 0023: the cloud migration/backup work was first numbered
+-- 0018-0020 on its branch while main used those numbers. Written to be
+-- re-runnable; databases that ran the old numbering are rewound by
+-- 'rmmserver fix-migration-history', see docker-entrypoint.sh.)
+--
 -- CloudManager: moving/copying tenants between cloud servers, and
 -- scheduled backups.
 --
@@ -21,13 +26,13 @@
 
 -- 'migrating': a move or copy is in progress; 'restoring': a backup is
 -- being restored over the stack.
-ALTER TABLE cloud_tenants DROP CONSTRAINT cloud_tenants_status_check;
+ALTER TABLE cloud_tenants DROP CONSTRAINT IF EXISTS cloud_tenants_status_check;
 ALTER TABLE cloud_tenants ADD CONSTRAINT cloud_tenants_status_check
     CHECK (status IN ('pending', 'provisioning', 'running', 'starting', 'stopping',
                       'stopped', 'deprovisioning', 'deprovisioned', 'error',
                       'migrating', 'restoring'));
 
-ALTER TABLE cloud_tasks DROP CONSTRAINT cloud_tasks_action_check;
+ALTER TABLE cloud_tasks DROP CONSTRAINT IF EXISTS cloud_tasks_action_check;
 ALTER TABLE cloud_tasks ADD CONSTRAINT cloud_tasks_action_check
     CHECK (action IN ('probe', 'browse', 'health', 'cleanup',
                       'provision', 'start', 'stop', 'deprovision',
@@ -38,7 +43,7 @@ ALTER TABLE cloud_tasks ADD CONSTRAINT cloud_tasks_action_check
 -- Backup destinations: where restic repositories live. config holds the
 -- non-secret location (path / host / bucket); secrets_sealed the restic
 -- repository password and the SSH key or S3 credentials.
-CREATE TABLE cloud_backup_destinations (
+CREATE TABLE IF NOT EXISTS cloud_backup_destinations (
     id             uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id      uuid        NOT NULL REFERENCES tenants(id),
     name           text        NOT NULL CHECK (length(trim(name)) > 0),
@@ -50,10 +55,11 @@ CREATE TABLE cloud_backup_destinations (
     UNIQUE (tenant_id, name)
 );
 ALTER TABLE cloud_backup_destinations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_backup_destinations;
 CREATE POLICY tenant_isolation ON cloud_backup_destinations USING (tenant_id = current_tenant_id());
 
 -- Backup policies: schedule + retention, bound to one destination.
-CREATE TABLE cloud_backup_policies (
+CREATE TABLE IF NOT EXISTS cloud_backup_policies (
     id             uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id      uuid        NOT NULL REFERENCES tenants(id),
     name           text        NOT NULL CHECK (length(trim(name)) > 0),
@@ -72,17 +78,18 @@ CREATE TABLE cloud_backup_policies (
     CHECK (keep_last + keep_daily + keep_weekly + keep_monthly > 0)
 );
 ALTER TABLE cloud_backup_policies ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_backup_policies;
 CREATE POLICY tenant_isolation ON cloud_backup_policies USING (tenant_id = current_tenant_id());
 
 ALTER TABLE cloud_tenants
-    ADD COLUMN backup_policy_id uuid REFERENCES cloud_backup_policies(id);
+    ADD COLUMN IF NOT EXISTS backup_policy_id uuid REFERENCES cloud_backup_policies(id);
 
 ALTER TABLE cloud_settings
-    ADD COLUMN default_backup_policy_id uuid REFERENCES cloud_backup_policies(id) ON DELETE SET NULL,
-    ADD COLUMN migration_parallel int NOT NULL DEFAULT 2 CHECK (migration_parallel BETWEEN 1 AND 10);
+    ADD COLUMN IF NOT EXISTS default_backup_policy_id uuid REFERENCES cloud_backup_policies(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS migration_parallel int NOT NULL DEFAULT 2 CHECK (migration_parallel BETWEEN 1 AND 10);
 
 -- Backup and restore runs (one per task), with the restic snapshot made.
-CREATE TABLE cloud_backups (
+CREATE TABLE IF NOT EXISTS cloud_backups (
     id              uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id       uuid        NOT NULL REFERENCES tenants(id),
     cloud_tenant_id uuid        REFERENCES cloud_tenants(id) ON DELETE CASCADE,
@@ -107,11 +114,12 @@ CREATE TABLE cloud_backups (
     finished_at     timestamptz
 );
 ALTER TABLE cloud_backups ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_backups;
 CREATE POLICY tenant_isolation ON cloud_backups USING (tenant_id = current_tenant_id());
-CREATE INDEX cloud_backups_tenant_idx ON cloud_backups (cloud_tenant_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS cloud_backups_tenant_idx ON cloud_backups (cloud_tenant_id, started_at DESC);
 
 -- Last reachability check of a destination from a server.
-CREATE TABLE cloud_backup_reachability (
+CREATE TABLE IF NOT EXISTS cloud_backup_reachability (
     tenant_id      uuid        NOT NULL REFERENCES tenants(id),
     destination_id uuid        NOT NULL REFERENCES cloud_backup_destinations(id) ON DELETE CASCADE,
     server_id      uuid        NOT NULL REFERENCES cloud_servers(id) ON DELETE CASCADE,
@@ -121,10 +129,11 @@ CREATE TABLE cloud_backup_reachability (
     PRIMARY KEY (destination_id, server_id)
 );
 ALTER TABLE cloud_backup_reachability ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_backup_reachability;
 CREATE POLICY tenant_isolation ON cloud_backup_reachability USING (tenant_id = current_tenant_id());
 
 -- A move or copy of one tenant to another server.
-CREATE TABLE cloud_migrations (
+CREATE TABLE IF NOT EXISTS cloud_migrations (
     id                 uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id          uuid        NOT NULL REFERENCES tenants(id),
     kind               text        NOT NULL CHECK (kind IN ('move', 'copy')),
@@ -183,10 +192,11 @@ CREATE TABLE cloud_migrations (
     updated_at         timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE cloud_migrations ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON cloud_migrations;
 CREATE POLICY tenant_isolation ON cloud_migrations USING (tenant_id = current_tenant_id());
-CREATE INDEX cloud_migrations_created_idx ON cloud_migrations (created_at DESC);
+CREATE INDEX IF NOT EXISTS cloud_migrations_created_idx ON cloud_migrations (created_at DESC);
 -- one active migration per tenant
-CREATE UNIQUE INDEX cloud_migrations_active_uq ON cloud_migrations (cloud_tenant_id)
+CREATE UNIQUE INDEX IF NOT EXISTS cloud_migrations_active_uq ON cloud_migrations (cloud_tenant_id)
     WHERE status IN ('queued', 'running');
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON cloud_backup_destinations TO rmm_app;

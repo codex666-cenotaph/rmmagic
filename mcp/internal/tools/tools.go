@@ -129,7 +129,7 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 		})
 
 	// --- Scripts & jobs ---
-	r.read("rmm_list_scripts", "List scripts in the library.",
+	r.read("rmm_list_scripts", "List scripts in the library, including whether each is cleared for AI use (ai_cleared).",
 		props{"archived": boolProp("Include archived scripts (default false).")}, nil,
 		func(ctx context.Context, a args) (json.RawMessage, error) {
 			q := url.Values{}
@@ -147,8 +147,43 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			return r.do(ctx, "GET", "/api/v1/scripts/"+id, nil, nil)
 		})
+	r.write("rmm_create_script",
+		"Publish a new script to the library. Returns the new script ID. Requires scripts.manage. "+
+			"New scripts are not cleared for AI: a person must approve them on the dashboard's Scripts "+
+			"page before rmm_dispatch_script can run them. "+scriptAuthoringHint,
+		scriptProps(), []string{"name", "language", "body"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			body, err := scriptBody(a)
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "POST", "/api/v1/scripts", nil, body)
+		})
+	r.write("rmm_update_script",
+		"Replace an existing script's name, description, language, body and parameters, bumping its "+
+			"version. This is a full replacement: fetch it with rmm_get_script first and resend unchanged "+
+			"fields. Changing the body, language or parameters revokes the script's AI clearance. "+
+			"Requires scripts.manage. "+scriptAuthoringHint,
+		func() props {
+			p := scriptProps()
+			p["script_id"] = strProp("UUID of the script to update.")
+			return p
+		}(), []string{"script_id", "name", "language", "body"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.uuid("script_id")
+			if err != nil {
+				return nil, err
+			}
+			body, err := scriptBody(a)
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "PATCH", "/api/v1/scripts/"+id, nil, body)
+		})
 	r.write("rmm_dispatch_script",
 		"Run a script on one device. Returns the created job ID(s). Requires scripts.execute. "+
+			"Only scripts a person has cleared for AI use (ai_cleared=true) can be run from here; "+
+			"others are refused until approved on the dashboard's Scripts page. "+
 			"If the resolved target exceeds the mass-action blast radius the API returns "+
 			"confirmation_required with a confirm_token; call again passing that token to proceed.",
 		props{
@@ -165,6 +200,9 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			devID, err := a.uuid("device_id")
 			if err != nil {
+				return nil, err
+			}
+			if err := r.requireAICleared(ctx, id); err != nil {
 				return nil, err
 			}
 			body := map[string]any{"device_id": devID}
@@ -319,4 +357,95 @@ func (r registrar) wrap(h handlerFunc) mcp.ToolHandler {
 		}
 		return string(out), nil
 	}
+}
+
+// scriptAuthoringHint tells the agent how scripts receive parameters.
+const scriptAuthoringHint = "Parameters reach the script as environment variables named RMM_PARAM_<name> " +
+	"(e.g. $RMM_PARAM_container in bash, $env:RMM_PARAM_container in PowerShell)."
+
+// scriptLanguages mirrors the languages the scripts API accepts.
+var scriptLanguages = map[string]bool{"bash": true, "powershell": true, "python": true, "batch": true}
+
+// scriptProps is the shared input schema for rmm_create_script and
+// rmm_update_script.
+func scriptProps() props {
+	return props{
+		"name":        strProp("Short, descriptive script name."),
+		"description": strProp("What the script does (optional)."),
+		"category":    strProp("Category to group the script under, e.g. Diagnostics or Maintenance (optional; omitted on update keeps it)."),
+		"language": map[string]any{
+			"type":        "string",
+			"enum":        []string{"bash", "powershell", "python", "batch"},
+			"description": "Interpreter: bash, powershell, python or batch.",
+		},
+		"body": strProp("Full script source."),
+		"parameters": map[string]any{
+			"type":        "array",
+			"description": "Parameter definitions (optional).",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        strProp("Parameter name (used in RMM_PARAM_<name>)."),
+					"description": strProp("What the parameter is for."),
+					"default":     strProp("Default value (optional)."),
+					"required":    boolProp("Whether a value must be supplied."),
+				},
+				"required": []string{"name"},
+			},
+		},
+	}
+}
+
+// scriptBody builds the scripts API request body, checking the fields the
+// API would reject so the agent gets a clear error without a round trip.
+func scriptBody(a args) (map[string]any, error) {
+	name, lang, src := a.strVal("name"), a.strVal("language"), a.strVal("body")
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("name is required")
+	}
+	if !scriptLanguages[lang] {
+		return nil, fmt.Errorf("language must be bash, powershell, python, or batch")
+	}
+	if strings.TrimSpace(src) == "" {
+		return nil, fmt.Errorf("body is required")
+	}
+	body := map[string]any{
+		"name":        name,
+		"description": a.strVal("description"),
+		"language":    lang,
+		"body":        src,
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		if _, isArr := v.([]any); !isArr {
+			return nil, fmt.Errorf("parameters must be an array")
+		}
+		body["parameters"] = v
+	}
+	if v, ok := a["category"].(string); ok {
+		body["category"] = v
+	}
+	return body, nil
+}
+
+// requireAICleared refuses to run a script no person has cleared for AI
+// use. The MCP server is an AI-facing interface, so it applies the same
+// gate the dashboard assistant gets server-side. Clearance can only be
+// granted by a person in the dashboard (the API refuses API tokens).
+func (r registrar) requireAICleared(ctx context.Context, scriptID string) error {
+	raw, err := r.do(ctx, "GET", "/api/v1/scripts/"+scriptID, nil, nil)
+	if err != nil {
+		return err
+	}
+	var sc struct {
+		Name      string `json:"name"`
+		AICleared *bool  `json:"ai_cleared"`
+	}
+	if err := json.Unmarshal(raw, &sc); err != nil {
+		return fmt.Errorf("read script: %w", err)
+	}
+	if sc.AICleared == nil || !*sc.AICleared {
+		return fmt.Errorf("script %q is not cleared for AI: a person must review it and approve it "+
+			"(dashboard → Scripts → Approve for AI) before it can be run from here", sc.Name)
+	}
+	return nil
 }

@@ -1,42 +1,89 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
+type SettingsTab = "account" | "assistant" | "remote" | "codesign";
+
+const TAB_LABELS: Record<SettingsTab, string> = {
+  account: "Account",
+  assistant: "AI assistant",
+  remote: "Remote access",
+  codesign: "Code signing",
+};
+
 export function SettingsPage() {
   const { me, can } = useAuth();
+  const [params, setParams] = useSearchParams();
+
+  // Only offer the tabs this user can use.
+  const tabs: SettingsTab[] = ["account"];
+  if (can("tenant.manage")) tabs.push("assistant", "remote");
+  if (can("devices.read")) tabs.push("codesign");
+
+  // The open tab lives in the URL (?tab=) so a refresh or a shared link
+  // lands on the same tab.
+  const requested = params.get("tab") as SettingsTab | null;
+  const tab: SettingsTab = requested && tabs.includes(requested) ? requested : "account";
+  const selectTab = (t: SettingsTab) =>
+    setParams(t === "account" ? {} : { tab: t }, { replace: true });
 
   return (
     <div>
       <PageHeader title="Settings" description="Your account security and tenant-wide configuration." />
-      <SettingsSection title="Account" description="The identity you're signed in with.">
-        <dl className="meta-grid">
-          <div>
-            <dt>Email</dt>
-            <dd>{me.user.email}</dd>
-          </div>
-          <div>
-            <dt>Tenant</dt>
-            <dd>
-              {me.tenant.name} <span className="muted mono">{me.tenant.slug}</span>
-            </dd>
-          </div>
-        </dl>
-      </SettingsSection>
-      <MfaSection />
-      {can("tenant.manage") && <AssistantSection />}
-      {can("tenant.manage") && <RemoteAccessSection />}
-      {can("devices.read") && (
-        <SettingsSection
-          title="Code signing"
-          description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
-        >
-          <CodesignStatus />
-        </SettingsSection>
+      {tabs.length > 1 && (
+        <div className="tabs" role="tablist" aria-label="Settings sections">
+          {tabs.map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              id={`settings-tab-${t}`}
+              aria-selected={tab === t}
+              aria-controls="settings-tabpanel"
+              className={tab === t ? "tab active" : "tab"}
+              onClick={() => selectTab(t)}
+            >
+              {TAB_LABELS[t]}
+            </button>
+          ))}
+        </div>
       )}
+      <div id="settings-tabpanel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`}>
+        {tab === "account" && (
+          <>
+            <SettingsSection title="Account" description="The identity you're signed in with.">
+              <dl className="meta-grid">
+                <div>
+                  <dt>Email</dt>
+                  <dd>{me.user.email}</dd>
+                </div>
+                <div>
+                  <dt>Tenant</dt>
+                  <dd>
+                    {me.tenant.name} <span className="muted mono">{me.tenant.slug}</span>
+                  </dd>
+                </div>
+              </dl>
+            </SettingsSection>
+            <MfaSection />
+          </>
+        )}
+        {tab === "assistant" && <AssistantSection />}
+        {tab === "remote" && <RemoteAccessSection />}
+        {tab === "codesign" && (
+          <SettingsSection
+            title="Code signing"
+            description="The Authenticode signature on the Windows agent this server hands out — what Windows checks before running it."
+          >
+            <CodesignStatus />
+          </SettingsSection>
+        )}
+      </div>
     </div>
   );
 }
@@ -149,6 +196,9 @@ function RemoteAccessSection() {
   );
 }
 
+// Mirrors maxCustomPromptLen on the server.
+const MAX_CUSTOM_PROMPT = 8000;
+
 function AssistantSection() {
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({
@@ -160,6 +210,7 @@ function AssistantSection() {
   const [provider, setProvider] = useState<api.AssistantProvider>("anthropic");
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [customPrompt, setCustomPrompt] = useState("");
   const [saved, setSaved] = useState(false);
 
   // Hydrate the form once settings load.
@@ -168,6 +219,7 @@ function AssistantSection() {
       setEnabled(data.enabled);
       setProvider(data.provider);
       setModel(data.model);
+      setCustomPrompt(data.custom_prompt ?? "");
     }
   }, [data]);
 
@@ -179,6 +231,7 @@ function AssistantSection() {
         model: model.trim(),
         // Only send the key when the admin typed a new one.
         api_key: apiKey.trim() ? apiKey.trim() : undefined,
+        custom_prompt: customPrompt,
       }),
     onSuccess: () => {
       setApiKey("");
@@ -253,6 +306,34 @@ function AssistantSection() {
               }
             />
           </label>
+
+          <label>
+            Instructions (base prompt)
+            <textarea
+              value={customPrompt}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              rows={8}
+              maxLength={MAX_CUSTOM_PROMPT}
+              placeholder={
+                "Your way of working, e.g.:\n" +
+                "- Answer in Dutch.\n" +
+                "- Always name the customer and site of a device.\n" +
+                "- Prefer diagnostics before proposing changes; never restart services during office hours (08:00–18:00)."
+              }
+            />
+            <span className="hint">
+              Added to the assistant's built-in instructions for everyone in this tenant.
+              Safety rules (each user's permissions, scripts cleared for AI) always apply.{" "}
+              {customPrompt.length.toLocaleString()} / {MAX_CUSTOM_PROMPT.toLocaleString()}
+            </span>
+          </label>
+
+          {data?.default_prompt && (
+            <details className="prompt-builtin">
+              <summary>Show built-in instructions</summary>
+              <pre>{data.default_prompt}</pre>
+            </details>
+          )}
 
           <div className="form-actions">
             <button type="submit" className="primary" disabled={saveMut.isPending}>

@@ -7,6 +7,7 @@
 //
 //	rmmserver [--roles=...] [--listen=...]   serve (default)
 //	rmmserver bootstrap --tenant NAME --slug SLUG --email EMAIL
+//	rmmserver fix-migration-history   (run by the container entrypoint)
 //	    creates the first tenant + owner; password read from
 //	    RMM_BOOTSTRAP_PASSWORD. Requires a privileged DB connection
 //	    (RMM_APP_ROLE empty), since RLS blocks tenant creation otherwise.
@@ -40,6 +41,10 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
 
+	if len(os.Args) > 1 && os.Args[1] == "fix-migration-history" {
+		runFixMigrationHistory(log)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "bootstrap" {
 		runBootstrap(log, os.Args[2:])
 		return

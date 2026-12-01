@@ -121,14 +121,21 @@ Install command to display with a new token:
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, language, body, parameters, version, archived, created_at, updated_at}]}` (default list excludes archived) |
-| POST /scripts | scripts.manage | `{name, description?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
+| GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, category, language, body, parameters, version, ai_cleared, ai_cleared_by?, ai_cleared_at?, archived, created_at, updated_at}]}` (default list excludes archived) |
+| POST /scripts | scripts.manage | `{name, description?, category?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
 | GET /scripts/{id} | scripts.read | one script object |
-| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`) |
+| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`; omitting `category` keeps it; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
+| PUT /scripts/{id}/ai-clearance | scripts.manage | `{cleared: bool}` → 200 script object. Approves or revokes the script for use by the AI assistant / MCP server. Dashboard sessions only: API tokens and the assistant get 403 |
 | DELETE /scripts/{id} | scripts.manage | 200 (archives; archived scripts cannot be dispatched) |
 | POST /scripts/{id}/dispatch | scripts.execute | see below |
 
 ### Dispatch and the blast-radius safeguard
+
+**Cleared for AI.** The dashboard AI assistant can only dispatch scripts
+with `ai_cleared: true` (otherwise 403 "script is not cleared for AI"); the
+MCP server applies the same check before dispatching. The assistant can
+still create and edit scripts, but new scripts start uncleared and a person
+must approve them first.
 
 `POST /scripts/{id}/dispatch` body:
 `{target, parameters?: {name: value}, timeout_s? (default 300), expires_in_s? (default 86400, max 604800), confirm_token?}`
@@ -298,11 +305,17 @@ Cron-style recurring dispatch, evaluated in UTC by the worker role.
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /schedules | scripts.read | `{schedules: [{id, script_id, script_name, name, cron, target, parameters, timeout_s, expires_in_s, enabled, check_type, warning_exit_codes, next_run_at, last_run_at, created_at}]}` |
+| GET /schedules | scripts.read | `{schedules: [{id, script_id, script_name, name, cron, target, parameters, timeout_s, expires_in_s, enabled, check_type, warning_exit_codes, requires_ai_clearance, paused_not_cleared, next_run_at, last_run_at, created_at}]}` |
 | POST /schedules | scripts.execute | `{script_id, name, cron, target, parameters?, timeout_s?, expires_in_s?, enabled?, check_type?, warning_exit_codes?, confirm_token?}` → 201 `{id, next_run_at}` |
 | GET /schedules/{id} | scripts.read | one schedule object |
 | PUT /schedules/{id} | scripts.execute | same body as POST → 200 |
 | DELETE /schedules/{id} | scripts.execute | 204 |
+
+Schedules created or changed by the AI assistant need a script that is
+cleared for AI (otherwise 403) and get `requires_ai_clearance: true`: the
+worker only fires them while the script stays cleared (`paused_not_cleared`
+reports when it is skipped). Saving the schedule as a person clears the
+flag. A schedule's `script_id` can't be changed on update (400).
 
 `cron` is a 5-field expression or `@hourly`/`@daily`/`@weekly`/`@monthly`.
 Creating or updating a schedule applies the same blast-radius 409
@@ -520,3 +533,21 @@ carries a warning. Copies start without a policy.
 The worker queues due backups (interval counted from the last attempt;
 with `run_at_hour`, only in that UTC hour) for `running`/`stopped`
 tenants whose server is online.
+
+## AI assistant
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| POST /assistant/chat | any user | `{message, conversation_id?}` → `{reply, tool_calls, conversation_id}`. The server stores the conversation and loads its history itself; omit `conversation_id` to start a new one. 404 for someone else's conversation, 409 while the previous message in it is still being answered. With `Accept: application/x-ndjson` the reply is streamed as progress events ending in `done` / `error` (both carry `conversation_id`). The legacy `{messages: [...]}` form (full history from the client) still works and is not stored. A stored turn keeps running if the client disconnects; its reply is saved. |
+| GET /assistant/conversations | any user | `{conversations: [{id, title, created_at, updated_at}]}` — the caller's own, most recent first (max 100) |
+| GET /assistant/conversations/{id} | any user | `{conversation, messages: [{id, role, content, tool_calls, is_error, created_at}], pending}`; `pending` is true while the last message is still being answered |
+| DELETE /assistant/conversations/{id} | any user | 204 |
+| GET /assistant/settings | tenant.manage | `{enabled, provider, model, key_set, custom_prompt, default_prompt}`; `default_prompt` is the built-in instructions (read-only) |
+| PUT /assistant/settings | tenant.manage | `{enabled, provider, model, api_key?, custom_prompt?}` → 204. Omitting `api_key` / `custom_prompt` keeps the stored value; `custom_prompt: ""` clears it (max 8000 characters) |
+
+Conversations are private to the user who had them. The model receives the
+last 40 stored messages as history.
+
+`custom_prompt` is the tenant's own way of working. It is appended after the
+built-in instructions, which win on conflict; permission checks and the
+"cleared for AI" rule are enforced by the API regardless of any prompt.

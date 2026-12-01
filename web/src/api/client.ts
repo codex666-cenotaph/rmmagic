@@ -27,20 +27,24 @@ async function request<T>(
       body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) {
-    let message = res.statusText || `Request failed (${res.status})`;
-    let data: unknown;
-    try {
-      data = await res.json();
-      const err = data as { error?: string };
-      if (err && typeof err.error === "string") message = err.error;
-    } catch {
-      // body wasn't JSON; keep default message
-    }
-    throw new ApiError(res.status, message, data);
-  }
+  if (!res.ok) throw await apiErrorFrom(res);
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+// apiErrorFrom builds an ApiError from a failed response, preferring the
+// server's {"error": "..."} message over the HTTP status text.
+async function apiErrorFrom(res: Response): Promise<ApiError> {
+  let message = res.statusText || `Request failed (${res.status})`;
+  let data: unknown;
+  try {
+    data = await res.json();
+    const err = data as { error?: string };
+    if (err && typeof err.error === "string") message = err.error;
+  } catch {
+    // body wasn't JSON; keep default message
+  }
+  return new ApiError(res.status, message, data);
 }
 
 // ---- Types ----
@@ -339,10 +343,18 @@ export interface Script {
   id: string;
   name: string;
   description: string;
+  // Free-text group shown on the Scripts page ("" = uncategorized).
+  category: string;
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
   version: number;
+  // Cleared for AI: a person approved this script version for use by the
+  // AI assistant / MCP server. Changing body, language or parameters
+  // revokes it.
+  ai_cleared: boolean;
+  ai_cleared_by?: string;
+  ai_cleared_at?: string;
   archived: boolean;
   created_at: string;
   updated_at: string;
@@ -406,6 +418,10 @@ export interface Schedule {
   enabled: boolean;
   check_type: CheckType;
   warning_exit_codes: number[];
+  // Set up by the AI assistant: only fires while its script is cleared
+  // for AI. paused_not_cleared: skipped right now for that reason.
+  requires_ai_clearance: boolean;
+  paused_not_cleared: boolean;
   next_run_at: string;
   last_run_at: string | null;
   created_at: string;
@@ -440,6 +456,7 @@ export const getScript = (id: string) =>
 export const createScript = (body: {
   name: string;
   description: string;
+  category?: string;
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
@@ -450,11 +467,17 @@ export const updateScript = (
   body: {
     name: string;
     description: string;
+    category?: string;
     language: ScriptLanguage;
     body: string;
     parameters: ScriptParameterDef[];
   },
 ) => request<unknown>("PATCH", `/scripts/${id}`, body);
+
+// setScriptAIClearance approves (cleared=true) or revokes a script for AI
+// use. Only works from a signed-in dashboard session.
+export const setScriptAIClearance = (id: string, cleared: boolean) =>
+  request<Script>("PUT", `/scripts/${id}/ai-clearance`, { cleared });
 
 export const archiveScript = (id: string) =>
   request<unknown>("DELETE", `/scripts/${id}`);
@@ -896,13 +919,137 @@ export interface AssistantToolCall {
 export interface AssistantReply {
   reply: string;
   tool_calls: AssistantToolCall[] | null;
+  // Set when the server stores the conversation (chat history).
+  conversation_id?: string | null;
 }
+
+export interface AssistantConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistantStoredMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  tool_calls: AssistantToolCall[] | null;
+  is_error: boolean;
+  created_at: string;
+}
+
+export interface AssistantConversationDetail {
+  conversation: AssistantConversation;
+  messages: AssistantStoredMessage[];
+  // The last message is still being answered (e.g. after a page refresh).
+  pending: boolean;
+}
+
+export const listAssistantConversations = () =>
+  request<{ conversations: AssistantConversation[] }>("GET", "/assistant/conversations");
+
+export const getAssistantConversation = (id: string) =>
+  request<AssistantConversationDetail>("GET", `/assistant/conversations/${id}`);
+
+export const deleteAssistantConversation = (id: string) =>
+  request<void>("DELETE", `/assistant/conversations/${id}`);
 
 // chatAssistant sends the running conversation and returns the assistant's
 // next reply plus the tools it invoked. The server is stateless — pass the
 // full message history each call.
 export const chatAssistant = (messages: AssistantMessage[]) =>
   request<AssistantReply>("POST", "/assistant/chat", { messages });
+
+// AssistantProgress is one live progress event while the assistant works.
+export type AssistantProgress =
+  | { type: "step"; step: number }
+  | { type: "tool_start"; name: string; input?: unknown }
+  | { type: "tool_end"; name: string; is_error?: boolean };
+
+type AssistantStreamEvent =
+  | AssistantProgress
+  | { type: "ping" }
+  | {
+      type: "done";
+      reply: string;
+      tool_calls?: AssistantToolCall[] | null;
+      conversation_id?: string;
+    }
+  | { type: "error"; status?: number; error: string; conversation_id?: string };
+
+// chatAssistantStream sends one message in a stored conversation (omit
+// conversation_id to start a new one) with live progress: the server
+// streams newline-delimited JSON events (model steps, tool runs) and ends
+// with the final reply, which carries the conversation_id. onProgress is
+// called for each progress event. Falls back to a plain JSON reply if the
+// server doesn't stream.
+export async function chatAssistantStream(
+  req: { message: string; conversation_id?: string | null },
+  onProgress: (ev: AssistantProgress) => void,
+  signal?: AbortSignal,
+): Promise<AssistantReply> {
+  const res = await fetch(BASE + "/assistant/chat", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/x-ndjson",
+    },
+    body: JSON.stringify({
+      message: req.message,
+      ...(req.conversation_id ? { conversation_id: req.conversation_id } : {}),
+    }),
+    signal,
+  });
+  if (!res.ok) throw await apiErrorFrom(res);
+  const ct = res.headers.get("Content-Type") ?? "";
+  if (!ct.includes("application/x-ndjson") || !res.body) {
+    return (await res.json()) as AssistantReply;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const handle = (line: string): AssistantReply | undefined => {
+    if (!line.trim()) return undefined;
+    const ev = JSON.parse(line) as AssistantStreamEvent;
+    switch (ev.type) {
+      case "done":
+        return {
+          reply: ev.reply ?? "",
+          tool_calls: ev.tool_calls ?? null,
+          conversation_id: ev.conversation_id ?? null,
+        };
+      case "error":
+        throw new ApiError(ev.status ?? 502, ev.error, ev);
+      case "ping":
+        return undefined;
+      default:
+        onProgress(ev);
+        return undefined;
+    }
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    buf += decoder.decode(value, { stream: !done });
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      const result = handle(line);
+      if (result) {
+        void reader.cancel();
+        return result;
+      }
+    }
+    if (done) {
+      const result = handle(buf);
+      if (result) return result;
+      throw new ApiError(502, "the assistant connection closed before replying");
+    }
+  }
+}
 
 export type AssistantProvider = "anthropic" | "mistral";
 
@@ -911,6 +1058,10 @@ export interface AssistantSettings {
   provider: AssistantProvider;
   model: string;
   key_set: boolean;
+  // The tenant's own instructions ("way of working"), appended to the
+  // built-in instructions in default_prompt (read-only).
+  custom_prompt: string;
+  default_prompt: string;
 }
 
 export interface AssistantSettingsBody {
@@ -919,6 +1070,8 @@ export interface AssistantSettingsBody {
   model: string;
   // Omit to keep the stored key; send a non-empty string to replace it.
   api_key?: string;
+  // Omit to keep; empty string clears.
+  custom_prompt?: string;
 }
 
 export const getAssistantSettings = () =>

@@ -170,6 +170,15 @@ func (w *Worker) fireSchedule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID
 		w.Log.Warn("schedule skipped: script missing or archived", "schedule_id", sched.ID)
 		return nil, nil
 	}
+	// Set up by the AI assistant: only run while a person has the script
+	// cleared for AI (editing the script revokes that). It resumes by
+	// itself once the script is approved again.
+	if sched.RequiresAIClearance && !script.AICleared {
+		// Not audited per run (health checks fire every minute); the
+		// schedule shows as paused in the dashboard instead.
+		w.Log.Warn("schedule skipped: script not cleared for AI", "schedule_id", sched.ID)
+		return nil, nil
+	}
 	var target store.JobTarget
 	if err := json.Unmarshal(sched.Target, &target); err != nil {
 		w.Log.Error("schedule has invalid target", "schedule_id", sched.ID, "error", err)

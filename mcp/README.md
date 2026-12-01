@@ -104,6 +104,8 @@ permissions; the rest require the matching management permission.
 | `rmm_set_device_tags` | `PUT /devices/{id}/tags` | `devices.manage` |
 | `rmm_list_scripts` | `GET /scripts` | `scripts.read` |
 | `rmm_get_script` | `GET /scripts/{id}` | `scripts.read` |
+| `rmm_create_script` | `POST /scripts` | `scripts.manage` |
+| `rmm_update_script` | `PATCH /scripts/{id}` | `scripts.manage` |
 | `rmm_dispatch_script` | `POST /scripts/{id}/dispatch` | `scripts.execute` |
 | `rmm_list_jobs` | `GET /jobs` | `scripts.read` |
 | `rmm_get_job` | `GET /jobs/{id}` | `scripts.read` |
@@ -114,6 +116,16 @@ permissions; the rest require the matching management permission.
 | `rmm_get_alert` | `GET /alerts/{id}` | `alerts.read` |
 | `rmm_ack_alert` | `POST /alerts/{id}/ack` | `alerts.manage` |
 | `rmm_list_audit` | `GET /audit` | `audit.read` |
+
+### Cleared for AI
+
+`rmm_dispatch_script` only runs scripts a person has approved for AI use
+(`ai_cleared` on the script). The agent can still write scripts with
+`rmm_create_script` / `rmm_update_script`, but new scripts start
+uncleared, and changing a script's body, language or parameters revokes
+its clearance. Approval happens in the dashboard (Scripts → Approve for
+AI); the API refuses clearance changes made with an API token, so the
+MCP server can never approve its own scripts.
 
 ### Mass-action safeguard
 

@@ -232,6 +232,10 @@ func (s *Server) handleDispatchJob(w http.ResponseWriter, r *http.Request) {
 		if sc.ArchivedAt != nil {
 			return store.ErrNotFound
 		}
+		// The AI assistant may only run scripts a person cleared for AI.
+		if via, _ := ctx.Value(ctxVia).(string); via == "assistant" && !sc.AICleared {
+			return errScriptNotAICleared
+		}
 		devices, err := resolveAuthorizedTarget(ctx, tx, req.Target, auth.PermScriptsExecute)
 		if err != nil {
 			return err
@@ -257,6 +261,10 @@ func (s *Server) handleDispatchJob(w http.ResponseWriter, r *http.Request) {
 	})
 	if errors.Is(err, errNoTargetDevices) {
 		writeError(w, http.StatusBadRequest, errNoTargetDevices.Error())
+		return
+	}
+	if errors.Is(err, errScriptNotAICleared) {
+		writeError(w, http.StatusForbidden, errScriptNotAICleared.Error())
 		return
 	}
 	if err != nil {

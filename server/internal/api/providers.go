@@ -93,6 +93,7 @@ func (p *anthropicProvider) chat(ctx context.Context, system string, tools []ass
 
 	var calls []assistantToolCall
 	for turn := 0; turn < maxAssistantTurns; turn++ {
+		reportProgress(ctx, assistantEvent{Type: "step", Step: turn + 1})
 		resp, err := p.client.Messages.New(ctx, anthropic.MessageNewParams{
 			Model:     p.model,
 			MaxTokens: 8000,
@@ -150,10 +151,49 @@ const mistralEndpoint = "https://api.mistral.ai/v1/chat/completions"
 // mistralMessage mirrors the OpenAI/Mistral chat message shape.
 type mistralMessage struct {
 	Role       string            `json:"role"`
-	Content    string            `json:"content"`
+	Content    mistralContent    `json:"content"`
 	ToolCalls  []mistralToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	Name       string            `json:"name,omitempty"`
+}
+
+// mistralContent is a message's text content. Mistral sends it either as a
+// plain string or, for reasoning models (e.g. Magistral) and some newer
+// model versions, as an array of typed chunks such as
+// [{"type":"thinking",...},{"type":"text","text":"..."}]. It may also be
+// null on tool-call turns. Only "text" chunks are kept; thinking and other
+// chunk types are dropped. It is always sent back as a plain string.
+type mistralContent string
+
+func (c *mistralContent) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*c = ""
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*c = mistralContent(s)
+		return nil
+	}
+	var chunks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(data, &chunks); err != nil {
+		return fmt.Errorf("unsupported mistral content shape: %w", err)
+	}
+	var b strings.Builder
+	for _, ch := range chunks {
+		if ch.Type == "text" {
+			b.WriteString(ch.Text)
+		}
+	}
+	*c = mistralContent(b.String())
+	return nil
 }
 
 type mistralToolCall struct {
@@ -182,7 +222,7 @@ func (p *mistralProvider) chat(ctx context.Context, system string, tools []assis
 		}
 	}
 
-	msgs := []mistralMessage{{Role: "system", Content: system}}
+	msgs := []mistralMessage{{Role: "system", Content: mistralContent(system)}}
 	for _, m := range history {
 		if m.Content == "" {
 			continue
@@ -191,11 +231,12 @@ func (p *mistralProvider) chat(ctx context.Context, system string, tools []assis
 		if m.Role == "assistant" {
 			role = "assistant"
 		}
-		msgs = append(msgs, mistralMessage{Role: role, Content: m.Content})
+		msgs = append(msgs, mistralMessage{Role: role, Content: mistralContent(m.Content)})
 	}
 
 	var calls []assistantToolCall
 	for turn := 0; turn < maxAssistantTurns; turn++ {
+		reportProgress(ctx, assistantEvent{Type: "step", Step: turn + 1})
 		msg, err := p.complete(ctx, msgs, toolDefs)
 		if err != nil {
 			return "", calls, err
@@ -203,7 +244,7 @@ func (p *mistralProvider) chat(ctx context.Context, system string, tools []assis
 		msgs = append(msgs, msg)
 
 		if len(msg.ToolCalls) == 0 {
-			return msg.Content, calls, nil
+			return string(msg.Content), calls, nil
 		}
 		for _, tc := range msg.ToolCalls {
 			input := json.RawMessage(tc.Function.Arguments)
@@ -213,7 +254,7 @@ func (p *mistralProvider) chat(ctx context.Context, system string, tools []assis
 			calls = append(calls, assistantToolCall{Name: tc.Function.Name, Input: input})
 			out, _ := exec(ctx, tc.Function.Name, input)
 			msgs = append(msgs, mistralMessage{
-				Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: out,
+				Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: mistralContent(out),
 			})
 		}
 	}

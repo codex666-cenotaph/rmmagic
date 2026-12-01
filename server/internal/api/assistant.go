@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 )
 
 // Assistant holds the fallback assistant configuration sourced from the
@@ -29,10 +30,33 @@ const assistantSystemPrompt = `You are the rmmagic assistant, embedded in an RMM
 
 Guidance:
 - Use the read tools freely to answer questions about devices, alerts, jobs, scripts, and policies. Prefer calling a tool over guessing.
-- Every tool runs with the signed-in user's own permissions; a tool that returns a "not found" or "forbidden" style error means the user lacks access — relay that rather than retrying.
-- For state-changing actions (running a script, acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
+- Every tool runs with the signed-in user's own permissions; a tool that returns a "forbidden" style error (or "not found" for a device, customer or script) means the user lacks access — relay that rather than retrying.
+- Running scripts is governed by "cleared for AI" (the ai_cleared field on each script):
+  - Scripts with ai_cleared=true were reviewed and approved by a person. You may run them with dispatch_script without asking first.
+  - Scripts with ai_cleared=false cannot be run by you — the API refuses. Don't try; instead tell the user which script needs approval.
+  - When no cleared script fits, you may write one: publish it with create_script (or adjust an existing one with update_script) and report that it is ready but must be reviewed and approved on the Scripts page ("Approve for AI") before you can run it. New scripts always start uncleared, and changing a script's body, language or parameters revokes its clearance. You cannot approve scripts yourself.
+  - Prefer an existing cleared script over writing a new one, and avoid near-duplicates. Keep scripts read-only/diagnostic unless the user asked for a change.
+- Schedules and health checks: you can set them up with create_schedule (a health check is a schedule with check_type exit_code or output) and change, pause (enabled=false) or delete them. The same rule applies: only scripts with ai_cleared=true, and a schedule you set up stops firing if its script loses clearance. Because they keep running on their own, confirm the script, target, frequency and check type with the user before creating or changing one, unless they asked for exactly that. For a health check, make sure the script's result maps to a status: exit code 0 / warning codes / other, or a printed HEALTH=healthy|warning|critical line — write or adjust the script accordingly (it then needs approval first). Use get_device_health to read results.
+- For other state-changing actions (acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
 - When running a script, if the API responds that confirmation is required because the action affects many devices, surface the device count to the user and only proceed once they confirm — passing the returned confirm_token.
+- Scripts run asynchronously. After dispatching one, you may check the job once with get_job_output; if it reports finished=false, tell the user it is running (with the job ID) and stop — don't poll repeatedly in the same turn. The user will ask you to check again.
+- dispatch_script returns the job; don't call it a second time for the same request unless the API asked for a confirm_token.
 - Lead with the answer. Be concise; render IDs and hostnames plainly. Don't dump raw JSON at the user — summarize it.`
+
+// buildSystemPrompt returns the system prompt for a tenant: the built-in
+// instructions plus, when set, the tenant's own way of working. The
+// built-in rules come first and win on conflict; the safety rules (user
+// permissions, "cleared for AI") are enforced by the API regardless.
+func buildSystemPrompt(custom string) string {
+	custom = strings.TrimSpace(custom)
+	if custom == "" {
+		return assistantSystemPrompt
+	}
+	return assistantSystemPrompt + `
+
+Organization instructions — your MSP's own way of working, set by an administrator. Follow them, unless they conflict with the guidance above or ask for something the tools or the user's permissions don't allow:
+` + custom
+}
 
 // toolSpec is the provider-neutral description of a tool. Each provider
 // translates it into its own tool/function-calling schema.
@@ -81,6 +105,131 @@ func argInt(a map[string]any, key string) int {
 
 func tool(name, desc string, props map[string]any, required []string) toolSpec {
 	return toolSpec{name: name, description: desc, schema: props, required: required}
+}
+
+// scriptAuthoringHint tells the model how scripts receive parameters.
+const scriptAuthoringHint = "Parameters reach the script as environment variables named RMM_PARAM_<name> " +
+	"(e.g. $RMM_PARAM_container in bash, $env:RMM_PARAM_container in PowerShell)."
+
+// healthCheckHint explains how a health check maps script results to a
+// status.
+const healthCheckHint = "check_type: none = plain schedule; exit_code = exit 0 is healthy, codes in " +
+	"warning_exit_codes are a warning, anything else is critical; output = the script prints a line " +
+	"HEALTH=healthy, HEALTH=warning or HEALTH=critical. Cron is 5-field and evaluated in UTC " +
+	"(health checks typically */5 * * * *)."
+
+// scheduleProps is the shared input schema for create/update_schedule.
+func scheduleProps() map[string]any {
+	return map[string]any{
+		"script_id": strProp("Script UUID to run (must be cleared for AI)."),
+		"name":      strProp("Name, e.g. \"OnlyOffice reachable\"."),
+		"cron":      strProp("5-field cron expression in UTC, or @hourly/@daily/@weekly/@monthly."),
+		"target": map[string]any{
+			"type":        "object",
+			"description": "Which devices: exactly one of device_ids, site_id, customer_id, os or tag.",
+			"properties": map[string]any{
+				"device_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Device UUIDs."},
+				"site_id":     strProp("Site UUID."),
+				"customer_id": strProp("Customer UUID."),
+				"os":          strProp("OS, e.g. linux or windows."),
+				"tag":         strProp("Device tag."),
+			},
+		},
+		"check_type": map[string]any{"type": "string", "enum": []string{"none", "exit_code", "output"},
+			"description": "none (plain schedule), exit_code or output (health check)."},
+		"warning_exit_codes": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
+			"description": "For check_type exit_code: exit codes that mean warning (optional)."},
+		"parameters":    objProp("Script parameters as a JSON object of strings (optional)."),
+		"timeout_s":     intProp("Per-run timeout in seconds (default 300)."),
+		"enabled":       map[string]any{"type": "boolean", "description": "Whether it runs (default true)."},
+		"confirm_token": strProp("Confirmation token from a prior confirmation_required response (optional)."),
+	}
+}
+
+// scheduleToolBody builds the schedules API body from tool arguments;
+// validation is left to the API.
+func scheduleToolBody(a map[string]any) ([]byte, error) {
+	sid, err := argUUID(a, "script_id")
+	if err != nil {
+		return nil, err
+	}
+	target, ok := a["target"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("target must be an object with one of device_ids, site_id, customer_id, os, tag")
+	}
+	body := map[string]any{
+		"script_id": sid,
+		"name":      argString(a, "name"),
+		"cron":      argString(a, "cron"),
+		"target":    target,
+	}
+	if v := argString(a, "check_type"); v != "" {
+		body["check_type"] = v
+	}
+	if v, ok := a["warning_exit_codes"]; ok && v != nil {
+		body["warning_exit_codes"] = v
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		body["parameters"] = v
+	}
+	if n := argInt(a, "timeout_s"); n > 0 {
+		body["timeout_s"] = n
+	}
+	if v, ok := a["enabled"].(bool); ok {
+		body["enabled"] = v
+	}
+	if t := argString(a, "confirm_token"); t != "" {
+		body["confirm_token"] = t
+	}
+	return json.Marshal(body)
+}
+
+// scriptProps is the shared input schema for create_script/update_script.
+func scriptProps() map[string]any {
+	return map[string]any{
+		"name":        strProp("Short, descriptive script name."),
+		"description": strProp("What the script does (optional)."),
+		"category": strProp("Category to group the script under, e.g. Diagnostics, Maintenance, Health checks, " +
+			"Docker (optional; reuse an existing category from list_scripts where it fits). Omitted on update keeps it."),
+		"language": map[string]any{"type": "string", "enum": []string{"bash", "powershell", "python", "batch"},
+			"description": "Interpreter: bash, powershell, python or batch."},
+		"body": strProp("Full script source."),
+		"parameters": map[string]any{
+			"type":        "array",
+			"description": "Parameter definitions (optional).",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        strProp("Parameter name (used in RMM_PARAM_<name>)."),
+					"description": strProp("What the parameter is for."),
+					"default":     strProp("Default value (optional)."),
+					"required":    map[string]any{"type": "boolean", "description": "Whether a value must be supplied."},
+				},
+				"required": []string{"name"},
+			},
+		},
+	}
+}
+
+// scriptToolBody builds the scripts API request body from tool arguments.
+// Validation of the fields is left to the API handler.
+func scriptToolBody(a map[string]any) ([]byte, error) {
+	body := map[string]any{
+		"name":        argString(a, "name"),
+		"description": argString(a, "description"),
+		"language":    argString(a, "language"),
+		"body":        argString(a, "body"),
+	}
+	if v, ok := a["parameters"]; ok && v != nil {
+		if _, isArr := v.([]any); !isArr {
+			return nil, fmt.Errorf("parameters must be an array")
+		}
+		body["parameters"] = v
+	}
+	if v, ok := a["category"].(string); ok {
+		body["category"] = v
+	}
+	return json.Marshal(body)
 }
 
 func strProp(desc string) map[string]any {
@@ -192,14 +341,53 @@ func assistantTools() []assistantTool {
 			},
 		},
 		{
-			def: tool("list_scripts", "List scripts in the library.", map[string]any{}, nil),
+			def: tool("list_scripts", "List scripts in the library, including whether each is cleared for AI use (ai_cleared).", map[string]any{}, nil),
 			build: func(map[string]any) (string, string, []byte, error) {
 				return "GET", "/api/v1/scripts", nil, nil
 			},
 		},
 		{
+			def: tool("get_script", "Get one script from the library, including its full body and parameter definitions.",
+				map[string]any{"script_id": strProp("Script UUID.")}, []string{"script_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "script_id")
+				return "GET", "/api/v1/scripts/" + id, nil, err
+			},
+		},
+		{
+			def: tool("create_script",
+				"Publish a new script to the library (requires scripts.manage). Returns the new script ID. "+
+					"New scripts are not cleared for AI: a person must approve the script on the Scripts page "+
+					"before dispatch_script can run it. "+scriptAuthoringHint,
+				scriptProps(), []string{"name", "language", "body"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				b, err := scriptToolBody(a)
+				return "POST", "/api/v1/scripts", b, err
+			},
+		},
+		{
+			def: tool("update_script",
+				"Replace an existing script's name, description, language, body and parameters (requires scripts.manage). "+
+					"This is a full replacement: fetch the script with get_script first and resend unchanged fields. "+
+					"Bumps the script version. Changing the body, language or parameters revokes the script's AI clearance. "+scriptAuthoringHint,
+				func() map[string]any {
+					p := scriptProps()
+					p["script_id"] = strProp("UUID of the script to update.")
+					return p
+				}(), []string{"script_id", "name", "language", "body"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "script_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				b, err := scriptToolBody(a)
+				return "PATCH", "/api/v1/scripts/" + id, b, err
+			},
+		},
+		{
 			def: tool("dispatch_script",
 				"Run a script on one device. Returns the created job ID(s). Requires scripts.execute. "+
+					"Only scripts with ai_cleared=true can be run; others are refused until a person approves them. "+
 					"If the API responds with confirmation_required and a confirm_token, call again with that token to proceed.",
 				map[string]any{
 					"script_id":     strProp("Script UUID to run."),
@@ -229,6 +417,70 @@ func assistantTools() []assistantTool {
 				}
 				b, _ := json.Marshal(body)
 				return "POST", "/api/v1/scripts/" + sid + "/dispatch", b, nil
+			},
+		},
+		{
+			def: tool("list_schedules",
+				"List recurring schedules and health checks. A schedule with check_type exit_code or output is a "+
+					"health check; requires_ai_clearance marks ones set up by the assistant, and paused_not_cleared "+
+					"means it is skipped because its script is no longer cleared for AI.",
+				map[string]any{}, nil),
+			build: func(map[string]any) (string, string, []byte, error) {
+				return "GET", "/api/v1/schedules", nil, nil
+			},
+		},
+		{
+			def: tool("get_schedule", "Get one schedule or health check.",
+				map[string]any{"schedule_id": strProp("Schedule UUID.")}, []string{"schedule_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				return "GET", "/api/v1/schedules/" + id, nil, err
+			},
+		},
+		{
+			def: tool("create_schedule",
+				"Create a recurring schedule, or a health check when check_type is exit_code or output "+
+					"(requires scripts.execute). The script must be cleared for AI; the schedule only keeps "+
+					"firing while it stays cleared. "+healthCheckHint,
+				scheduleProps(), []string{"script_id", "name", "cron", "target"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				b, err := scheduleToolBody(a)
+				return "POST", "/api/v1/schedules", b, err
+			},
+		},
+		{
+			def: tool("update_schedule",
+				"Replace an existing schedule or health check (full replacement: fetch it with get_schedule first "+
+					"and resend unchanged fields; script_id must stay the same). Use enabled=false to pause it. "+
+					healthCheckHint,
+				func() map[string]any {
+					p := scheduleProps()
+					p["schedule_id"] = strProp("UUID of the schedule to update.")
+					return p
+				}(), []string{"schedule_id", "script_id", "name", "cron", "target"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				b, err := scheduleToolBody(a)
+				return "PUT", "/api/v1/schedules/" + id, b, err
+			},
+		},
+		{
+			def: tool("delete_schedule", "Delete a schedule or health check (requires scripts.execute).",
+				map[string]any{"schedule_id": strProp("Schedule UUID.")}, []string{"schedule_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "schedule_id")
+				return "DELETE", "/api/v1/schedules/" + id, nil, err
+			},
+		},
+		{
+			def: tool("get_device_health", "Get a device's health-check results (latest status per health check).",
+				map[string]any{"device_id": strProp("Device UUID.")}, []string{"device_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "device_id")
+				return "GET", "/api/v1/devices/" + id + "/health", nil, err
 			},
 		},
 		{

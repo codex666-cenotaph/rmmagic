@@ -255,3 +255,61 @@ export function MoveIcon(p: IconProps) {
     </Svg>
   );
 }
+
+// --- Action icons (row/toolbar buttons) ---
+
+export function TrashIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="M6 6l1 14h10l1-14" />
+      <path d="M10 11v6M14 11v6" />
+    </Svg>
+  );
+}
+
+export function PlayIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <polygon points="6 4 20 12 6 20 6 4" />
+    </Svg>
+  );
+}
+
+export function EditIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </Svg>
+  );
+}
+
+export function ArchiveIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="2" y="3" width="20" height="5" rx="1" />
+      <path d="M4 8v12h16V8" />
+      <path d="M10 12h4" />
+    </Svg>
+  );
+}
+
+export function ShieldCheckIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+      <path d="m9 12 2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function ShieldOffIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+      <path d="M9 9l6 6M15 9l-6 6" />
+    </Svg>
+  );
+}

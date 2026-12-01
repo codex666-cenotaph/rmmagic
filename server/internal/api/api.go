@@ -60,6 +60,9 @@ type Server struct {
 
 	internalOnce    sync.Once
 	internalHandler http.Handler
+	// testProvider, when set (tests only), replaces the configured AI
+	// provider so chat flows can be exercised without a real model.
+	testProvider provider
 }
 
 func NewServer(st *store.Store, box *secrets.Box, log *slog.Logger, cookieSecure bool) *Server {
@@ -84,7 +87,10 @@ type Route struct {
 	Public          bool
 	Perm            auth.Permission
 	AllowPendingMFA bool
-	Handler         http.HandlerFunc
+	// HumanOnly routes are never exposed to the in-process assistant
+	// bridge (the handler also refuses API tokens).
+	HumanOnly bool
+	Handler   http.HandlerFunc
 }
 
 func (s *Server) Routes() []Route {
@@ -122,6 +128,9 @@ func (s *Server) Routes() []Route {
 		// tool it runs is authorized against the user's own grants.
 		// Configuring it (provider/model/API key) is a tenant-admin action.
 		{Method: "POST", Pattern: "/api/v1/assistant/chat", Perm: PermSelf, Handler: s.handleAssistantChat},
+		{Method: "GET", Pattern: "/api/v1/assistant/conversations", Perm: PermSelf, Handler: s.handleListAssistantConversations},
+		{Method: "GET", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleGetAssistantConversation},
+		{Method: "DELETE", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleDeleteAssistantConversation},
 		{Method: "GET", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleGetAssistantSettings},
 		{Method: "PUT", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleUpdateAssistantSettings},
 
@@ -145,6 +154,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsRead, Handler: s.handleGetScript},
 		{Method: "PATCH", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsManage, Handler: s.handleUpdateScript},
 		{Method: "DELETE", Pattern: "/api/v1/scripts/{id}", Perm: auth.PermScriptsManage, Handler: s.handleArchiveScript},
+		{Method: "PUT", Pattern: "/api/v1/scripts/{id}/ai-clearance", Perm: auth.PermScriptsManage, Handler: s.handleSetScriptAIClearance, HumanOnly: true},
 		{Method: "POST", Pattern: "/api/v1/scripts/{id}/dispatch", Perm: auth.PermScriptsExecute, Handler: s.handleDispatchJob},
 
 		{Method: "POST", Pattern: "/api/v1/apps/deploy", Perm: auth.PermAppsDeploy, Handler: s.handleDeployApp},
@@ -297,6 +307,9 @@ type ctxKey int
 const (
 	ctxSession ctxKey = iota
 	ctxIP
+	// ctxVia marks requests replayed on a user's behalf by an in-process
+	// caller (e.g. "assistant"); it is recorded in audit entry details.
+	ctxVia
 )
 
 func sessionFrom(ctx context.Context) (*sessionInfo, bool) {

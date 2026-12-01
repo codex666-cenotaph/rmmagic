@@ -28,7 +28,7 @@ func (s *Server) internalMux() http.Handler {
 		for _, rt := range s.Routes() {
 			// Skip public/agent and auth endpoints: the assistant only
 			// drives the authenticated dashboard API surface.
-			if rt.Public || rt.Perm == PermSelf {
+			if rt.Public || rt.Perm == PermSelf || rt.HumanOnly {
 				continue
 			}
 			mux.Handle(rt.Method+" "+rt.Pattern, rt.Handler)
@@ -53,10 +53,14 @@ func (s *Server) executeInternal(ctx context.Context, p *auth.Principal, method,
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	// Carry the authenticated principal and a marker IP so handlers and
-	// audit logging behave as they do for a real request.
+	// Carry the authenticated principal so handlers behave as they do for a
+	// real request. ctx comes from the user's chat request, so it already
+	// holds their client IP for audit logging; mark the call as made via the
+	// assistant (recorded in audit details). The IP must stay a real
+	// address: audit_log.ip is an inet column, and a marker string there
+	// failed every audited write the assistant made.
 	rctx := auth.WithPrincipal(ctx, p)
-	rctx = context.WithValue(rctx, ctxIP, "assistant")
+	rctx = context.WithValue(rctx, ctxVia, "assistant")
 	req = req.WithContext(rctx)
 
 	rec := httptest.NewRecorder()
