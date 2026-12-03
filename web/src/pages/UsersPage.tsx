@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, Modal, PageHeader, IconActions, IconButton } from "../components/ui";
-import { UserCheckIcon, UserPlusIcon, UserXIcon, XIcon } from "../components/icons";
+import { UserCheckIcon, BadgePlusIcon, UserXIcon, XIcon } from "../components/icons";
 
 export function UsersPage() {
   const { can } = useAuth();
@@ -150,7 +150,7 @@ export function UsersPage() {
               <td>
                 {canManage && (
                   <IconActions>
-                    <IconButton label="Assign role" name={`to ${u.email}`} icon={<UserPlusIcon />} onClick={() => setAssigningUser(u)} />
+                    <IconButton label="Assign role" name={`to ${u.email}`} icon={<BadgePlusIcon />} onClick={() => setAssigningUser(u)} />
                     {u.status === "active" ? (
                       <IconButton
                         label="Disable user"

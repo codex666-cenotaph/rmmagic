@@ -477,12 +477,14 @@ export function MapPinIcon(p: IconProps) {
   );
 }
 
-export function UserPlusIcon(p: IconProps) {
+/** Assign a role: an ID badge with a plus. */
+export function BadgePlusIcon(p: IconProps) {
   return (
     <Svg size={p.size ?? 15}>
-      <circle cx="9" cy="8" r="4" />
-      <path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1" />
-      <path d="M19 8v6M16 11h6" />
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <circle cx="9" cy="11" r="2" />
+      <path d="M6 16c.6-1.4 1.7-2 3-2s2.4.6 3 2" />
+      <path d="M17 9v4M15 11h4" />
     </Svg>
   );
 }
