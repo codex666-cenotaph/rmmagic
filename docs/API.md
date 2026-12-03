@@ -58,7 +58,7 @@ Requested permissions must be a subset of the caller's own.
 |---|---|---|
 | GET /devices | devices.read | `{devices: [{id, site_id, site_name, customer_id, customer_name, hostname, os, arch, agent_version, status: "active"\|"decommissioned", online: bool, health: "healthy"\|"warning"\|"critical"\|"unknown", last_seen_at, created_at}]}` (scope-filtered) |
 | GET /devices/{id} | devices.read | one device object (shape above); `health` is the worst of its checks |
-| GET /devices/{id}/stats?since=RFC3339&until=RFC3339 | devices.read | `{samples: [{ts, cpu_pct, mem_used, mem_total, disks: [{mount, used, total}], net: {rx_bytes, tx_bytes}}]}` ascending by ts; default window = last hour |
+| GET /devices/{id}/stats?since=RFC3339&until=RFC3339 | devices.read | `{samples: [{ts, cpu_pct, mem_used, mem_total, disks: [{mount, fstype?, used, total}], net: {rx_bytes, tx_bytes}}]}` ascending by ts; default window = last hour. Optical and image volumes (CDFS, UDF, iso9660, cd9660, squashfs) are dropped at ingest |
 | GET /devices/{id}/health | devices.read | `{health, checks: [{schedule_id, name, status, message, job_id, checked_at}]}` — latest result of each health check, worst first |
 | POST /devices/{id}/decommission | devices.manage | 200 `{}` — revokes the device identity and disconnects a live agent |
 

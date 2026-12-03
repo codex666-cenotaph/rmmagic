@@ -637,7 +637,9 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	statsBody, _ := json.Marshal(obj{"samples": []obj{{
 		"ts": time.Now().UTC().Format(time.RFC3339), "cpu_pct": 12.5,
 		"mem_used": 1024, "mem_total": 2048,
-		"disks": []obj{{"mount": "/", "used": 1, "total": 10}},
+		// The (virtual) DVD drive is always full; ingest drops it so it
+		// never counts as the fleet's fullest volume.
+		"disks": []obj{{"mount": "/", "used": 1, "total": 10}, {"mount": "D:", "fstype": "CDFS", "used": 7, "total": 7}},
 		"net":   obj{"rx_bytes": 1, "tx_bytes": 2},
 	}}})
 	unix := time.Now().Unix()
@@ -663,6 +665,9 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	samples := alpha.get(t, "/api/v1/devices/"+deviceID+"/stats", 200)["samples"].([]any)
 	if len(samples) != 1 {
 		t.Fatalf("expected 1 stats sample, got %d", len(samples))
+	}
+	if disks := samples[0].(map[string]any)["disks"].([]any); len(disks) != 1 {
+		t.Fatalf("optical drive should be dropped at ingest, got disks %v", disks)
 	}
 
 	// Fleet dashboard: the sample shows up as the device's latest metrics

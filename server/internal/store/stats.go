@@ -22,9 +22,13 @@ func InsertStats(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, s
 	// Batched INSERTs rather than COPY: Postgres rejects COPY FROM on
 	// tables with row-level security, and RLS staying live on the ingest
 	// path is worth more than COPY's throughput edge at this batch size.
+	media, err := mediaMounts(ctx, tx, deviceID)
+	if err != nil {
+		return err
+	}
 	b := &pgx.Batch{}
 	for _, s := range samples {
-		disks := s.Disks
+		disks := filterMediaDisks(s.Disks, media)
 		if disks == nil {
 			disks = json.RawMessage(`[]`)
 		}

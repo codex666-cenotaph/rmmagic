@@ -4,6 +4,8 @@ package collect
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/cpu"
@@ -13,9 +15,25 @@ import (
 )
 
 type DiskUsage struct {
-	Mount string `json:"mount"`
-	Used  uint64 `json:"used"`
-	Total uint64 `json:"total"`
+	Mount  string `json:"mount"`
+	FSType string `json:"fstype,omitempty"`
+	Used   uint64 `json:"used"`
+	Total  uint64 `json:"total"`
+}
+
+// skipVolume reports whether a volume's usage is meaningless: optical
+// and image file systems (a mounted or virtual DVD drive, an ISO, a
+// snap) and any read-only volume with no free space. They are always
+// "full", so reporting them would only raise false disk alerts.
+func skipVolume(p disk.PartitionStat, u *disk.UsageStat) bool {
+	switch strings.ToLower(p.Fstype) {
+	case "cdfs", "udf", "iso9660", "cd9660", "squashfs":
+		return true
+	}
+	if u != nil && u.Free == 0 && slices.Contains(p.Opts, "ro") {
+		return true
+	}
+	return false
 }
 
 type NetCounters struct {
@@ -50,8 +68,8 @@ func Collect(ctx context.Context) (Sample, error) {
 				continue
 			}
 			seen[p.Mountpoint] = true
-			if u, err := disk.UsageWithContext(ctx, p.Mountpoint); err == nil && u.Total > 0 {
-				s.Disks = append(s.Disks, DiskUsage{Mount: p.Mountpoint, Used: u.Used, Total: u.Total})
+			if u, err := disk.UsageWithContext(ctx, p.Mountpoint); err == nil && u.Total > 0 && !skipVolume(p, u) {
+				s.Disks = append(s.Disks, DiskUsage{Mount: p.Mountpoint, FSType: p.Fstype, Used: u.Used, Total: u.Total})
 			}
 		}
 	}
