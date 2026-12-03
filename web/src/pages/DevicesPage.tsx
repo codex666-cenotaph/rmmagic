@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { ReactNode, useEffect, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
+import type { DeviceSort, DeviceState } from "../api/client";
 import { useAuth } from "../auth";
 import {
   compareVersions,
@@ -10,118 +11,120 @@ import {
   HealthBadge,
   EmptyState,
   PageHeader,
+  Pagination,
 } from "../components/ui";
 import { CHART, Donut, StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 
-// Quick filters; the dashboard links here with ?state=…&q=… so its
-// counts drill down into the matching devices.
-const STATES = {
-  offline: "Offline",
-  stale: "Offline > 24h",
-  never: "Never seen",
-  critical: "Critical",
-  warning: "Warning",
-  outdated: "Agent behind",
-} as const;
-type StateFilter = keyof typeof STATES;
+// The list is paged and filtered on the server: nobody reads a table of
+// thousands of rows, so the page shows 50 at a time and the filters do
+// the narrowing. All filter state lives in the URL, so the dashboard
+// (and anyone sharing a link) can drill straight into e.g.
+// /devices?state=offline&customer=<id>.
+
+const PAGE_SIZE = 50;
+
+const STATES: { key: DeviceState; label: string }[] = [
+  { key: "online", label: "Online" },
+  { key: "offline", label: "Offline" },
+  { key: "stale", label: "Offline > 24h" },
+  { key: "never", label: "Never seen" },
+  { key: "critical", label: "Critical" },
+  { key: "warning", label: "Warning" },
+  { key: "outdated", label: "Agent behind" },
+  { key: "decommissioned", label: "Decommissioned" },
+];
+const STATE_KEYS = new Set<string>(STATES.map((s) => s.key));
+const SORTS = new Set<string>(["hostname", "customer", "os", "agent", "status", "health", "last_seen"]);
+
+const nf = new Intl.NumberFormat();
 
 export function DevicesPage() {
   const { can } = useAuth();
   const [params, setParams] = useSearchParams();
-  const [filter, setFilterState] = useState(() => params.get("q") ?? "");
-  const stateParam = params.get("state");
-  const state: StateFilter | null = stateParam && stateParam in STATES ? (stateParam as StateFilter) : null;
-  const setFilter = (v: string) => {
-    setFilterState(v);
+
+  const q = params.get("q") ?? "";
+  const stateParam = params.get("state") ?? "";
+  const state = (STATE_KEYS.has(stateParam) ? stateParam : "") as DeviceState | "";
+  const customer = params.get("customer") ?? "";
+  const os = params.get("os") ?? "";
+  const sortParam = params.get("sort") ?? "";
+  const sort = (SORTS.has(sortParam.replace(/^-/, "")) ? sortParam : "hostname") as DeviceSort | `-${DeviceSort}`;
+  const page = Math.max(0, (parseInt(params.get("page") ?? "1", 10) || 1) - 1);
+
+  // Changing any filter resets to the first page.
+  const update = (changes: Record<string, string>, keepPage = false) => {
     const next = new URLSearchParams(params);
-    if (v) next.set("q", v);
-    else next.delete("q");
+    for (const [k, v] of Object.entries(changes)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    if (!keepPage) next.delete("page");
     setParams(next, { replace: true });
   };
-  const setState = (v: StateFilter | null) => {
-    const next = new URLSearchParams(params);
-    if (v) next.set("state", v);
-    else next.delete("state");
-    setParams(next, { replace: true });
-  };
-  const devices = useQuery({
-    queryKey: ["devices"],
-    queryFn: api.listDevices,
+
+  // Debounced search box.
+  const [text, setText] = useState(q);
+  useEffect(() => setText(q), [q]);
+  useEffect(() => {
+    if (text === q) return;
+    const t = setTimeout(() => update({ q: text.trim() }), 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+
+  const result = useQuery({
+    queryKey: ["devices-search", { q, state, customer, os, sort, page }],
+    queryFn: () =>
+      api.searchDevices({ q, state, customer_id: customer, os, sort, page, limit: PAGE_SIZE }),
     refetchInterval: 15_000,
+    placeholderData: keepPreviousData,
   });
 
-  const list = useMemo(
-    () => devices.data?.devices ?? [],
-    [devices.data],
+  const customersQ = useQuery({
+    queryKey: ["customers"],
+    queryFn: api.listCustomers,
+    enabled: can("org.read"),
+    staleTime: 60_000,
+  });
+  const customers = useMemo(
+    () => [...(customersQ.data?.customers ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+    [customersQ.data],
   );
+  const customerName = customers.find((c) => c.id === customer)?.name ?? "";
+  const [customerText, setCustomerText] = useState(customerName);
+  useEffect(() => setCustomerText(customerName), [customerName]);
 
-  // Fleet totals for the summary graphs.
-  const summary = useMemo(() => {
-    const active = list.filter((d) => d.status !== "decommissioned");
-    const online = active.filter((d) => d.online).length;
-    const offline = active.length - online;
-    const decommissioned = list.length - active.length;
-    const newest =
-      active
-        .map((d) => d.agent_version)
-        .filter((v) => v && v !== "unknown")
-        .sort(compareVersions)
-        .at(-1) ?? null;
-    const outdated = newest
-      ? active.filter(
-          (d) =>
-            d.agent_version &&
-            d.agent_version !== "unknown" &&
-            compareVersions(d.agent_version, newest) < 0,
-        ).length
-      : 0;
-    return { active, online, offline, decommissioned, newest, outdated };
-  }, [list]);
+  const data = result.data;
+  const counts = data?.counts;
+  const filtered = !!(q || customer || os);
 
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    const now = Date.now();
-    const matchState = (d: (typeof list)[number]) => {
-      if (!state) return true;
-      if (d.status === "decommissioned") return false;
-      switch (state) {
-        case "offline":
-          return !d.online;
-        case "stale":
-          return !d.online && !!d.last_seen_at && now - Date.parse(d.last_seen_at) > 86_400_000;
-        case "never":
-          return !d.last_seen_at;
-        case "critical":
-        case "warning":
-          return d.health === state;
-        case "outdated":
-          return (
-            !!summary.newest &&
-            !!d.agent_version &&
-            d.agent_version !== "unknown" &&
-            compareVersions(d.agent_version, summary.newest) < 0
-          );
-      }
-    };
-    return list.filter(
-      (d) =>
-        matchState(d) &&
-        (!q ||
-          [d.hostname, d.customer_name, d.site_name, d.os, d.agent_version, ...(d.tags ?? [])]
-            .join(" ")
-            .toLowerCase()
-            .includes(q)),
-    );
-  }, [list, filter, state, summary.newest]);
-
-  if (devices.isLoading) return <p>Loading devices…</p>;
-  if (devices.error)
+  if (result.isLoading) return <p>Loading devices…</p>;
+  if (result.error && !data)
     return (
       <p className="error">
-        Failed to load devices: {(devices.error as Error).message}
+        Failed to load devices: {(result.error as Error).message}
       </p>
     );
+
+  const noDevicesAtAll = !filtered && !state && counts?.all === 0;
+
+  const sortHeader = (key: DeviceSort, label: ReactNode) => {
+    const active = sort.replace(/^-/, "") === key;
+    const desc = sort.startsWith("-");
+    return (
+      <th aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
+        <button
+          type="button"
+          className={`th-sort${active ? " on" : ""}`}
+          onClick={() => update({ sort: active && !desc ? `-${key}` : key === "hostname" && active ? "" : key })}
+        >
+          {label}
+          <span aria-hidden="true">{active ? (desc ? " ▼" : " ▲") : ""}</span>
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div>
@@ -137,7 +140,7 @@ export function DevicesPage() {
         }
       />
 
-      {list.length === 0 ? (
+      {noDevicesAtAll ? (
         <EmptyState
           title="No devices enrolled yet"
           action={
@@ -152,117 +155,150 @@ export function DevicesPage() {
         </EmptyState>
       ) : (
         <>
-          <div className="summary-row">
-            <div className="panel summary-chart">
-              <h2>Status</h2>
-              <Donut
-                size={132}
-                thickness={16}
-                centerLabel="devices"
-                segments={[
-                  { label: "Online", value: summary.online, color: CHART.online },
-                  {
-                    label: "Offline",
-                    value: summary.offline,
-                    color: CHART.offline,
-                  },
-                  {
-                    label: "Decommissioned",
-                    value: summary.decommissioned,
-                    color: CHART.decommissioned,
-                  },
-                ]}
-              />
+          {counts && (
+            <div className="summary-row">
+              <div className="panel summary-chart">
+                <h2>Status{filtered ? " (filtered)" : ""}</h2>
+                <Donut
+                  size={132}
+                  thickness={16}
+                  centerLabel="devices"
+                  segments={[
+                    { label: "Online", value: counts.online, color: CHART.online },
+                    { label: "Offline", value: counts.offline, color: CHART.offline },
+                    { label: "Decommissioned", value: counts.decommissioned, color: CHART.decommissioned },
+                  ]}
+                />
+              </div>
+              <div className="mini-stats">
+                <StatCard
+                  label="Total devices"
+                  value={nf.format(counts.all - counts.decommissioned)}
+                  sub={counts.decommissioned > 0 ? `${nf.format(counts.decommissioned)} decommissioned` : "all active"}
+                  tone="accent"
+                />
+                <StatCard label="Online" value={nf.format(counts.online)} sub="reporting now" tone="ok" />
+                <StatCard
+                  label="Offline"
+                  value={nf.format(counts.offline)}
+                  sub={counts.stale > 0 ? `${nf.format(counts.stale)} for over 24h` : counts.offline > 0 ? "needs attention" : "all reporting"}
+                  tone={counts.offline > 0 ? "warn" : "ok"}
+                />
+                <StatCard
+                  label="Outdated agents"
+                  value={nf.format(counts.outdated)}
+                  sub={data?.newest_agent ? `latest ${data.newest_agent}` : "—"}
+                  tone={counts.outdated > 0 ? "warn" : "ok"}
+                />
+              </div>
             </div>
-            <div className="mini-stats">
-              <StatCard
-                label="Total devices"
-                value={`${summary.active.length}`}
-                sub={
-                  summary.decommissioned > 0
-                    ? `${summary.decommissioned} decommissioned`
-                    : "all active"
-                }
-                tone="accent"
-              />
-              <StatCard
-                label="Online"
-                value={`${summary.online}`}
-                sub="reporting now"
-                tone="ok"
-              />
-              <StatCard
-                label="Offline"
-                value={`${summary.offline}`}
-                sub={summary.offline > 0 ? "needs attention" : "all reporting"}
-                tone={summary.offline > 0 ? "warn" : "ok"}
-              />
-              <StatCard
-                label="Outdated agents"
-                value={`${summary.outdated}`}
-                sub={summary.newest ? `latest ${summary.newest}` : "—"}
-                tone={summary.outdated > 0 ? "warn" : "ok"}
-              />
-            </div>
-          </div>
+          )}
 
           <div className="toolbar">
             <input
               type="search"
               className="filter-input"
-              placeholder="Search hostname, customer, OS, tag…"
-              aria-label="Filter devices"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Search hostname, customer, site, OS, tag…"
+              aria-label="Search devices"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
             />
-            <div className="chip-filters" role="group" aria-label="Quick filters">
-              {(Object.keys(STATES) as StateFilter[]).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`chip-filter${state === k ? " on" : ""}`}
-                  aria-pressed={state === k}
-                  onClick={() => setState(state === k ? null : k)}
-                >
-                  {STATES[k]}
-                </button>
+            {customers.length > 0 && (
+              <input
+                className="filter-select"
+                list="devices-customer-list"
+                placeholder={`All customers (${nf.format(customers.length)})`}
+                aria-label="Customer"
+                value={customerText}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setCustomerText(v);
+                  const hit = customers.find((c) => c.name.toLowerCase() === v.trim().toLowerCase());
+                  if (hit) update({ customer: hit.id });
+                  else if (!v.trim()) update({ customer: "" });
+                }}
+              />
+            )}
+            <datalist id="devices-customer-list">
+              {customers.map((c) => (
+                <option key={c.id} value={c.name} />
               ))}
-            </div>
-            <span className="muted toolbar-count">
-              {filtered.length === list.length
-                ? `${list.length} devices`
-                : `${filtered.length} of ${list.length}`}
-            </span>
+            </datalist>
+            <select
+              className="filter-select"
+              aria-label="Operating system"
+              value={os}
+              onChange={(e) => update({ os: e.target.value })}
+            >
+              <option value="">All platforms</option>
+              <option value="windows">Windows</option>
+              <option value="linux">Linux</option>
+              <option value="darwin">macOS</option>
+            </select>
+            {(filtered || state) && (
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setText("");
+                  setCustomerText("");
+                  update({ q: "", state: "", customer: "", os: "" });
+                }}
+              >
+                Clear filters
+              </button>
+            )}
           </div>
 
-          <div className="card table-card">
+          <div className="chip-filters" role="group" aria-label="Quick filters" style={{ marginBottom: 12 }}>
+            <button
+              type="button"
+              className={`chip-filter${!state ? " on" : ""}`}
+              aria-pressed={!state}
+              onClick={() => update({ state: "" })}
+            >
+              All <span className="chip-count">{nf.format(counts?.all ?? 0)}</span>
+            </button>
+            {STATES.map(({ key, label }) => {
+              const n = counts?.[key] ?? 0;
+              if (!n && state !== key) return null;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`chip-filter${state === key ? " on" : ""}`}
+                  aria-pressed={state === key}
+                  onClick={() => update({ state: state === key ? "" : key })}
+                >
+                  {label} <span className="chip-count">{nf.format(n)}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="card table-card" aria-busy={result.isFetching}>
             <table className="data">
               <thead>
                 <tr>
-                  <th>Hostname</th>
-                  <th>Customer / Site</th>
-                  <th>OS</th>
-                  <th>Agent</th>
-                  <th>Status</th>
-                  <th>Health</th>
-                  <th>Last seen</th>
+                  {sortHeader("hostname", "Hostname")}
+                  {sortHeader("customer", "Customer / Site")}
+                  {sortHeader("os", "OS")}
+                  {sortHeader("agent", "Agent")}
+                  {sortHeader("status", "Status")}
+                  {sortHeader("health", "Health")}
+                  {sortHeader("last_seen", "Last seen")}
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((d) => {
+                {(data?.devices ?? []).map((d) => {
                   const outdated =
-                    summary.newest &&
+                    !!data?.newest_agent &&
                     d.status !== "decommissioned" &&
-                    d.agent_version &&
+                    !!d.agent_version &&
                     d.agent_version !== "unknown" &&
-                    compareVersions(d.agent_version, summary.newest) < 0;
-                  const dotClass =
-                    d.status === "decommissioned"
-                      ? "decom"
-                      : d.online
-                        ? "online"
-                        : "offline";
+                    compareVersions(d.agent_version, data.newest_agent) < 0;
+                  const dotClass = d.status === "decommissioned" ? "decom" : d.online ? "online" : "offline";
                   return (
                     <tr key={d.id}>
                       <td>
@@ -272,12 +308,7 @@ export function DevicesPage() {
                         {(d.tags ?? []).length > 0 && (
                           <span className="tag-row inline">
                             {d.tags.map((t) => (
-                              <span
-                                key={t}
-                                className={
-                                  t === "server" ? "badge badge-ok" : "badge"
-                                }
-                              >
+                              <span key={t} className={t === "server" ? "badge badge-ok" : "badge"}>
                                 {t}
                               </span>
                             ))}
@@ -285,8 +316,7 @@ export function DevicesPage() {
                         )}
                       </td>
                       <td>
-                        {d.customer_name}{" "}
-                        <span className="muted">/ {d.site_name}</span>
+                        {d.customer_name} <span className="muted">/ {d.site_name}</span>
                       </td>
                       <td>
                         {d.os} <span className="muted">({d.arch})</span>
@@ -294,24 +324,15 @@ export function DevicesPage() {
                       <td>
                         <span className="mono">{d.agent_version}</span>
                         {outdated && (
-                          <span
-                            className="badge badge-warn agent-update"
-                            title={`Update available: ${summary.newest}`}
-                          >
+                          <span className="badge badge-warn agent-update" title={`Update available: ${data?.newest_agent}`}>
                             update
                           </span>
                         )}
                       </td>
                       <td>
                         <span className="status-cell">
-                          <span
-                            className={`status-dot ${dotClass}`}
-                            aria-hidden="true"
-                          />
-                          <DeviceStatusBadge
-                            status={d.status}
-                            online={d.online}
-                          />
+                          <span className={`status-dot ${dotClass}`} aria-hidden="true" />
+                          <DeviceStatusBadge status={d.status} online={d.online} />
                         </span>
                       </td>
                       <td>
@@ -326,19 +347,26 @@ export function DevicesPage() {
                     </tr>
                   );
                 })}
-                {filtered.length === 0 && (
+                {data && data.devices.length === 0 && (
                   <tr>
                     <td colSpan={8} className="muted">
-                      No devices match
-                      {state ? ` “${STATES[state]}”` : ""}
-                      {state && filter ? " and" : ""}
-                      {filter ? ` “${filter}”` : ""}.
+                      No devices match these filters.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={data?.total ?? 0}
+            noun="devices"
+            onPage={(p) => {
+              update({ page: p > 0 ? String(p + 1) : "" }, true);
+              window.scrollTo({ top: 0 });
+            }}
+          />
         </>
       )}
     </div>

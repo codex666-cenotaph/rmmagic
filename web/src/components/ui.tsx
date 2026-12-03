@@ -124,6 +124,53 @@ export function ErrorText({ error }: { error: unknown }) {
   );
 }
 
+/** Page controls for server- or client-paged lists. `page` is 0-based. */
+export function Pagination({
+  page,
+  pageSize,
+  total,
+  onPage,
+  noun = "items",
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (page: number) => void;
+  noun?: string;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const cur = Math.min(page, pages - 1);
+  const from = total ? cur * pageSize + 1 : 0;
+  const to = Math.min(total, (cur + 1) * pageSize);
+  const nf = new Intl.NumberFormat();
+  return (
+    <nav className="pagination" aria-label="Pagination">
+      <span className="pagination-range">
+        {total ? `${nf.format(from)}–${nf.format(to)} of ${nf.format(total)} ${noun}` : `No ${noun}`}
+      </span>
+      {pages > 1 && (
+        <span className="pagination-btns">
+          <button type="button" onClick={() => onPage(0)} disabled={cur === 0} aria-label="First page">
+            «
+          </button>
+          <button type="button" onClick={() => onPage(cur - 1)} disabled={cur === 0}>
+            Prev
+          </button>
+          <span className="pagination-page">
+            Page {nf.format(cur + 1)} of {nf.format(pages)}
+          </span>
+          <button type="button" onClick={() => onPage(cur + 1)} disabled={cur >= pages - 1}>
+            Next
+          </button>
+          <button type="button" onClick={() => onPage(pages - 1)} disabled={cur >= pages - 1} aria-label="Last page">
+            »
+          </button>
+        </span>
+      )}
+    </nav>
+  );
+}
+
 export function fmtTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso);

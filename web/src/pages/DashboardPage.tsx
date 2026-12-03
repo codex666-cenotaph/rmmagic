@@ -1,10 +1,10 @@
-import { ReactNode, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import type { Alert, Device, FleetMetric, FleetRange, Job } from "../api/client";
 import { useAuth } from "../auth";
-import { compareVersions, fmtRelative } from "../components/ui";
+import { compareVersions, fmtRelative, Pagination } from "../components/ui";
 import { AlertsIcon, CustomersIcon, DevicesIcon, ScriptsIcon } from "../components/icons";
 
 /* ==================================================================
@@ -366,151 +366,210 @@ function SortTh({
   );
 }
 
-function Pager({ page, pages, setPage, total }: { page: number; pages: number; setPage: (n: number) => void; total: string }) {
-  return (
-    <div className="fd-pager">
-      <span className="ud-faint">{total}</span>
-      {pages > 1 && (
-        <span className="fd-pager-btns">
-          <button type="button" className="ud-obtn" disabled={page === 0} onClick={() => setPage(page - 1)}>
-            Prev
-          </button>
-          <span className="ud-num ud-dim">
-            {page + 1} / {pages}
-          </span>
-          <button type="button" className="ud-obtn" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>
-            Next
-          </button>
-        </span>
-      )}
-    </div>
+/* ---------------- endpoints needing attention --------------------- */
+// A person reads a page of rows, not a wall of thousands of squares: this
+// is a filtered, worst-first, paged table. The "Needs attention" list
+// drives its filter.
+const SHORT: Record<Issue, string> = {
+  critical: "Critical",
+  offline_long: "Offline > 24h",
+  never: "Never seen",
+  disk_full: `Disk ≥ ${HOT}%`,
+  repeat_failures: "Job failures",
+  offline_recent: "Offline",
+  cpu_hot: `CPU ≥ ${HOT}%`,
+  mem_hot: `Mem ≥ ${HOT}%`,
+  warning: "Warning",
+  disk_low: `Disk ${WARM}–${HOT}%`,
+  outdated: "Agent behind",
+};
+export type EndpointFilter = Issue | "issues" | "all";
+const ENDPOINT_PAGE = 15;
+
+function EndpointTable({
+  rows,
+  buckets,
+  filter,
+  setFilter,
+  customerId,
+}: {
+  rows: Row[];
+  buckets: { key: Issue; rows: Row[] }[];
+  filter: EndpointFilter;
+  setFilter: (f: EndpointFilter) => void;
+  customerId: string;
+}) {
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 });
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [filter, q, sort]);
+
+  const withIssues = useMemo(() => rows.filter((r) => r.score > 0), [rows]);
+  const list = useMemo(() => {
+    const base =
+      filter === "all" ? rows : filter === "issues" ? withIssues : (buckets.find((b) => b.key === filter)?.rows ?? []);
+    const needle = q.trim().toLowerCase();
+    const hits = needle
+      ? base.filter((r) => `${r.d.hostname} ${r.d.customer_name} ${r.d.site_name}`.toLowerCase().includes(needle))
+      : base;
+    const val = (r: Row): number | string => {
+      switch (sort.key) {
+        case "host":
+          return r.d.hostname.toLowerCase();
+        case "customer":
+          return `${r.d.customer_name} ${r.d.site_name}`.toLowerCase();
+        case "cpu":
+          return r.m?.cpu ?? -1;
+        case "mem":
+          return r.m?.mem ?? -1;
+        case "disk":
+          return r.m?.disk ?? -1;
+        case "seen":
+          return r.d.last_seen_at ? Date.parse(r.d.last_seen_at) : 0;
+      }
+      return r.score;
+    };
+    return [...hits].sort((a, b) => {
+      const x = val(a);
+      const y = val(b);
+      const c = typeof x === "string" ? x.localeCompare(String(y)) : x - (y as number);
+      return c * sort.dir || a.d.hostname.localeCompare(b.d.hostname);
+    });
+  }, [rows, withIssues, buckets, filter, q, sort]);
+
+  const shown = list.slice(page * ENDPOINT_PAGE, (page + 1) * ENDPOINT_PAGE);
+  const drill = filter !== "all" && filter !== "issues" ? ISSUES[filter].devicesFilter : undefined;
+  const chip = (key: EndpointFilter, label: string, n: number, tone?: string) => (
+    <button
+      key={key}
+      type="button"
+      className={`fd-legend-item${filter === key ? " on" : ""}`}
+      aria-pressed={filter === key}
+      onClick={() => setFilter(key)}
+    >
+      {tone && <i style={{ background: tone }} />}
+      {label}
+      <span className="ud-num ud-dim">{fmtN(n)}</span>
+    </button>
   );
-}
-
-/* ---------------- fleet map ---------------------------------------- */
-type MapMode = "status" | "cpu" | "mem" | "disk" | "agent";
-const MAP_MODES: { key: MapMode; label: string }[] = [
-  { key: "status", label: "Status" },
-  { key: "cpu", label: "CPU" },
-  { key: "mem", label: "Memory" },
-  { key: "disk", label: "Disk" },
-  { key: "agent", label: "Agent" },
-];
-
-function mapCell(r: Row, mode: MapMode): { color: string; bucket: string } {
-  const { d, m } = r;
-  switch (mode) {
-    case "status":
-      if (!d.online) return { color: "var(--fd-offline)", bucket: "Offline" };
-      if (d.health === "critical") return { color: "var(--red)", bucket: "Critical" };
-      if (d.health === "warning") return { color: "var(--amber)", bucket: "Warning" };
-      if (d.health === "healthy") return { color: "var(--green)", bucket: "Healthy" };
-      return { color: "var(--fd-unknown)", bucket: "No checks" };
-    case "agent":
-      if (!d.agent_version || d.agent_version === "unknown") return { color: "var(--track)", bucket: "Unknown" };
-      return r.outdated
-        ? { color: "var(--amber)", bucket: "Behind" }
-        : { color: "var(--green)", bucket: "Latest" };
-    default: {
-      const v = mode === "cpu" ? m?.cpu : mode === "mem" ? m?.mem : m?.disk;
-      if (v === null || v === undefined) return { color: "var(--track)", bucket: "No data" };
-      if (v >= HOT) return { color: "var(--red)", bucket: `≥ ${HOT}%` };
-      if (v >= WARM) return { color: "var(--amber)", bucket: `${WARM}–${HOT}%` };
-      return { color: "var(--green)", bucket: `< ${WARM}%` };
-    }
-  }
-}
-
-function FleetMap({ rows, grouped }: { rows: Row[]; grouped: boolean }) {
-  const navigate = useNavigate();
-  const [mode, setMode] = useState<MapMode>("status");
-  const [focus, setFocus] = useState<string | null>(null);
-
-  const cells = useMemo(() => {
-    const order = [...rows].sort((a, b) =>
-      grouped
-        ? a.d.customer_name.localeCompare(b.d.customer_name) || b.score - a.score || a.d.hostname.localeCompare(b.d.hostname)
-        : b.score - a.score || a.d.hostname.localeCompare(b.d.hostname),
-    );
-    return order.map((r) => ({ r, ...mapCell(r, mode) }));
-  }, [rows, mode, grouped]);
-
-  const legend = useMemo(() => {
-    const m = new Map<string, { color: string; count: number }>();
-    for (const c of cells) {
-      const cur = m.get(c.bucket) ?? { color: c.color, count: 0 };
-      cur.count += 1;
-      m.set(c.bucket, cur);
-    }
-    const order = ["Critical", `≥ ${HOT}%`, "Offline", "Warning", `${WARM}–${HOT}%`, "Behind", "Healthy", `< ${WARM}%`, "Latest", "No checks", "No data", "Unknown"];
-    return [...m.entries()]
-      .map(([bucket, v]) => ({ bucket, ...v }))
-      .sort((a, b) => order.indexOf(a.bucket) - order.indexOf(b.bucket));
-  }, [cells]);
-
-  const describe = (r: Row) => {
-    const { d, m } = r;
-    const parts = [d.hostname, `${d.customer_name} / ${d.site_name}`, d.online ? d.health : `offline · seen ${fmtRelative(d.last_seen_at)}`];
-    if (m) parts.push(`CPU ${m.cpu.toFixed(0)}%${m.mem != null ? ` · Mem ${m.mem.toFixed(0)}%` : ""}${m.disk != null ? ` · Disk ${m.disk.toFixed(0)}%` : ""}`);
-    parts.push(`Agent ${d.agent_version}${r.outdated ? " (behind)" : ""}`);
-    return parts.join("\n");
-  };
+  const metric = (v: number | null | undefined) => (
+    <span className={`ud-num${v == null ? " ud-faint" : v >= HOT ? " ud-err" : v >= WARM ? " ud-warn" : ""}`}>
+      {v == null ? "—" : `${v.toFixed(0)}%`}
+    </span>
+  );
 
   return (
-    <section className="ud-panel">
+    <section className="ud-panel" id="fd-endpoints">
       <div className="ud-panel-head">
         <h2>
-          Fleet map <span className="ud-faint ud-num" style={{ fontWeight: 400 }}>{fmtN(rows.length)} endpoints</span>
+          Endpoints{" "}
+          <span className="ud-faint" style={{ fontWeight: 400 }}>
+            {filter === "all" ? "all, worst first" : filter === "issues" ? "with any issue, worst first" : SHORT[filter]}
+          </span>
         </h2>
-        <div className="ud-segs" role="group" aria-label="Colour endpoints by">
-          {MAP_MODES.map((m) => (
-            <button key={m.key} type="button" aria-pressed={mode === m.key} onClick={() => { setMode(m.key); setFocus(null); }}>
-              {m.label}
-            </button>
-          ))}
+        <div className="fd-head-tools">
+          <label className="fd-search">
+            <SearchIco size={14} />
+            <input
+              type="search"
+              placeholder="Search hostname, customer, site…"
+              aria-label="Search endpoints"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+          <Link
+            to={`/devices?${new URLSearchParams({ ...(drill ? { state: drill } : {}), ...(customerId ? { customer: customerId } : {}), ...(q ? { q } : {}) })}`}
+            className="ud-link"
+          >
+            Open in Devices <ChevronRightIco size={14} />
+          </Link>
         </div>
       </div>
       <div className="fd-legend">
-        {legend.map((l) => (
-          <button
-            key={l.bucket}
-            type="button"
-            className={`fd-legend-item${focus === l.bucket ? " on" : ""}`}
-            aria-pressed={focus === l.bucket}
-            onClick={() => setFocus(focus === l.bucket ? null : l.bucket)}
-            title="Highlight these endpoints"
-          >
-            <i style={{ background: l.color }} />
-            {l.bucket}
-            <span className="ud-num ud-dim">{fmtN(l.count)}</span>
-          </button>
-        ))}
-        <span className="ud-faint" style={{ marginLeft: "auto", fontSize: 12 }}>
-          {grouped ? "Grouped by customer" : "Worst first"} · click a square to open it
-        </span>
+        {chip("issues", "Any issue", withIssues.length)}
+        {buckets.map((b) => chip(b.key, SHORT[b.key], b.rows.length, ISSUES[b.key].tone))}
+        {chip("all", "All endpoints", rows.length)}
       </div>
-      {cells.length === 0 ? (
-        <div className="ud-faint">No endpoints enrolled yet.</div>
-      ) : (
-        <div
-          className={`fd-map${cells.length > 3000 ? " dense" : ""}`}
-          role="img"
-          aria-label={`Fleet map: ${legend.map((l) => `${l.count} ${l.bucket}`).join(", ")}`}
-          onClick={(e) => {
-            const id = (e.target as HTMLElement).dataset.id;
-            if (id) navigate(`/devices/${id}`);
-          }}
-        >
-          {cells.map((c) => (
-            <i
-              key={c.r.d.id}
-              data-id={c.r.d.id}
-              title={describe(c.r)}
-              style={{ background: c.color, opacity: focus && focus !== c.bucket ? 0.15 : 1 }}
-            />
-          ))}
-        </div>
-      )}
+      <div className="ud-table-wrap">
+        <table className="ud-table">
+          <thead>
+            <tr>
+              <SortTh k="host" sort={sort} setSort={setSort} right={false}>Endpoint</SortTh>
+              <SortTh k="customer" sort={sort} setSort={setSort} right={false}>Customer / site</SortTh>
+              <SortTh k="score" sort={sort} setSort={setSort} right={false}>Issues</SortTh>
+              <SortTh k="cpu" sort={sort} setSort={setSort}>CPU</SortTh>
+              <SortTh k="mem" sort={sort} setSort={setSort}>Mem</SortTh>
+              <SortTh k="disk" sort={sort} setSort={setSort}>Disk</SortTh>
+              <SortTh k="seen" sort={sort} setSort={setSort}>Last seen</SortTh>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={7} className="ud-faint">
+                  {rows.length === 0
+                    ? "No endpoints enrolled yet."
+                    : q
+                      ? `No endpoints match “${q}”.`
+                      : "No endpoints in this group."}
+                </td>
+              </tr>
+            )}
+            {shown.map((r) => (
+              <tr key={r.d.id}>
+                <td>
+                  <Link to={`/devices/${r.d.id}`} className="ud-mono" style={{ color: "var(--text)" }}>
+                    <span
+                      className="ud-dot"
+                      style={{
+                        marginRight: 8,
+                        background: !r.d.online
+                          ? "var(--fd-offline)"
+                          : r.d.health === "critical"
+                            ? "var(--red)"
+                            : r.d.health === "warning"
+                              ? "var(--amber)"
+                              : "var(--green)",
+                      }}
+                    />
+                    {r.d.hostname}
+                  </Link>
+                </td>
+                <td className="fd-ellipsis">
+                  {r.d.customer_name} <span className="ud-faint">/ {r.d.site_name}</span>
+                </td>
+                <td>
+                  <span className="fd-tags">
+                    {r.issues.length === 0 && <span className="ud-faint">—</span>}
+                    {r.issues.slice(0, 3).map((i) => (
+                      <span
+                        key={i}
+                        className="fd-tag"
+                        style={{ color: ISSUES[i].tone, borderColor: ISSUES[i].tone }}
+                      >
+                        {SHORT[i]}
+                      </span>
+                    ))}
+                    {r.issues.length > 3 && (
+                      <span className="ud-faint" title={r.issues.slice(3).map((i) => SHORT[i]).join(", ")}>
+                        +{r.issues.length - 3}
+                      </span>
+                    )}
+                  </span>
+                </td>
+                <td className="r">{metric(r.d.online ? r.m?.cpu : null)}</td>
+                <td className="r">{metric(r.d.online ? r.m?.mem : null)}</td>
+                <td className="r">{metric(r.m?.disk)}</td>
+                <td className={`r${r.d.online ? " ud-dim" : " ud-err"}`}>
+                  {r.d.online ? "now" : fmtRelative(r.d.last_seen_at)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} pageSize={ENDPOINT_PAGE} total={list.length} onPage={setPage} noun="endpoints" />
     </section>
   );
 }
@@ -702,12 +761,7 @@ function GroupTable({
           </tbody>
         </table>
       </div>
-      <Pager
-        page={cur}
-        pages={pages}
-        setPage={setPage}
-        total={`${fmtN(filtered.length)} ${filtered.length === 1 ? noun : `${noun}s`}${q ? " matching" : ""}`}
-      />
+      <Pagination page={cur} pageSize={GROUP_PAGE} total={filtered.length} onPage={setPage} noun={`${noun}s`} />
     </section>
   );
 }
@@ -724,8 +778,8 @@ export function DashboardPage() {
   const [customer, setCustomer] = useState("");
   const [customerText, setCustomerText] = useState("");
   const [show, setShow] = useState({ cpu: true, mem: true, jobs: true });
-  const [openIssue, setOpenIssue] = useState<Issue | null>(null);
-  const [scriptsAll, setScriptsAll] = useState(false);
+  const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>("issues");
+  const [scriptPage, setScriptPage] = useState(0);
 
   const devicesQ = useQuery({
     queryKey: ["devices"],
@@ -1016,13 +1070,14 @@ export function DashboardPage() {
 
   /* ---- scripts ---- */
   const scripts = fleetJobs?.scripts ?? [];
-  const shownScripts = scriptsAll ? scripts : scripts.slice(0, 8);
+  const SCRIPT_PAGE = 8;
+  const shownScripts = scripts.slice(scriptPage * SCRIPT_PAGE, (scriptPage + 1) * SCRIPT_PAGE);
 
   /* ---- customer picker (searchable; a <select> of 1000 names is unusable) ---- */
   function pickCustomer(id: string) {
     setCustomer(id);
     setCustomerText(customers.find((c) => c.id === id)?.name ?? "");
-    setOpenIssue(null);
+    setEndpointFilter("issues");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   function onCustomerText(v: string) {
@@ -1030,7 +1085,7 @@ export function DashboardPage() {
     const hit = customers.find((c) => c.name.toLowerCase() === v.trim().toLowerCase());
     if (hit) {
       setCustomer(hit.id);
-      setOpenIssue(null);
+      setEndpointFilter("issues");
     } else if (!v.trim()) setCustomer("");
   }
 
@@ -1117,7 +1172,7 @@ export function DashboardPage() {
             value={total ? fmtPct(pct(online, total), 1) : "—"}
             tone={!total ? undefined : online === total ? "ok" : pct(online, total)! >= 95 ? "warn" : "err"}
             sub={`${fmtN(online)} of ${fmtN(total)} · ${fmtN(offline)} offline`}
-            to="/devices"
+            to={`/devices${customer ? `?customer=${customer}` : ""}`}
           >
             <Meter
               label={`${online} online, ${offline} offline`}
@@ -1140,7 +1195,7 @@ export function DashboardPage() {
                   ? "warning · none critical"
                   : `healthy · ${fmtN(total - healthy)} without checks`
             }
-            to="/devices?state=critical"
+            to={`/devices?state=critical${customer ? `&customer=${customer}` : ""}`}
           >
             <Meter
               parts={[
@@ -1370,60 +1425,31 @@ export function DashboardPage() {
             ) : (
               issueBuckets.map(({ key, rows: list }) => {
                 const meta = ISSUES[key];
-                const open = openIssue === key;
+                const on = endpointFilter === key;
                 return (
-                  <div key={key} className={`fd-issue${open ? " open" : ""}`}>
-                    <button
-                      type="button"
-                      className="ud-att"
-                      aria-expanded={open}
-                      onClick={() => setOpenIssue(open ? null : key)}
-                    >
-                      <span className="ud-dot" style={{ background: meta.tone }} />
-                      <span className="ud-att-body">
-                        <span style={{ display: "block" }}>{meta.title(list.length)}</span>
-                        <span className="ud-att-sub" style={{ display: "block" }}>
-                          {meta.sub}
-                          {!customer && ` · ${plural(new Set(list.map((r) => r.d.customer_id)).size, "customer")}`}
-                        </span>
+                  <button
+                    key={key}
+                    type="button"
+                    className={`ud-att fd-issue-btn${on ? " on" : ""}`}
+                    aria-pressed={on}
+                    onClick={() => {
+                      setEndpointFilter(on ? "issues" : key);
+                      document.getElementById("fd-endpoints")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    }}
+                    title="Show these endpoints"
+                  >
+                    <span className="ud-dot" style={{ background: meta.tone }} />
+                    <span className="ud-att-body">
+                      <span style={{ display: "block" }}>{meta.title(list.length)}</span>
+                      <span className="ud-att-sub" style={{ display: "block" }}>
+                        {meta.sub}
+                        {!customer && ` · ${plural(new Set(list.map((r) => r.d.customer_id)).size, "customer")}`}
                       </span>
-                      <span className="ud-chev">{open ? <ChevronDownIco size={14} /> : <ChevronRightIco size={14} />}</span>
-                    </button>
-                    {open && (
-                      <div className="fd-issue-list">
-                        {list.slice(0, 25).map((r) => (
-                          <Link key={r.d.id} to={`/devices/${r.d.id}`} className="fd-issue-row">
-                            <span className="ud-mono">{r.d.hostname}</span>
-                            <span className="ud-faint">{customer ? r.d.site_name : r.d.customer_name}</span>
-                            <span className="ud-num ud-dim">
-                              {key === "disk_full" || key === "disk_low"
-                                ? fmtPct(r.m?.disk ?? null)
-                                : key === "cpu_hot"
-                                  ? fmtPct(r.m?.cpu ?? null)
-                                  : key === "mem_hot"
-                                    ? fmtPct(r.m?.mem ?? null)
-                                    : key === "repeat_failures"
-                                      ? `${r.failed} failed`
-                                      : key === "outdated"
-                                        ? r.d.agent_version
-                                        : fmtRelative(r.d.last_seen_at)}
-                            </span>
-                          </Link>
-                        ))}
-                        <div className="fd-issue-more">
-                          {list.length > 25 && <span className="ud-faint">+{fmtN(list.length - 25)} more</span>}
-                          {meta.devicesFilter && (
-                            <Link
-                              to={`/devices?state=${meta.devicesFilter}${customerName ? `&q=${encodeURIComponent(customerName)}` : ""}`}
-                              className="ud-link"
-                            >
-                              Open in Devices <ChevronRightIco size={13} />
-                            </Link>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                    </span>
+                    <span className="ud-chev">
+                      <ChevronDownIco size={14} />
+                    </span>
+                  </button>
                 );
               })
             )}
@@ -1431,8 +1457,16 @@ export function DashboardPage() {
         </div>
       )}
 
-      {/* =================== fleet map =================== */}
-      {canDevices && <FleetMap rows={rows} grouped={!customer && customers.length > 1} />}
+      {/* =================== endpoints =================== */}
+      {canDevices && (
+        <EndpointTable
+          rows={rows}
+          buckets={issueBuckets}
+          filter={endpointFilter}
+          setFilter={setEndpointFilter}
+          customerId={customer}
+        />
+      )}
 
       {/* =================== customers / sites =================== */}
       {canDevices && (
@@ -1519,14 +1553,7 @@ export function DashboardPage() {
                 </tbody>
               </table>
             </div>
-            {scripts.length > 8 && (
-              <div className="fd-pager">
-                <span className="ud-faint">{plural(scripts.length, "script")} ran in 24h</span>
-                <button type="button" className="ud-obtn" onClick={() => setScriptsAll(!scriptsAll)}>
-                  {scriptsAll ? "Show top 8" : `Show all ${scripts.length}`}
-                </button>
-              </div>
-            )}
+            <Pagination page={scriptPage} pageSize={SCRIPT_PAGE} total={scripts.length} onPage={setScriptPage} noun="scripts" />
           </section>
 
           <section className="ud-panel" style={{ flex: "2 1 360px" }}>
@@ -1587,7 +1614,7 @@ export function DashboardPage() {
           <section className="ud-panel">
             <div className="ud-panel-head">
               <h3>Last check-in</h3>
-              <Link to="/devices?state=offline" className="ud-chev" aria-label="Open offline devices">
+              <Link to={`/devices?state=offline${customer ? `&customer=${customer}` : ""}`} className="ud-chev" aria-label="Open offline devices">
                 <ChevronRightIco size={16} />
               </Link>
             </div>

@@ -680,6 +680,17 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	}
 	alpha.get(t, "/api/v1/dashboard/fleet?range=7d", 400)
 	alpha.get(t, "/api/v1/dashboard/fleet?customer=nope", 400)
+
+	// Paged device search: same visibility as the device list.
+	sr := alpha.get(t, "/api/v1/devices/search?q=test-box&state=online&limit=10", 200)
+	if sr["total"].(float64) != 1 || sr["counts"].(map[string]any)["online"].(float64) != 1 {
+		t.Fatalf("device search = %v", sr)
+	}
+	if n := beta.get(t, "/api/v1/devices/search", 200)["total"].(float64); n != 0 {
+		t.Fatalf("beta must find 0 devices, got %v", n)
+	}
+	alpha.get(t, "/api/v1/devices/search?state=bogus", 400)
+	alpha.get(t, "/api/v1/devices/search?sort=bogus", 400)
 	if n := len(alpha.get(t, "/api/v1/dashboard/fleet?customer=00000000-0000-4000-8000-000000000001", 200)["metrics"].([]any)); n != 0 {
 		t.Fatalf("an unrelated customer filter must match no devices, got %d", n)
 	}

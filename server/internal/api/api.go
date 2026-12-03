@@ -147,6 +147,8 @@ func (s *Server) Routes() []Route {
 		// the device list.
 		{Method: "GET", Pattern: "/api/v1/dashboard/fleet", Perm: auth.PermDevicesRead, Handler: s.handleFleetDashboard},
 		{Method: "GET", Pattern: "/api/v1/devices", Perm: auth.PermDevicesRead, Handler: s.handleListDevices},
+		// Paged + filtered device list for screens people read.
+		{Method: "GET", Pattern: "/api/v1/devices/search", Perm: auth.PermDevicesRead, Handler: s.handleSearchDevices},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}", Perm: auth.PermDevicesRead, Handler: s.handleGetDevice},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/stats", Perm: auth.PermDevicesRead, Handler: s.handleDeviceStats},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/health", Perm: auth.PermDevicesRead, Handler: s.handleDeviceHealth},

@@ -1,0 +1,86 @@
+package api
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+func TestCompareVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{{"1.10.0", "1.9.2", 1}, {"1.8.2", "1.8.2", 0}, {"1.8", "1.8.1", -1}, {"2.0.0-rc1", "1.99", 1}} {
+		if got := compareVersions(c.a, c.b); got != c.want {
+			t.Errorf("compareVersions(%q,%q)=%d want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestSearchDevices(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) *time.Time { t := now.Add(-d); return &t }
+	acme, globex := uuid.New(), uuid.New()
+	var all []deviceJSON
+	add := func(host string, cust uuid.UUID, online bool, seen *time.Time, health, ver, status string) {
+		all = append(all, deviceJSON{
+			ID: uuid.New(), Hostname: host, CustomerID: cust, CustomerName: map[uuid.UUID]string{acme: "Acme", globex: "Globex"}[cust],
+			OS: "windows", Online: online, LastSeenAt: seen, Health: health, AgentVersion: ver, Status: status,
+		})
+	}
+	add("acme-01", acme, true, ago(time.Second), "healthy", "1.8.2", "active")
+	add("acme-02", acme, false, ago(2*time.Hour), "critical", "1.8.1", "active")
+	add("acme-03", acme, false, ago(3*24*time.Hour), "warning", "1.8.2", "active")
+	add("globex-01", globex, false, nil, "unknown", "unknown", "active")
+	add("globex-02", globex, false, ago(40*24*time.Hour), "healthy", "1.7.0", "decommissioned")
+	for i := 0; i < 120; i++ {
+		add(fmt.Sprintf("bulk-%03d", i), globex, true, ago(time.Second), "healthy", "1.8.2", "active")
+	}
+
+	r := searchDevices(all, deviceSearchQuery{Limit: 50}, now)
+	if r.Total != 125 || len(r.Devices) != 50 || r.NewestAgent != "1.8.2" {
+		t.Fatalf("total=%d page=%d newest=%q", r.Total, len(r.Devices), r.NewestAgent)
+	}
+	if r.Devices[0].Hostname != "acme-01" {
+		t.Errorf("default sort should be hostname, got %s first", r.Devices[0].Hostname)
+	}
+	if last := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 2}, now); len(last.Devices) != 25 {
+		t.Errorf("last page has %d rows, want 25", len(last.Devices))
+	}
+	if past := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 9}, now); len(past.Devices) != 0 || past.Total != 125 {
+		t.Errorf("past-the-end page: %d rows, total %d", len(past.Devices), past.Total)
+	}
+
+	c := r.Counts
+	want := deviceSearchCounts{All: 125, Online: 121, Offline: 3, Stale: 1, Never: 1, Critical: 1, Warning: 1, Outdated: 1, Decommissioned: 1}
+	if c != want {
+		t.Errorf("counts = %+v\nwant     %+v", c, want)
+	}
+
+	st := searchDevices(all, deviceSearchQuery{Limit: 50, State: "offline", Sort: "-last_seen"}, now)
+	if st.Total != 3 || st.Devices[0].Hostname != "acme-02" || st.Devices[2].Hostname != "globex-01" {
+		t.Errorf("offline by last_seen desc = %v", hosts(st.Devices))
+	}
+	if st.Counts.All != 125 {
+		t.Errorf("counts must ignore the state filter, got all=%d", st.Counts.All)
+	}
+
+	q := searchDevices(all, deviceSearchQuery{Limit: 50, Q: "ACME", Sort: "health"}, now)
+	if q.Total != 3 || q.Devices[0].Hostname != "acme-02" || q.Counts.All != 3 {
+		t.Errorf("q=acme sorted by health = %v (all=%d)", hosts(q.Devices), q.Counts.All)
+	}
+	cu := searchDevices(all, deviceSearchQuery{Limit: 50, CustomerID: &globex, State: "outdated"}, now)
+	if cu.Total != 0 {
+		t.Errorf("decommissioned devices are never outdated: %v", hosts(cu.Devices))
+	}
+}
+
+func hosts(ds []deviceJSON) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = d.Hostname
+	}
+	return out
+}

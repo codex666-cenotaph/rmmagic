@@ -307,6 +307,45 @@ export const getDeviceStats = (id: string, since?: string, until?: string) => {
   );
 };
 
+/* Paged, filtered device list (GET /devices/search). */
+export type DeviceState =
+  | "online"
+  | "offline"
+  | "stale"
+  | "never"
+  | "critical"
+  | "warning"
+  | "outdated"
+  | "decommissioned";
+
+export type DeviceSort = "hostname" | "customer" | "os" | "agent" | "status" | "health" | "last_seen";
+
+export interface DeviceSearchParams {
+  q?: string;
+  state?: DeviceState | "";
+  customer_id?: string;
+  os?: string;
+  sort?: DeviceSort | `-${DeviceSort}`;
+  page?: number; // 0-based
+  limit?: number; // max 200
+}
+
+export interface DeviceSearchResult {
+  devices: Device[];
+  total: number;
+  page: number;
+  limit: number;
+  newest_agent: string;
+  counts: Record<DeviceState | "all", number>;
+}
+
+export const searchDevices = (p: DeviceSearchParams) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(p)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const qs = q.toString();
+  return request<DeviceSearchResult>("GET", `/devices/search${qs ? `?${qs}` : ""}`);
+};
+
 /* Fleet dashboard: aggregates the server computes over every visible
    device and every job in the window (no client-side sampling). */
 export type FleetRange = "1h" | "6h" | "24h";
