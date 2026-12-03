@@ -12,6 +12,7 @@ import {
   EmptyState,
   PageHeader,
   Pagination,
+  usePageSize,
 } from "../components/ui";
 import { CHART, Donut, StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
@@ -21,8 +22,6 @@ import { RemoteControlButton } from "../components/RemoteControl";
 // the narrowing. All filter state lives in the URL, so the dashboard
 // (and anyone sharing a link) can drill straight into e.g.
 // /devices?state=offline&customer=<id>.
-
-const PAGE_SIZE = 50;
 
 const STATES: { key: DeviceState; label: string }[] = [
   { key: "online", label: "Online" },
@@ -51,6 +50,7 @@ export function DevicesPage() {
   const sortParam = params.get("sort") ?? "";
   const sort = (SORTS.has(sortParam.replace(/^-/, "")) ? sortParam : "hostname") as DeviceSort | `-${DeviceSort}`;
   const page = Math.max(0, (parseInt(params.get("page") ?? "1", 10) || 1) - 1);
+  const [pageSize, setPageSize] = usePageSize("devices", 50);
 
   // Changing any filter resets to the first page.
   const update = (changes: Record<string, string>, keepPage = false) => {
@@ -74,9 +74,9 @@ export function DevicesPage() {
   }, [text]);
 
   const result = useQuery({
-    queryKey: ["devices-search", { q, state, customer, os, sort, page }],
+    queryKey: ["devices-search", { q, state, customer, os, sort, page, pageSize }],
     queryFn: () =>
-      api.searchDevices({ q, state, customer_id: customer, os, sort, page, limit: PAGE_SIZE }),
+      api.searchDevices({ q, state, customer_id: customer, os, sort, page, limit: pageSize }),
     refetchInterval: 15_000,
     placeholderData: keepPreviousData,
   });
@@ -359,7 +359,11 @@ export function DevicesPage() {
           </div>
           <Pagination
             page={page}
-            pageSize={PAGE_SIZE}
+            pageSize={pageSize}
+            onPageSize={(n) => {
+              setPageSize(n);
+              update({ page: "" }, true);
+            }}
             total={data?.total ?? 0}
             noun="devices"
             onPage={(p) => {

@@ -327,7 +327,7 @@ export interface DeviceSearchParams {
   os?: string;
   sort?: DeviceSort | `-${DeviceSort}`;
   page?: number; // 0-based
-  limit?: number; // max 200
+  limit?: number; // max 250
 }
 
 export interface DeviceSearchResult {

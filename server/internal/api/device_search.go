@@ -21,7 +21,7 @@ import (
 
 const (
 	deviceSearchDefaultLimit = 50
-	deviceSearchMaxLimit     = 200
+	deviceSearchMaxLimit     = 250
 	staleAfter               = 24 * time.Hour
 )
 

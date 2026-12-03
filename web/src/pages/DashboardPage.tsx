@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import type { Alert, Device, FleetMetric, FleetRange, Job } from "../api/client";
 import { useAuth } from "../auth";
-import { compareVersions, fmtRelative, Pagination } from "../components/ui";
+import { compareVersions, fmtRelative, Pagination, usePageSize } from "../components/ui";
 import { AlertsIcon, CustomersIcon, DevicesIcon, ScriptsIcon } from "../components/icons";
 
 /* ==================================================================
@@ -384,7 +384,6 @@ const SHORT: Record<Issue, string> = {
   outdated: "Agent behind",
 };
 export type EndpointFilter = Issue | "issues" | "all";
-const ENDPOINT_PAGE = 15;
 
 function EndpointTable({
   rows,
@@ -402,7 +401,8 @@ function EndpointTable({
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 });
   const [page, setPage] = useState(0);
-  useEffect(() => setPage(0), [filter, q, sort]);
+  const [pageSize, setPageSize] = usePageSize("dashboard.endpoints");
+  useEffect(() => setPage(0), [filter, q, sort, pageSize]);
 
   const withIssues = useMemo(() => rows.filter((r) => r.score > 0), [rows]);
   const list = useMemo(() => {
@@ -437,7 +437,7 @@ function EndpointTable({
     });
   }, [rows, withIssues, buckets, filter, q, sort]);
 
-  const shown = list.slice(page * ENDPOINT_PAGE, (page + 1) * ENDPOINT_PAGE);
+  const shown = list.slice(page * pageSize, (page + 1) * pageSize);
   const drill = filter !== "all" && filter !== "issues" ? ISSUES[filter].devicesFilter : undefined;
   const chip = (key: EndpointFilter, label: string, n: number, tone?: string) => (
     <button
@@ -569,7 +569,14 @@ function EndpointTable({
           </tbody>
         </table>
       </div>
-      <Pagination page={page} pageSize={ENDPOINT_PAGE} total={list.length} onPage={setPage} noun="endpoints" />
+      <Pagination
+        page={page}
+        pageSize={pageSize}
+        total={list.length}
+        onPage={setPage}
+        onPageSize={setPageSize}
+        noun="endpoints"
+      />
     </section>
   );
 }
@@ -591,7 +598,6 @@ interface Group {
   score: number;
 }
 
-const GROUP_PAGE = 12;
 
 function GroupTable({
   groups,
@@ -608,6 +614,7 @@ function GroupTable({
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 });
   const [page, setPage] = useState(0);
   const [hideEmpty, setHideEmpty] = useState(true);
+  const [pageSize, setPageSize] = usePageSize(`dashboard.${kind}s`);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -624,9 +631,9 @@ function GroupTable({
     });
   }, [groups, q, sort, hideEmpty]);
 
-  const pages = Math.max(1, Math.ceil(filtered.length / GROUP_PAGE));
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const cur = Math.min(page, pages - 1);
-  const shown = filtered.slice(cur * GROUP_PAGE, cur * GROUP_PAGE + GROUP_PAGE);
+  const shown = filtered.slice(cur * pageSize, cur * pageSize + pageSize);
   const empty = groups.filter((g) => g.devices === 0).length;
   // Risk bars share one scale (the riskiest group), so a large customer
   // with many problems reads as riskier than a tiny one with one.
@@ -761,7 +768,17 @@ function GroupTable({
           </tbody>
         </table>
       </div>
-      <Pagination page={cur} pageSize={GROUP_PAGE} total={filtered.length} onPage={setPage} noun={`${noun}s`} />
+      <Pagination
+        page={cur}
+        pageSize={pageSize}
+        total={filtered.length}
+        onPage={setPage}
+        onPageSize={(n) => {
+          setPageSize(n);
+          setPage(0);
+        }}
+        noun={`${noun}s`}
+      />
     </section>
   );
 }
@@ -780,6 +797,7 @@ export function DashboardPage() {
   const [show, setShow] = useState({ cpu: true, mem: true, jobs: true });
   const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>("issues");
   const [scriptPage, setScriptPage] = useState(0);
+  const [scriptPageSize, setScriptPageSize] = usePageSize("dashboard.scripts");
 
   const devicesQ = useQuery({
     queryKey: ["devices"],
@@ -1070,8 +1088,7 @@ export function DashboardPage() {
 
   /* ---- scripts ---- */
   const scripts = fleetJobs?.scripts ?? [];
-  const SCRIPT_PAGE = 8;
-  const shownScripts = scripts.slice(scriptPage * SCRIPT_PAGE, (scriptPage + 1) * SCRIPT_PAGE);
+  const shownScripts = scripts.slice(scriptPage * scriptPageSize, (scriptPage + 1) * scriptPageSize);
 
   /* ---- customer picker (searchable; a <select> of 1000 names is unusable) ---- */
   function pickCustomer(id: string) {
@@ -1553,7 +1570,17 @@ export function DashboardPage() {
                 </tbody>
               </table>
             </div>
-            <Pagination page={scriptPage} pageSize={SCRIPT_PAGE} total={scripts.length} onPage={setScriptPage} noun="scripts" />
+            <Pagination
+              page={scriptPage}
+              pageSize={scriptPageSize}
+              total={scripts.length}
+              onPage={setScriptPage}
+              onPageSize={(n) => {
+                setScriptPageSize(n);
+                setScriptPage(0);
+              }}
+              noun="scripts"
+            />
           </section>
 
           <section className="ud-panel" style={{ flex: "2 1 360px" }}>

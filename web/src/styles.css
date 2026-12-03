@@ -3315,6 +3315,28 @@ a.fd-kpi:hover {
   color: var(--text-dim);
 }
 
+.pagination-range {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.pagination-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+}
+
+.pagination-size select {
+  width: auto;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 24px 0 8px;
+  font-size: 12.5px;
+}
+
 .pagination-btns {
   display: inline-flex;
   align-items: center;

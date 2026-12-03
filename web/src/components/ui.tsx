@@ -124,18 +124,47 @@ export function ErrorText({ error }: { error: unknown }) {
   );
 }
 
-/** Page controls for server- or client-paged lists. `page` is 0-based. */
+export const PAGE_SIZES = [25, 50, 100, 250] as const;
+
+/**
+ * Remembered rows-per-page for one table (localStorage), restricted to
+ * PAGE_SIZES. `key` names the table, e.g. "devices".
+ */
+export function usePageSize(key: string, fallback: number = PAGE_SIZES[0]) {
+  const storageKey = `rmm.pageSize.${key}`;
+  const [size, setSize] = useState<number>(() => {
+    const n = Number(localStorage.getItem(storageKey));
+    return (PAGE_SIZES as readonly number[]).includes(n) ? n : fallback;
+  });
+  const update = (n: number) => {
+    setSize(n);
+    try {
+      localStorage.setItem(storageKey, String(n));
+    } catch {
+      /* storage full or disabled: keep the in-memory choice */
+    }
+  };
+  return [size, update] as const;
+}
+
+/**
+ * Page controls for server- or client-paged lists. `page` is 0-based.
+ * Pass onPageSize to show the rows-per-page pulldown; changing it should
+ * also send the caller back to the first page.
+ */
 export function Pagination({
   page,
   pageSize,
   total,
   onPage,
+  onPageSize,
   noun = "items",
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
+  onPageSize?: (size: number) => void;
   noun?: string;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -143,10 +172,25 @@ export function Pagination({
   const from = total ? cur * pageSize + 1 : 0;
   const to = Math.min(total, (cur + 1) * pageSize);
   const nf = new Intl.NumberFormat();
+  // Hide the pulldown when even the smallest size shows everything.
+  const showSizes = !!onPageSize && total > PAGE_SIZES[0];
   return (
     <nav className="pagination" aria-label="Pagination">
       <span className="pagination-range">
         {total ? `${nf.format(from)}–${nf.format(to)} of ${nf.format(total)} ${noun}` : `No ${noun}`}
+        {showSizes && (
+          <label className="pagination-size">
+            Show
+            <select value={pageSize} onChange={(e) => onPageSize!(Number(e.target.value))} aria-label="Rows per page">
+              {PAGE_SIZES.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            per page
+          </label>
+        )}
       </span>
       {pages > 1 && (
         <span className="pagination-btns">
