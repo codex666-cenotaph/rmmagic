@@ -1,4 +1,4 @@
-import { ComponentType, useEffect, useRef, useState } from "react";
+import { ComponentType, Fragment, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { logout } from "./api/client";
@@ -55,6 +55,9 @@ interface NavGroup {
   items: NavItem[];
   // Pinned to the bottom of the rail.
   bottom?: boolean;
+  // Optional grouping for single-page sections: a separator is drawn
+  // where it changes, and search lists pages under it.
+  group?: string;
 }
 
 // Grouped by workflow: the fleet you manage (Endpoints), what is installed
@@ -123,32 +126,22 @@ const NAV: NavGroup[] = [
 ];
 
 // CloudManager's own sidebar: customer environments (from the template
-// library) hosted on RMM-managed servers.
+// library) hosted on RMM-managed servers. Few enough pages to keep one
+// rail icon per page, so every section here holds a single page (no tab
+// strip); `group` keeps the old groupings for separators and search.
 const CLOUD_NAV: NavGroup[] = [
-  {
-    id: "cloud-dashboard",
-    title: "Cloud Dashboard",
-    icon: DashboardIcon,
-    items: [{ to: "/cloud", label: "Cloud Dashboard", icon: DashboardIcon }],
-  },
-  {
-    id: "cloud-hosting",
-    title: "Hosting",
-    icon: ServerIcon,
-    items: [
-      { to: "/cloud/servers", label: "Servers", icon: ServerIcon },
-      { to: "/cloud/tenants", label: "Tenants", icon: TenantIcon },
-      { to: "/cloud/templates", label: "Templates", icon: TemplateIcon },
-      { to: "/cloud/migrations", label: "Moves & copies", icon: MoveIcon },
-    ],
-  },
-  {
-    id: "cloud-settings",
-    title: "Cloud Settings",
-    icon: SettingsIcon,
-    bottom: true,
-    items: [{ to: "/cloud/settings", label: "Cloud Settings", icon: SettingsIcon }],
-  },
+  { id: "cloud-dashboard", title: "Cloud Dashboard", group: "Overview", icon: DashboardIcon,
+    items: [{ to: "/cloud", label: "Cloud Dashboard", icon: DashboardIcon }] },
+  { id: "cloud-servers", title: "Servers", group: "Hosting", icon: ServerIcon,
+    items: [{ to: "/cloud/servers", label: "Servers", icon: ServerIcon }] },
+  { id: "cloud-tenants", title: "Tenants", group: "Hosting", icon: TenantIcon,
+    items: [{ to: "/cloud/tenants", label: "Tenants", icon: TenantIcon }] },
+  { id: "cloud-templates", title: "Templates", group: "Hosting", icon: TemplateIcon,
+    items: [{ to: "/cloud/templates", label: "Templates", icon: TemplateIcon }] },
+  { id: "cloud-migrations", title: "Moves & copies", group: "Hosting", icon: MoveIcon,
+    items: [{ to: "/cloud/migrations", label: "Moves & copies", icon: MoveIcon }] },
+  { id: "cloud-settings", title: "Cloud Settings", group: "System", icon: SettingsIcon, bottom: true,
+    items: [{ to: "/cloud/settings", label: "Cloud Settings", icon: SettingsIcon }] },
 ];
 
 // Top-level apps, switched with the tabs in the top bar. Each app has its
@@ -373,7 +366,7 @@ export function AppShell() {
       g.items.map((i) => ({
         to: i.to,
         label: i.label,
-        group: a.id === "rmm" ? g.title : `${a.label} · ${g.title}`,
+        group: a.id === "rmm" ? (g.group ?? g.title) : `${a.label} · ${g.group ?? g.title}`,
         icon: i.icon,
       })),
     ),
@@ -473,22 +466,26 @@ export function AppShell() {
       <div className="shell-body">
         <aside className="rail">
           <nav aria-label={`${activeApp.label} navigation`}>
-            {groups.map((section) => {
+            {groups.map((section, i) => {
               const Icon = section.icon;
               const active = current?.section.id === section.id;
+              const sep =
+                i > 0 && !section.bottom && !!section.group && section.group !== groups[i - 1].group;
               return (
-                <Link
-                  key={section.id}
-                  to={sectionTarget(section)}
-                  aria-label={section.title}
-                  aria-current={active ? "page" : undefined}
-                  data-label={section.title}
-                  onClick={() => setNavOpen(false)}
-                  className={[active ? "active" : "", section.bottom ? "rail-bottom" : ""].filter(Boolean).join(" ")}
-                >
-                  <Icon />
-                  <span className="rail-label">{section.title}</span>
-                </Link>
+                <Fragment key={section.id}>
+                  {sep && <div className="rail-sep" role="presentation" />}
+                  <Link
+                    to={sectionTarget(section)}
+                    aria-label={section.title}
+                    aria-current={active ? "page" : undefined}
+                    data-label={section.title}
+                    onClick={() => setNavOpen(false)}
+                    className={[active ? "active" : "", section.bottom ? "rail-bottom" : ""].filter(Boolean).join(" ")}
+                  >
+                    <Icon />
+                    <span className="rail-label">{section.title}</span>
+                  </Link>
+                </Fragment>
               );
             })}
           </nav>

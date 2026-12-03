@@ -855,6 +855,14 @@ label:has(> input[type="radio"]:first-child) {
   opacity: 1;
 }
 
+.rail-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--border);
+  margin: 6px 0;
+  flex-shrink: 0;
+}
+
 .rail-bottom {
   margin-top: auto;
 }
@@ -4344,6 +4352,9 @@ button.tab.active::after {
   }
   .rail-label {
     display: inline;
+  }
+  .rail-sep {
+    width: auto;
   }
   .app-tabs a {
     padding: 0 12px;
