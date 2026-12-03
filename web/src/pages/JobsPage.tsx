@@ -87,7 +87,7 @@ export function JobsPage() {
   );
 }
 
-function JobOutputDialog({ job, onClose }: { job: api.Job; onClose: () => void }) {
+export function JobOutputDialog({ job, onClose }: { job: api.Job; onClose: () => void }) {
   const output = useQuery({
     queryKey: ["job-output", job.id],
     queryFn: () => api.getJobOutput(job.id),

@@ -14,9 +14,10 @@ import {
 import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
+import { DeviceLogTab } from "./DeviceLogTab";
 import { TrashIcon } from "../components/icons";
 
-type Tab = "stats" | "inventory" | "software" | "health" | "alerts";
+type Tab = "stats" | "inventory" | "software" | "health" | "alerts" | "log";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -157,7 +158,7 @@ export function DeviceDetailPage() {
       <TagsEditor device={d} canManage={canManage} />
 
       <div className="tabs" role="tablist">
-        {(["stats", "inventory", "software", "health", "alerts"] as Tab[]).map((t) => (
+        {(["stats", "inventory", "software", "health", "alerts", ...(can("scripts.read") ? ["log"] : [])] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -207,6 +208,8 @@ export function DeviceDetailPage() {
           error={deviceAlerts.error}
         />
       )}
+
+      {tab === "log" && <DeviceLogTab deviceId={d.id} />}
     </div>
   );
 }
