@@ -1,3 +1,4 @@
+import { FolderSearchIcon } from "../../components/icons";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -62,11 +63,13 @@ export function FindStacksButton({ server, st }: { server: api.CloudServer; st: 
   return (
     <button
       type="button"
+      className="icon-btn"
       disabled={server.status === "decommissioned" || st.discover.isPending}
-      title="Find tenant stacks under the data root by their manifests, to import or reattach them"
+      aria-label="Find stacks on disk"
+      title="Find stacks on disk: look under the data root for tenant manifests to import or reattach"
       onClick={() => st.discover.mutate()}
     >
-      Find stacks on disk
+      <FolderSearchIcon />
     </button>
   );
 }

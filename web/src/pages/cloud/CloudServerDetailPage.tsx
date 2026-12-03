@@ -5,6 +5,7 @@ import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
 import { ErrorText, fmtRelative, fmtTime } from "../../components/ui";
+import { EditIcon, EraserIcon, PulseIcon, TrashIcon } from "../../components/icons";
 import { MetricCard } from "../DeviceDetailPage";
 import { ServerFormModal } from "./CloudServersPage";
 import { TenantTable } from "./CloudTenantsPage";
@@ -103,18 +104,33 @@ export function CloudServerDetailPage() {
           </div>
         </div>
         {canManage && (
-          <div className="hero-actions">
-            <button type="button" onClick={() => probe.mutate()} disabled={!usable || probe.isPending}>
-              Probe
+          <div className="hero-actions hero-icon-actions" role="toolbar" aria-label="Server actions">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Probe"
+              title="Probe: refresh OS, Docker and capacity details now"
+              onClick={() => probe.mutate()}
+              disabled={!usable || probe.isPending}
+            >
+              <PulseIcon />
             </button>
-            <button type="button" onClick={() => setEditing(true)}>
-              Edit
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Edit server"
+              title="Edit server"
+              onClick={() => setEditing(true)}
+            >
+              <EditIcon />
             </button>
             <FindStacksButton server={s} st={stacks} />
             <button
               type="button"
+              className="icon-btn"
+              aria-label="Clean up"
+              title="Clean up: remove tenant stacks on this server that no tenant record owns"
               disabled={!usable || cleanup.isPending}
-              title="Remove tenant stacks on this server that no tenant record owns"
               onClick={() => {
                 if (
                   confirm(
@@ -124,18 +140,21 @@ export function CloudServerDetailPage() {
                   cleanup.mutate();
               }}
             >
-              Clean up
+              <EraserIcon />
             </button>
+            <span className="hero-icon-sep" aria-hidden="true" />
             <button
               type="button"
-              className="danger"
+              className="icon-btn icon-danger"
+              aria-label="Remove from CloudManager"
+              title="Remove from CloudManager"
               disabled={del.isPending}
               onClick={() => {
                 if (confirm(`Remove ${s.name} from CloudManager? The RMM device itself stays enrolled.`))
                   del.mutate();
               }}
             >
-              Remove
+              <TrashIcon />
             </button>
           </div>
         )}

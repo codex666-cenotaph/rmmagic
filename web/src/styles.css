@@ -5389,3 +5389,31 @@ table.scripts-table tr.group-row:hover {
 .settings-section.wide .settings-section-body {
   max-width: none;
 }
+
+/* Detail-card actions as a compact icon toolbar in the card's top-right
+   corner (CloudManager server detail). Tooltips carry the labels. */
+.hero-actions.hero-icon-actions {
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  margin: -8px -10px 0 0;
+}
+.hero-icon-actions .icon-btn {
+  width: 32px;
+  min-height: 32px;
+}
+.hero-icon-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border);
+}
+@media (max-width: 820px) {
+  /* On phones the icons get their own row above the title, still right-aligned. */
+  .hero-actions.hero-icon-actions {
+    order: -1;
+    align-self: flex-end;
+    flex-wrap: nowrap;
+    margin: -10px -12px -14px 0;
+  }
+}

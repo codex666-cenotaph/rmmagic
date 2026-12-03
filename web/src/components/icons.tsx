@@ -324,3 +324,34 @@ export function ShieldOffIcon(p: IconProps) {
     </Svg>
   );
 }
+
+/** Probe: a pulse line, "check the server now". */
+export function PulseIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M3 12h4l3-8 4 16 3-8h4" />
+    </Svg>
+  );
+}
+
+/** Find stacks on disk: a folder with a magnifier. */
+export function FolderSearchIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M10 19H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v3" />
+      <circle cx="16.5" cy="15.5" r="3.5" />
+      <path d="m19 18 2.5 2.5" />
+    </Svg>
+  );
+}
+
+/** Clean up: an eraser. */
+export function EraserIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L11 21" />
+      <path d="M22 21H7" />
+      <path d="m5 11 9 9" />
+    </Svg>
+  );
+}
