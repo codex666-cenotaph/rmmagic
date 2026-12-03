@@ -2,9 +2,10 @@ import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
-import { CopyButton, ErrorText, fmtRelative, Modal } from "../../components/ui";
+import { CopyButton, ErrorText, fmtRelative, Modal, IconActions, IconButton } from "../../components/ui";
 import { policyRetention, policySchedule } from "./CloudBackups";
 import { useCloudTask } from "./common";
+import { EditIcon, PulseIcon, TrashIcon } from "../../components/icons";
 
 // Backup destinations and policies: tenant-wide CloudManager configuration
 // (Cloud Settings). Backups themselves run with restic on each tenant's
@@ -79,23 +80,19 @@ export function BackupDestinationsSection() {
               )}
             </div>
             {canManage && (
-              <div className="row-actions">
-                <button type="button" className="btn-sm" onClick={() => setTesting(d)}>
-                  Test
-                </button>
-                <button type="button" className="btn-sm" onClick={() => setEditing(d)}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn-sm danger"
+              <IconActions>
+                <IconButton label="Test connection" name={d.name} icon={<PulseIcon />} onClick={() => setTesting(d)} />
+                <IconButton label="Edit" name={d.name} icon={<EditIcon />} onClick={() => setEditing(d)} />
+                <IconButton
+                  label="Delete"
+                  name={d.name}
+                  icon={<TrashIcon />}
+                  tone="danger"
+                  title={d.policy_count > 0 ? "Used by policies, can't be deleted" : "Delete"}
                   disabled={d.policy_count > 0}
-                  title={d.policy_count > 0 ? "Used by policies" : undefined}
                   onClick={() => confirm(`Delete destination ${d.name}? Stored backups are not touched.`) && remove.mutate(d.id)}
-                >
-                  Delete
-                </button>
-              </div>
+                />
+              </IconActions>
             )}
           </div>
         ))}
@@ -456,20 +453,18 @@ export function BackupPoliciesSection() {
               </div>
             </div>
             {canManage && (
-              <div className="row-actions">
-                <button type="button" className="btn-sm" onClick={() => setEditing(p)}>
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn-sm danger"
+              <IconActions>
+                <IconButton label="Edit" name={p.name} icon={<EditIcon />} onClick={() => setEditing(p)} />
+                <IconButton
+                  label="Delete"
+                  name={p.name}
+                  icon={<TrashIcon />}
+                  tone="danger"
+                  title={p.tenant_count > 0 ? "Assigned to tenants, can't be deleted" : "Delete"}
                   disabled={p.tenant_count > 0}
-                  title={p.tenant_count > 0 ? "Assigned to tenants" : undefined}
                   onClick={() => confirm(`Delete policy ${p.name}?`) && remove.mutate(p.id)}
-                >
-                  Delete
-                </button>
-              </div>
+                />
+              </IconActions>
             )}
           </div>
         ))}

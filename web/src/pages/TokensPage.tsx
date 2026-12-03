@@ -2,7 +2,8 @@ import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText, PageHeader, fmtTime, Modal } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader, fmtTime, Modal, IconActions, IconButton } from "../components/ui";
+import { BanIcon } from "../components/icons";
 
 export function TokensPage() {
   const { can } = useAuth();
@@ -76,16 +77,18 @@ export function TokensPage() {
               </td>
               <td>
                 {canManage && !t.revoked_at && (
-                  <button
-                    type="button"
-                    className="danger"
-                    onClick={() => {
-                      if (confirm(`Revoke token "${t.name}"? This cannot be undone.`))
-                        revokeMut.mutate(t.id);
-                    }}
-                  >
-                    Revoke
-                  </button>
+                  <IconActions>
+                    <IconButton
+                      label="Revoke"
+                      name={t.name}
+                      icon={<BanIcon />}
+                      tone="danger"
+                      onClick={() => {
+                        if (confirm(`Revoke token "${t.name}"? This cannot be undone.`))
+                          revokeMut.mutate(t.id);
+                      }}
+                    />
+                  </IconActions>
                 )}
               </td>
             </tr>

@@ -2,8 +2,9 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader, fmtRelative, fmtTime } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtRelative, fmtTime, IconActions, IconButton } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
+import { PauseIcon, PlayIcon, TrashIcon } from "../components/icons";
 
 const CRON_PRESETS = [
   { label: "Every minute", value: "* * * * *" },
@@ -168,20 +169,25 @@ function ScheduleManager({ healthcheck }: { healthcheck: boolean }) {
               <td>{s.enabled && !s.paused_not_cleared ? fmtTime(s.next_run_at) : "—"}</td>
               <td>
                 {canExecute && (
-                  <span className="row-actions">
-                    <button type="button" onClick={() => toggleMut.mutate(s)}>
-                      {s.enabled ? "Disable" : "Enable"}
-                    </button>
-                    <button
-                      type="button"
-                      className="danger"
+                  <IconActions>
+                    <IconButton
+                      label={s.enabled ? "Disable" : "Enable"}
+                      name={s.name}
+                      icon={s.enabled ? <PauseIcon /> : <PlayIcon />}
+                      tone={s.enabled ? undefined : "primary"}
+                      disabled={toggleMut.isPending}
+                      onClick={() => toggleMut.mutate(s)}
+                    />
+                    <IconButton
+                      label="Delete"
+                      name={s.name}
+                      icon={<TrashIcon />}
+                      tone="danger"
                       onClick={() => {
                         if (confirm(`Delete ${noun} "${s.name}"?`)) deleteMut.mutate(s.id);
                       }}
-                    >
-                      Delete
-                    </button>
-                  </span>
+                    />
+                  </IconActions>
                 )}
               </td>
             </tr>

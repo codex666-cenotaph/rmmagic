@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 /**
  * Standard page header: title + optional description on the left, the
@@ -325,4 +326,58 @@ export function HealthBadge({ status }: { status: string }) {
           ? "badge-crit"
           : "";
   return <span className={`badge ${cls}`}>{HEALTH_LABEL[status] ?? status}</span>;
+}
+
+type IconActionProps = {
+  /** What the action does; the tooltip and accessible name. */
+  label: string;
+  /** The object it acts on, appended to the accessible name ("Delete Acme"). */
+  name?: string;
+  icon: ReactNode;
+  tone?: "primary" | "danger";
+  /** Tooltip override, e.g. why the action is disabled. */
+  title?: string;
+};
+
+/** An icon-only row/card action with a tooltip. Group them in <IconActions>. */
+export function IconButton({
+  label,
+  name,
+  icon,
+  tone,
+  title,
+  onClick,
+  disabled,
+}: IconActionProps & { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`icon-btn${tone ? ` icon-${tone}` : ""}`}
+      title={title ?? label}
+      aria-label={name ? `${label} ${name}` : label}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {icon}
+    </button>
+  );
+}
+
+/** IconButton that navigates. */
+export function IconLink({ label, name, icon, tone, title, to }: IconActionProps & { to: string }) {
+  return (
+    <Link
+      to={to}
+      className={`icon-btn${tone ? ` icon-${tone}` : ""}`}
+      title={title ?? label}
+      aria-label={name ? `${label} ${name}` : label}
+    >
+      {icon}
+    </Link>
+  );
+}
+
+/** A row of icon actions, right-aligned in card headers. */
+export function IconActions({ children }: { children: ReactNode }) {
+  return <span className="icon-actions">{children}</span>;
 }

@@ -4,9 +4,10 @@ import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { CHART, Donut, StatCard } from "../../components/charts";
-import { EmptyState, ErrorText, fmtRelative, Modal, PageHeader } from "../../components/ui";
+import { EmptyState, ErrorText, fmtRelative, Modal, PageHeader, IconActions, IconButton } from "../../components/ui";
 import { FolderBrowser } from "./FolderBrowser";
 import { dockerLabel, fmtGB, ServerStatusBadge } from "./common";
+import { PulseIcon } from "../../components/icons";
 
 /** Create (device picker) or edit a cloud server. */
 export function ServerFormModal({
@@ -338,17 +339,16 @@ export function CloudServersPage() {
                     <td className="muted">{fmtRelative(s.probed_at)}</td>
                     {canManage && (
                       <td>
-                        <div className="row-actions">
-                          <button
-                            type="button"
-                            className="btn-sm"
+                        <IconActions>
+                          <IconButton
+                            label="Probe"
+                            name={s.name}
+                            icon={<PulseIcon />}
+                            title="Probe: re-discover hardware and Docker through the agent"
                             disabled={s.status === "decommissioned" || probe.isPending}
                             onClick={() => probe.mutate(s.id)}
-                            title="Re-discover hardware and Docker through the agent"
-                          >
-                            Probe
-                          </button>
-                        </div>
+                          />
+                        </IconActions>
                       </td>
                     )}
                   </tr>

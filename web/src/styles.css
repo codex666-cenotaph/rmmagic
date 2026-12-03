@@ -5475,3 +5475,21 @@ table.scripts-table tr.group-row:hover {
   min-height: 80px;
   max-height: none;
 }
+
+/* Icon actions as links (IconLink) look like icon buttons. */
+a.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  text-decoration: none;
+}
+a.icon-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+/* Icon actions in a card header sit on the right. */
+.card-header > .icon-actions {
+  margin-left: auto;
+}

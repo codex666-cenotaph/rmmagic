@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
-import { ErrorText, fmtBytes, fmtRelative, fmtTime } from "../../components/ui";
+import { ErrorText, fmtBytes, fmtRelative, fmtTime, IconActions, IconButton } from "../../components/ui";
 import { MIGRATION_ACTIVE, MigrationModal, MigrationStatusBadge } from "./CloudMigrations";
+import { HistoryIcon } from "../../components/icons";
 
 /** Human schedule of a policy: "daily at 02:00 UTC", "every 6 h". */
 export function policySchedule(p: Pick<api.BackupPolicy, "interval_hours" | "run_at_hour">): string {
@@ -169,11 +170,13 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                   </td>
                   <td>
                     {canManage && b.kind === "backup" && b.status === "succeeded" && !b.pruned && (
-                      <button
-                        type="button"
-                        className="btn-sm danger"
-                        disabled={restore.isPending || running || tenant.status === "migrating"}
-                        onClick={() => {
+                      <IconActions>
+                        <IconButton
+                          label="Restore this snapshot"
+                          icon={<HistoryIcon />}
+                          tone="danger"
+                          disabled={restore.isPending || running || tenant.status === "migrating"}
+                          onClick={() => {
                           if (
                             confirm(
                               `Restore ${tenant.display_name} to the snapshot of ${fmtTime(b.snapshot_time)}? ` +
@@ -182,9 +185,8 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                           )
                             restore.mutate(b.id);
                         }}
-                      >
-                        Restore
-                      </button>
+                        />
+                      </IconActions>
                     )}
                   </td>
                 </tr>

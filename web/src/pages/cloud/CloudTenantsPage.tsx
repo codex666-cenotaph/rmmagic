@@ -1,14 +1,15 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
-import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "../../components/ui";
+import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader, IconActions, IconButton } from "../../components/ui";
 import { MetricCard } from "../DeviceDetailPage";
 import { primaryCheck, TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
 import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
 import { MIGRATION_ACTIVE, MoveTenantsModal } from "./CloudMigrations";
+import { EyeIcon, PlayIcon, RedoIcon, StopIcon, TrashIcon, XCircleIcon } from "../../components/icons";
 
 function useTenantActions() {
   const qc = useQueryClient();
@@ -28,89 +29,102 @@ function useTenantActions() {
   return { action, remove };
 }
 
-/** Lifecycle buttons appropriate for the tenant's state. */
-function TenantActions({ t, onOpen }: { t: api.CloudTenant; onOpen?: () => void }) {
+type TenantAction = {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  tone?: "primary" | "danger";
+  disabled?: boolean;
+  onClick: () => void;
+};
+
+/** Lifecycle actions appropriate for the tenant's state: icons in the
+ *  tenant table, text buttons in the tenant dialog. */
+function TenantActions({ t, onOpen, icons = false }: { t: api.CloudTenant; onOpen?: () => void; icons?: boolean }) {
   const { can } = useAuth();
   const { action, remove } = useTenantActions();
-  if (!can("cloud.manage"))
-    return onOpen ? (
-      <button type="button" className="btn-sm" onClick={onOpen}>
-        Details
-      </button>
-    ) : null;
   const busy = TENANT_BUSY.includes(t.status) || action.isPending || remove.isPending;
   const run = (a: api.CloudTenantAction, confirmText?: string) => {
     if (confirmText && !confirm(confirmText)) return;
     action.mutate({ id: t.id, action: a });
   };
+  const list: TenantAction[] = [];
+  if (onOpen) list.push({ key: "details", label: "Details", icon: <EyeIcon />, onClick: onOpen });
+  if (can("cloud.manage")) {
+    if (t.status === "running")
+      list.push({ key: "stop", label: "Stop", icon: <StopIcon />, disabled: busy, onClick: () => run("stop") });
+    if (t.status === "stopped" || t.status === "error")
+      list.push({ key: "start", label: "Start", icon: <PlayIcon />, tone: "primary", disabled: busy, onClick: () => run("start") });
+    if (!busy)
+      list.push({
+        key: "redeploy",
+        label: t.status === "deprovisioned" ? "Provision again" : "Redeploy",
+        icon: <RedoIcon />,
+        onClick: () =>
+          run(
+            "redeploy",
+            t.status === "deprovisioned"
+              ? `Provision ${t.display_name} again on ${t.server_name}?`
+              : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials.`,
+          ),
+      });
+    if (!busy && t.status !== "deprovisioned")
+      list.push({
+        key: "deprovision",
+        label: "Remove (deletes its data)",
+        icon: <TrashIcon />,
+        tone: "danger",
+        onClick: () =>
+          run(
+            "deprovision",
+            `Remove ${t.display_name}? Its containers, database and all files on ${t.server_name} are deleted. This cannot be undone.`,
+          ),
+      });
+    if (!busy && (t.status === "deprovisioned" || t.status === "error"))
+      list.push({
+        key: "delete",
+        label: "Delete record",
+        icon: <XCircleIcon />,
+        tone: "danger",
+        onClick: () => {
+          const force = t.status !== "deprovisioned";
+          if (
+            confirm(
+              force
+                ? `Delete the record of ${t.display_name} without removing its stack? Any leftover containers can be swept with the server's Clean up action.`
+                : `Delete the record of ${t.display_name}?`,
+            )
+          )
+            remove.mutate({ id: t.id, force });
+        },
+      });
+  }
+  if (list.length === 0) return null;
   return (
-    <div className="row-actions">
-      {onOpen && (
-        <button type="button" className="btn-sm" onClick={onOpen}>
-          Details
-        </button>
-      )}
-      {t.status === "running" && (
-        <button type="button" className="btn-sm" disabled={busy} onClick={() => run("stop")}>
-          Stop
-        </button>
-      )}
-      {(t.status === "stopped" || t.status === "error") && (
-        <button type="button" className="btn-sm" disabled={busy} onClick={() => run("start")}>
-          Start
-        </button>
-      )}
-      {!busy && (
-        <button
-          type="button"
-          className="btn-sm"
-          onClick={() =>
-            run(
-              "redeploy",
-              t.status === "deprovisioned"
-                ? `Provision ${t.display_name} again on ${t.server_name}?`
-                : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials.`,
-            )
-          }
-        >
-          Redeploy
-        </button>
-      )}
-      {!busy && t.status !== "deprovisioned" && (
-        <button
-          type="button"
-          className="btn-sm danger"
-          onClick={() =>
-            run(
-              "deprovision",
-              `Remove ${t.display_name}? Its containers, database and all files on ${t.server_name} are deleted. This cannot be undone.`,
-            )
-          }
-        >
-          Remove
-        </button>
-      )}
-      {!busy && (t.status === "deprovisioned" || t.status === "error") && (
-        <button
-          type="button"
-          className="btn-sm danger"
-          onClick={() => {
-            const force = t.status !== "deprovisioned";
-            if (
-              confirm(
-                force
-                  ? `Delete the record of ${t.display_name} without removing its stack? Any leftover containers can be swept with the server's Clean up action.`
-                  : `Delete the record of ${t.display_name}?`,
-              )
-            )
-              remove.mutate({ id: t.id, force });
-          }}
-        >
-          Delete
-        </button>
+    <>
+      {icons ? (
+        <IconActions>
+          {list.map((x) => (
+            <IconButton key={x.key} label={x.label} name={t.display_name} icon={x.icon} tone={x.tone} disabled={x.disabled} onClick={x.onClick} />
+          ))}
+        </IconActions>
+      ) : (
+        <div className="row-actions">
+          {list.map((x) => (
+            <button
+              key={x.key}
+              type="button"
+              className={`btn-sm${x.tone === "danger" ? " danger" : ""}`}
+              disabled={x.disabled}
+              onClick={x.onClick}
+            >
+              {x.key === "deprovision" ? "Remove" : x.label}
+            </button>
+          ))}
+        </div>
       )}
       <ErrorText error={action.error || remove.error} />
-    </div>
+    </>
   );
 }
 
@@ -231,7 +245,7 @@ export function TenantTable({
                 </td>
                 <td className="muted">{fmtRelative(t.updated_at)}</td>
                 <td>
-                  <TenantActions t={t} />
+                  <TenantActions t={t} icons />
                 </td>
               </tr>
             ))}

@@ -4,6 +4,8 @@ import { Link, useParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import {
+  IconActions,
+  IconButton,
   DeviceStatusBadge,
   ErrorText,
   fmtBytes,
@@ -15,7 +17,7 @@ import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
 import { DeviceLogTab } from "./DeviceLogTab";
-import { TrashIcon } from "../components/icons";
+import { TrashIcon, CheckIcon } from "../components/icons";
 
 type Tab = "stats" | "inventory" | "software" | "health" | "alerts" | "log";
 
@@ -661,13 +663,15 @@ function AlertsTab({
               <td className="muted">{fmtRelative(a.fired_at)}</td>
               <td>
                 {a.status === "firing" && !a.acked_at && (
-                  <button
-                    type="button"
-                    disabled={ackMut.isPending}
-                    onClick={() => ackMut.mutate(a.id)}
-                  >
-                    Ack
-                  </button>
+                  <IconActions>
+                    <IconButton
+                      label="Acknowledge"
+                      icon={<CheckIcon />}
+                      tone="primary"
+                      disabled={ackMut.isPending}
+                      onClick={() => ackMut.mutate(a.id)}
+                    />
+                  </IconActions>
                 )}
               </td>
             </tr>

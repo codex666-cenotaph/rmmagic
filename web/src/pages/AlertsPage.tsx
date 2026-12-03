@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, PageHeader, fmtRelative } from "../components/ui";
+import { ErrorText, PageHeader, fmtRelative, IconActions, IconButton } from "../components/ui";
+import { CheckIcon } from "../components/icons";
 
 export function AlertsPage() {
   const { can } = useAuth();
@@ -101,13 +102,16 @@ export function AlertsPage() {
                   </td>
                   <td>
                     {canManage && a.status === "firing" && !a.acked_at && (
-                      <button
-                        type="button"
-                        disabled={ackMut.isPending}
-                        onClick={() => ackMut.mutate(a.id)}
-                      >
-                        Ack
-                      </button>
+                      <IconActions>
+                        <IconButton
+                          label="Acknowledge"
+                          name={a.hostname}
+                          icon={<CheckIcon />}
+                          tone="primary"
+                          disabled={ackMut.isPending}
+                          onClick={() => ackMut.mutate(a.id)}
+                        />
+                      </IconActions>
                     )}
                     {a.acked_at && (
                       <span className="muted" title={`Acked ${fmtRelative(a.acked_at)}`}>

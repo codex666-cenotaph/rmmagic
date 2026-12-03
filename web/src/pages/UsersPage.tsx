@@ -2,7 +2,8 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader } from "../components/ui";
+import { ErrorText, Modal, PageHeader, IconActions, IconButton } from "../components/ui";
+import { UserCheckIcon, UserPlusIcon, UserXIcon, XIcon } from "../components/icons";
 
 export function UsersPage() {
   const { can } = useAuth();
@@ -132,43 +133,44 @@ export function UsersPage() {
                       </span>
                     </span>
                     {canManage && (
-                      <button
-                        type="button"
-                        className="link danger"
+                      <IconButton
+                        label="Remove role"
+                        name={`${a.role_name} from ${u.email}`}
+                        icon={<XIcon size={13} />}
+                        tone="danger"
                         onClick={() => {
                           if (confirm(`Remove role "${a.role_name}" from ${u.email}?`))
                             removeAssignMut.mutate(a.id);
                         }}
-                      >
-                        remove
-                      </button>
+                      />
                     )}
                   </div>
                 ))}
               </td>
               <td>
                 {canManage && (
-                  <span className="row-actions">
-                    <button type="button" onClick={() => setAssigningUser(u)}>
-                      Assign role
-                    </button>
+                  <IconActions>
+                    <IconButton label="Assign role" name={`to ${u.email}`} icon={<UserPlusIcon />} onClick={() => setAssigningUser(u)} />
                     {u.status === "active" ? (
-                      <button
-                        type="button"
-                        className="danger"
+                      <IconButton
+                        label="Disable user"
+                        name={u.email}
+                        icon={<UserXIcon />}
+                        tone="danger"
+                        disabled={statusMut.isPending}
                         onClick={() => statusMut.mutate({ id: u.id, status: "disabled" })}
-                      >
-                        Disable
-                      </button>
+                      />
                     ) : (
-                      <button
-                        type="button"
+                      <IconButton
+                        label="Enable user"
+                        name={u.email}
+                        icon={<UserCheckIcon />}
+                        tone="primary"
+                        disabled={statusMut.isPending}
                         onClick={() => statusMut.mutate({ id: u.id, status: "active" })}
-                      >
-                        Enable
-                      </button>
+                      />
                     )}
-                  </span>
+                  </IconActions>
                 )}
               </td>
             </tr>

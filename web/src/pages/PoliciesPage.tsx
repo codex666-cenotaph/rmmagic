@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, PageHeader, SectionHeader } from "../components/ui";
+import { ErrorText, PageHeader, SectionHeader, IconActions, IconButton } from "../components/ui";
+import { EditIcon, TrashIcon } from "../components/icons";
 
 export function PoliciesPage() {
   const { can } = useAuth();
@@ -139,27 +140,26 @@ export function PoliciesPage() {
                   </td>
                   <td>
                     {canManage && (
-                      <>
-                        <button
-                          type="button"
+                      <IconActions>
+                        <IconButton
+                          label="Edit"
+                          name={ch.name}
+                          icon={<EditIcon />}
                           disabled={deleteChannelMut.isPending}
                           onClick={() => setEditingChannel(ch)}
-                        >
-                          Edit
-                        </button>
-                        {" "}
-                        <button
-                          type="button"
-                          className="danger"
+                        />
+                        <IconButton
+                          label="Delete"
+                          name={ch.name}
+                          icon={<TrashIcon />}
+                          tone="danger"
                           disabled={deleteChannelMut.isPending}
                           onClick={() => {
                             if (confirm(`Delete channel "${ch.name}"?`))
                               deleteChannelMut.mutate(ch.id);
                           }}
-                        >
-                          Delete
-                        </button>
-                      </>
+                        />
+                      </IconActions>
                     )}
                   </td>
                 </tr>
@@ -242,15 +242,10 @@ function PolicyCard({
           {policy.enabled ? "enabled" : "disabled"}
         </span>
         {canManage && (
-          <>
-            <button type="button" onClick={onEdit}>
-              Edit
-            </button>
-            {" "}
-            <button type="button" className="danger" onClick={onDelete}>
-              Delete
-            </button>
-          </>
+          <IconActions>
+            <IconButton label="Edit" name={policy.name} icon={<EditIcon />} onClick={onEdit} />
+            <IconButton label="Delete" name={policy.name} icon={<TrashIcon />} tone="danger" onClick={onDelete} />
+          </IconActions>
         )}
       </div>
       <div className="card-body">

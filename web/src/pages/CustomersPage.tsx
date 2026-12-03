@@ -2,7 +2,8 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader, fmtTime } from "../components/ui";
+import { ErrorText, Modal, PageHeader, fmtTime, IconActions, IconButton } from "../components/ui";
+import { EditIcon, MapPinIcon, TrashIcon } from "../components/icons";
 
 export function CustomersPage() {
   const { can } = useAuth();
@@ -151,28 +152,30 @@ function CustomerRow({
         </td>
         <td>{fmtTime(customer.created_at)}</td>
         <td>
-          <span className="row-actions">
-            <button type="button" className={expanded ? "" : "primary"} onClick={onToggle}>
-              {expanded ? "Hide sites" : canManage ? "Sites" : "View sites"}
-            </button>
-          {canManage && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const name = prompt("New name", customer.name);
-                  if (name && name.trim() && name !== customer.name)
-                    onRename(name.trim());
-                }}
-              >
-                Rename
-              </button>
-              <button type="button" className="danger" onClick={onDelete}>
-                Delete
-              </button>
-            </>
-          )}
-          </span>
+          <IconActions>
+            <IconButton
+              label={expanded ? "Hide sites" : "Show sites"}
+              name={customer.name}
+              icon={<MapPinIcon />}
+              tone={expanded ? "primary" : undefined}
+              onClick={onToggle}
+            />
+            {canManage && (
+              <>
+                <IconButton
+                  label="Rename"
+                  name={customer.name}
+                  icon={<EditIcon />}
+                  onClick={() => {
+                    const name = prompt("New name", customer.name);
+                    if (name && name.trim() && name !== customer.name)
+                      onRename(name.trim());
+                  }}
+                />
+                <IconButton label="Delete" name={customer.name} icon={<TrashIcon />} tone="danger" onClick={onDelete} />
+              </>
+            )}
+          </IconActions>
         </td>
       </tr>
       {expanded && (
@@ -256,28 +259,28 @@ function SitesPanel({
                 <td>{s.timezone || "—"}</td>
                 <td>
                   {canManage && (
-                    <span className="row-actions">
-                      <button
-                        type="button"
+                    <IconActions>
+                      <IconButton
+                        label="Rename"
+                        name={s.name}
+                        icon={<EditIcon />}
                         onClick={() => {
                           const newName = prompt("New site name", s.name);
                           if (newName && newName.trim() && newName !== s.name)
                             renameMut.mutate({ id: s.id, newName: newName.trim() });
                         }}
-                      >
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        className="danger"
+                      />
+                      <IconButton
+                        label="Delete"
+                        name={s.name}
+                        icon={<TrashIcon />}
+                        tone="danger"
                         onClick={() => {
                           if (confirm(`Delete site "${s.name}"?`))
                             deleteMut.mutate(s.id);
                         }}
-                      >
-                        Delete
-                      </button>
-                    </span>
+                      />
+                    </IconActions>
                   )}
                 </td>
               </tr>

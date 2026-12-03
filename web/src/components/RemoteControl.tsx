@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
+import { IconLink } from "./ui";
+import { ScreenIcon as ScreenIconSm } from "./icons";
 
 const PLACEHOLDER = "{$INVENTORY_NUMBER}";
 
@@ -42,7 +44,35 @@ export function RemoteControlButton({
   const settings = useRemoteAccess();
   const template = settings.data?.screenconnect_url ?? "";
   if (!template || device.status === "decommissioned") return null;
-  const cls = compact ? "btn btn-sm" : "btn";
+  const cls = "btn";
+
+  // In tables: an icon with a tooltip, no text.
+  if (compact) {
+    if (device.screenconnect === "installed")
+      return (
+        <a
+          href={screenConnectURL(template, device.hostname)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="icon-btn icon-primary"
+          title="Remote control (ScreenConnect)"
+          aria-label={`Remote control ${device.hostname}`}
+        >
+          <ScreenIconSm />
+        </a>
+      );
+    if (device.screenconnect === "missing")
+      return (
+        <IconLink
+          to="/deployments"
+          label="Install ScreenConnect"
+          name={`on ${device.hostname}`}
+          title="ScreenConnect isn't installed: deploy the client from App Deployment"
+          icon={<ScreenOffIcon />}
+        />
+      );
+    return null;
+  }
 
   if (device.screenconnect === "installed") {
     return (
@@ -71,10 +101,18 @@ export function RemoteControlButton({
     );
   }
   // unknown: no services inventory yet (or an OS that reports none).
-  if (compact) return null;
   return (
     <span className="muted remote-control-hint" title="Detected from the device's services inventory">
       ScreenConnect: waiting for services inventory
     </span>
   );
 }
+
+/** A monitor with a slash: remote control not available yet. */
+const ScreenOffIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2" y="4" width="20" height="13" rx="2" />
+    <path d="M8 21h8M12 17v4" />
+    <path d="m3 3 18 18" />
+  </svg>
+);

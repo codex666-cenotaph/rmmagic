@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
-import { ErrorText, fmtRelative, fmtTime, Pagination, usePageSize } from "../components/ui";
+import { ErrorText, fmtRelative, fmtTime, Pagination, usePageSize, IconActions, IconButton } from "../components/ui";
 import { JobOutputDialog, JobStatusBadge, jobLabel } from "./JobsPage";
+import { EyeIcon } from "../components/icons";
 
 const FINISHED = ["succeeded", "failed", "timed_out"];
 
@@ -64,9 +65,9 @@ export function DeviceLogTab({ deviceId }: { deviceId: string }) {
                 </td>
                 <td>
                   {FINISHED.includes(j.status) && (
-                    <button type="button" className="btn-sm" onClick={() => setOpen(j)}>
-                      View
-                    </button>
+                    <IconActions>
+                      <IconButton label="View output" name={jobLabel(j)} icon={<EyeIcon />} onClick={() => setOpen(j)} />
+                    </IconActions>
                   )}
                 </td>
               </tr>

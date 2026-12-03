@@ -2,9 +2,10 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { CopyButton, ErrorText, PageHeader, SectionHeader, fmtTime, Modal } from "../components/ui";
+import { CopyButton, ErrorText, PageHeader, SectionHeader, fmtTime, Modal, IconActions, IconButton } from "../components/ui";
 import { AgentInstall } from "../components/AgentInstall";
 import { SiteSelect } from "../components/SiteSelect";
+import { BanIcon } from "../components/icons";
 
 function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
   if (t.revoked_at) return "revoked";
@@ -93,20 +94,22 @@ export function EnrollPage() {
                 <td>{fmtTime(t.created_at)}</td>
                 <td>
                   {status === "active" && (
-                    <button
-                      type="button"
-                      className="danger"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            `Revoke this enrollment token for "${t.site_name}"? Agents will no longer be able to enroll with it.`,
+                    <IconActions>
+                      <IconButton
+                        label="Revoke"
+                        name={`token for ${t.site_name}`}
+                        icon={<BanIcon />}
+                        tone="danger"
+                        onClick={() => {
+                          if (
+                            confirm(
+                              `Revoke this enrollment token for "${t.site_name}"? Agents will no longer be able to enroll with it.`,
+                            )
                           )
-                        )
-                          revokeMut.mutate(t.id);
-                      }}
-                    >
-                      Revoke
-                    </button>
+                            revokeMut.mutate(t.id);
+                        }}
+                      />
+                    </IconActions>
                   )}
                 </td>
               </tr>

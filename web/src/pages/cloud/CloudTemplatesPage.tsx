@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
-import { EmptyState, ErrorText, fmtRelative, PageHeader } from "../../components/ui";
+import { EmptyState, ErrorText, fmtRelative, PageHeader, IconActions, IconButton, IconLink } from "../../components/ui";
+import { CopyIcon, PlusIcon, TrashIcon } from "../../components/icons";
 
 // Environment template library: the customer environment setups a tenant
 // can be deployed from. Each template is a compose stack with ${KEY}
@@ -153,29 +154,31 @@ export function CloudTemplatesPage() {
                     <td>{t.tenant_count}</td>
                     <td className="muted">{fmtRelative(t.updated_at)}</td>
                     <td>
-                      <div className="row-actions">
+                      <IconActions>
                         {canProvision && (
-                          <Link className="btn btn-sm" to={`/cloud/tenants?provision=1&template=${t.id}`}>
-                            Provision
-                          </Link>
+                          <IconLink
+                            label="Provision a tenant"
+                            name={`from ${t.name}`}
+                            icon={<PlusIcon />}
+                            tone="primary"
+                            to={`/cloud/tenants?provision=1&template=${t.id}`}
+                          />
                         )}
                         {canEdit && (
-                          <Link className="btn btn-sm" to={`/cloud/templates/new?copy=${t.id}`}>
-                            Duplicate
-                          </Link>
+                          <IconLink label="Duplicate" name={t.name} icon={<CopyIcon />} to={`/cloud/templates/new?copy=${t.id}`} />
                         )}
                         {canEdit && (
-                          <button
-                            type="button"
-                            className="btn-sm danger"
+                          <IconButton
+                            label="Delete"
+                            name={t.name}
+                            icon={<TrashIcon />}
+                            tone="danger"
+                            title={t.tenant_count > 0 ? "Used by tenants, can't be deleted" : "Delete"}
                             disabled={t.tenant_count > 0 || remove.isPending}
-                            title={t.tenant_count > 0 ? "Used by tenants" : undefined}
                             onClick={() => confirm(`Delete the template ${t.name}?`) && remove.mutate(t.id)}
-                          >
-                            Delete
-                          </button>
+                          />
                         )}
-                      </div>
+                      </IconActions>
                     </td>
                   </tr>
                 );
@@ -201,9 +204,16 @@ export function CloudTemplatesPage() {
                       </div>
                     </td>
                     <td style={{ width: 1 }}>
-                      <button type="button" className="btn-sm" disabled={restore.isPending} onClick={() => restore.mutate(b.key)}>
-                        Add to library
-                      </button>
+                      <IconActions>
+                        <IconButton
+                          label="Add to library"
+                          name={b.name}
+                          icon={<PlusIcon />}
+                          tone="primary"
+                          disabled={restore.isPending}
+                          onClick={() => restore.mutate(b.key)}
+                        />
+                      </IconActions>
                     </td>
                   </tr>
                 ))}
@@ -380,9 +390,13 @@ export function CloudTemplateEditPage() {
                           onChange={(e) => setPort(i, { health_path: e.target.value })} />
                       </td>
                       <td>
-                        <button type="button" className="btn-sm" onClick={() => set("ports", form.ports.filter((_, j) => j !== i))}>
-                          Remove
-                        </button>
+                        <IconButton
+                          label="Remove port"
+                          name={p.key}
+                          icon={<TrashIcon />}
+                          tone="danger"
+                          onClick={() => set("ports", form.ports.filter((_, j) => j !== i))}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -476,10 +490,13 @@ export function CloudTemplateEditPage() {
                         )}
                       </td>
                       <td>
-                        <button type="button" className="btn-sm"
-                          onClick={() => set("variables", form.variables.filter((_, j) => j !== i))}>
-                          Remove
-                        </button>
+                        <IconButton
+                          label="Remove variable"
+                          name={v.key}
+                          icon={<TrashIcon />}
+                          tone="danger"
+                          onClick={() => set("variables", form.variables.filter((_, j) => j !== i))}
+                        />
                       </td>
                     </tr>
                   ))}

@@ -355,3 +355,185 @@ export function EraserIcon(p: IconProps) {
     </Svg>
   );
 }
+
+// --- More row-action icons ---
+
+export function CheckIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M20 6 9 17l-5-5" />
+    </Svg>
+  );
+}
+
+/** Revoke / disable: a circle with a slash. */
+export function BanIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m5.6 5.6 12.8 12.8" />
+    </Svg>
+  );
+}
+
+export function PauseIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="6" y="5" width="4" height="14" rx="1" />
+      <rect x="14" y="5" width="4" height="14" rx="1" />
+    </Svg>
+  );
+}
+
+export function StopIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="6" y="6" width="12" height="12" rx="1.5" />
+    </Svg>
+  );
+}
+
+/** Redeploy / retry: a clockwise arrow. */
+export function RedoIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8" />
+      <path d="M21 3v5h-5" />
+    </Svg>
+  );
+}
+
+/** Restore from a backup: a counter-clockwise arrow around a clock hand. */
+export function HistoryIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </Svg>
+  );
+}
+
+export function CopyIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="9" y="9" width="12" height="12" rx="2" />
+      <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+    </Svg>
+  );
+}
+
+export function PlusIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M12 5v14M5 12h14" />
+    </Svg>
+  );
+}
+
+export function XIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M18 6 6 18M6 6l12 12" />
+    </Svg>
+  );
+}
+
+/** Delete a record (not its data): a circle with a cross. */
+export function XCircleIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m15 9-6 6M9 9l6 6" />
+    </Svg>
+  );
+}
+
+export function EyeIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </Svg>
+  );
+}
+
+export function MapPinIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
+    </Svg>
+  );
+}
+
+export function UserPlusIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="9" cy="8" r="4" />
+      <path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1" />
+      <path d="M19 8v6M16 11h6" />
+    </Svg>
+  );
+}
+
+export function UserCheckIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="9" cy="8" r="4" />
+      <path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1" />
+      <path d="m16 11 2 2 4-4" />
+    </Svg>
+  );
+}
+
+export function UserXIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="9" cy="8" r="4" />
+      <path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1" />
+      <path d="m17 8 5 5M22 8l-5 5" />
+    </Svg>
+  );
+}
+
+/** Upgrade: an arrow up in a circle. */
+export function UpgradeIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8 12 4-4 4 4M12 16V8" />
+    </Svg>
+  );
+}
+
+/** Cut over / proceed: an arrow right in a circle. */
+export function ArrowRightCircleIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m12 16 4-4-4-4M8 12h8" />
+    </Svg>
+  );
+}
+
+/** Skip a step. */
+export function SkipIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="m5 4 10 8-10 8V4Z" />
+      <path d="M19 5v14" />
+    </Svg>
+  );
+}
+
+/** Remote control: a monitor with a play mark. */
+export function ScreenIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="2" y="4" width="20" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+      <path d="m10 8 4 2.5-4 2.5z" />
+    </Svg>
+  );
+}

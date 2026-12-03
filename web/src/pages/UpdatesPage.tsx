@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader, SectionHeader, fmtBytes, fmtRelative } from "../components/ui";
+import { ErrorText, Modal, PageHeader, SectionHeader, fmtBytes, fmtRelative, IconActions, IconButton } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
+import { RocketIcon, UpgradeIcon } from "../components/icons";
 
 const PHASE_CLASS: Record<api.DeviceUpdate["phase"], string> = {
   offered: "",
@@ -137,15 +138,17 @@ export function UpdatesPage() {
                 <td>{fmtRelative(r.created_at)}</td>
                 <td>
                   {canManage && (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={!r.has_binary}
-                      title={r.has_binary ? "" : "Upload a binary before rolling out"}
-                      onClick={() => setRolling(r)}
-                    >
-                      Roll out
-                    </button>
+                    <IconActions>
+                      <IconButton
+                        label="Roll out"
+                        name={r.version}
+                        icon={<RocketIcon size={15} />}
+                        tone="primary"
+                        disabled={!r.has_binary}
+                        title={r.has_binary ? "Roll out" : "Upload a binary before rolling out"}
+                        onClick={() => setRolling(r)}
+                      />
+                    </IconActions>
                   )}
                 </td>
               </tr>
@@ -212,15 +215,15 @@ export function UpdatesPage() {
                         (inFlight ? (
                           <span className="badge">upgrading…</span>
                         ) : (
-                          <div className="row-actions">
-                            <button
-                              type="button"
-                              className="primary"
+                          <IconActions>
+                            <IconButton
+                              label="Upgrade once"
+                              name={dev.hostname}
+                              icon={<UpgradeIcon />}
+                              tone="primary"
                               onClick={() => setUpgrading([dev])}
-                            >
-                              Upgrade once
-                            </button>
-                          </div>
+                            />
+                          </IconActions>
                         ))}
                     </td>
                   )}

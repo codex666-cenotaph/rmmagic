@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
-import { ErrorText, Modal, PageHeader, Pagination, fmtRelative, usePageSize } from "../components/ui";
+import { ErrorText, Modal, PageHeader, Pagination, fmtRelative, usePageSize, IconActions, IconButton } from "../components/ui";
+import { EyeIcon } from "../components/icons";
 
 const STATUS_CLASS: Record<api.JobStatus, string> = {
   pending: "",
@@ -79,9 +80,9 @@ export function JobsPage() {
               <td>{fmtRelative(j.finished_at)}</td>
               <td>
                 {["succeeded", "failed", "timed_out"].includes(j.status) && (
-                  <button type="button" onClick={() => setOutputJob(j)}>
-                    View
-                  </button>
+                  <IconActions>
+                    <IconButton label="View output" name={jobLabel(j)} icon={<EyeIcon />} onClick={() => setOutputJob(j)} />
+                  </IconActions>
                 )}
               </td>
             </tr>

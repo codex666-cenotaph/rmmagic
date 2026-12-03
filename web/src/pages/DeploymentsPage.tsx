@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, PageHeader, SectionHeader, fmtTime } from "../components/ui";
+import { ErrorText, PageHeader, SectionHeader, fmtTime, IconActions, IconButton } from "../components/ui";
 import { SiteSelect } from "../components/SiteSelect";
+import { ArchiveIcon, EditIcon, TrashIcon } from "../components/icons";
 
 // DeploymentsPage is the central, rule-based app deployment surface:
 // reusable App Packages (what to install + how to detect it) and
@@ -178,14 +179,10 @@ function PackageCard({
         <span className="badge">{pkg.os}</span>
         <span className="badge">{isScript ? "script" : "packages"}</span>
         {canManage && (
-          <>
-            <button type="button" onClick={onEdit}>
-              Edit
-            </button>{" "}
-            <button type="button" className="danger" onClick={onArchive}>
-              Archive
-            </button>
-          </>
+          <IconActions>
+            <IconButton label="Edit" name={pkg.name} icon={<EditIcon />} onClick={onEdit} />
+            <IconButton label="Archive" name={pkg.name} icon={<ArchiveIcon />} tone="danger" onClick={onArchive} />
+          </IconActions>
         )}
       </div>
       <div className="card-body">
@@ -257,14 +254,10 @@ function RuleCard({
           {rule.enabled ? "enabled" : "disabled"}
         </span>
         {canManage && (
-          <>
-            <button type="button" onClick={onEdit}>
-              Edit
-            </button>{" "}
-            <button type="button" className="danger" onClick={onDelete}>
-              Delete
-            </button>
-          </>
+          <IconActions>
+            <IconButton label="Edit" name={rule.name} icon={<EditIcon />} onClick={onEdit} />
+            <IconButton label="Delete" name={rule.name} icon={<TrashIcon />} tone="danger" onClick={onDelete} />
+          </IconActions>
         )}
       </div>
       <div className="card-body">

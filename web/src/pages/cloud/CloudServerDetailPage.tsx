@@ -4,8 +4,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
-import { ErrorText, fmtRelative, fmtTime, Modal, Pagination, usePageSize } from "../../components/ui";
-import { EditIcon, EraserIcon, PulseIcon, TrashIcon } from "../../components/icons";
+import { ErrorText, fmtRelative, fmtTime, Modal, Pagination, usePageSize, IconActions, IconButton } from "../../components/ui";
+import { EditIcon, EraserIcon, PulseIcon, TrashIcon, EyeIcon } from "../../components/icons";
 import { MetricCard } from "../DeviceDetailPage";
 import { ServerFormModal } from "./CloudServersPage";
 import { TenantTable } from "./CloudTenantsPage";
@@ -387,9 +387,9 @@ function ServerLog({ serverId }: { serverId: string }) {
                   <td className="muted">{fmtTime(t.created_at)}</td>
                   <td className="muted">{fmtTime(t.finished_at)}</td>
                   <td>
-                    <button type="button" className="btn-sm" onClick={() => setOpen(t)}>
-                      View
-                    </button>
+                    <IconActions>
+                      <IconButton label="View output" name={ACTION_LABEL[t.action]} icon={<EyeIcon />} onClick={() => setOpen(t)} />
+                    </IconActions>
                   </td>
                 </tr>
               ))}

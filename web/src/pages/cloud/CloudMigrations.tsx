@@ -1,8 +1,9 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useMemo, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
-import { ErrorText, fmtBytes, fmtRelative, fmtTime, Modal } from "../../components/ui";
+import { ErrorText, fmtBytes, fmtRelative, fmtTime, Modal, IconActions, IconButton } from "../../components/ui";
+import { ArrowRightCircleIcon, BanIcon, SkipIcon, XCircleIcon } from "../../components/icons";
 
 // Moving / copying tenants between cloud servers. A move keeps the tenant
 // (record, credentials, backup policy) and only changes where it runs; a
@@ -182,7 +183,9 @@ function useMigrationControls() {
   return { cancel, cutover, abort };
 }
 
-function MigrationControls({ m }: { m: api.CloudMigration }) {
+/** Abort / cut over / cancel for an active migration: icons in the
+ *  migrations table, text buttons in the detail dialog. */
+function MigrationControls({ m, icons = false }: { m: api.CloudMigration; icons?: boolean }) {
   const { can } = useAuth();
   const { cancel, cutover, abort } = useMigrationControls();
   if (!can("cloud.manage") || !MIGRATION_ACTIVE(m)) return null;
@@ -190,62 +193,78 @@ function MigrationControls({ m }: { m: api.CloudMigration }) {
   const cancellable =
     !m.failed_stage && !m.cancel_requested && !stuck && ["queued", "prepare", "sync", "ready"].includes(m.stage);
   const frozen = ["final", "finalize"].includes(m.stage) && !m.failed_stage;
+  const name = `${m.kind} of ${m.tenant_name}`;
+  const list: { key: string; label: string; icon: ReactNode; tone: "primary" | "danger"; title?: string; disabled: boolean; onClick: () => void }[] = [];
+  if (stuck)
+    list.push({
+      key: "abort",
+      label: m.failed_stage ? "Skip clean-up" : "Abort",
+      icon: m.failed_stage ? <SkipIcon /> : <XCircleIcon />,
+      tone: "danger",
+      title: `${m.failed_stage ? "Skip clean-up" : "Abort"}: stuck, ${m.stuck_reason}`,
+      disabled: abort.isPending,
+      onClick: () => {
+        const what = m.failed_stage
+          ? `Skip this clean-up step? Leftovers on the server (transfer key, partial copy) can be removed later with that server's Clean up.`
+          : frozen
+            ? `Abort the stuck step? The source stack is started again on ${m.source_server_name} and the copy on ${m.target_server_name} is removed. If the step is in fact still running on an unreachable server, its result is ignored.`
+            : `Abort the stuck step? The partial copy on ${m.target_server_name} is cleaned up; ${m.tenant_name} keeps running where it is.`;
+        if (confirm(`${m.stuck_reason[0].toUpperCase()}${m.stuck_reason.slice(1)}.\n\n${what}`)) abort.mutate(m.id);
+      },
+    });
+  if (m.stage === "ready")
+    list.push({
+      key: "cutover",
+      label: "Cut over now",
+      icon: <ArrowRightCircleIcon />,
+      tone: "primary",
+      disabled: cutover.isPending,
+      onClick: () => {
+        if (
+          confirm(
+            `Cut ${m.tenant_name} over to ${m.target_server_name} now? ${
+              m.kind === "move"
+                ? "The tenant is offline from the freeze until it runs on the target."
+                : "The source is frozen briefly for the final copy."
+            }`,
+          )
+        )
+          cutover.mutate(m.id);
+      },
+    });
+  if (cancellable)
+    list.push({
+      key: "cancel",
+      label: "Cancel",
+      icon: <BanIcon />,
+      tone: "danger",
+      disabled: cancel.isPending,
+      onClick: () => {
+        if (confirm(`Cancel the ${m.kind} of ${m.tenant_name}? The partial copy on ${m.target_server_name} is removed.`))
+          cancel.mutate(m.id);
+      },
+    });
   return (
-    <div className="row-actions">
-      {stuck && (
-        <button
-          type="button"
-          className="btn-sm danger"
-          title={`Stuck: ${m.stuck_reason}`}
-          disabled={abort.isPending}
-          onClick={() => {
-            const what = m.failed_stage
-              ? `Skip this clean-up step? Leftovers on the server (transfer key, partial copy) can be removed later with that server's Clean up.`
-              : frozen
-                ? `Abort the stuck step? The source stack is started again on ${m.source_server_name} and the copy on ${m.target_server_name} is removed. If the step is in fact still running on an unreachable server, its result is ignored.`
-                : `Abort the stuck step? The partial copy on ${m.target_server_name} is cleaned up; ${m.tenant_name} keeps running where it is.`;
-            if (confirm(`${m.stuck_reason[0].toUpperCase()}${m.stuck_reason.slice(1)}.\n\n${what}`)) abort.mutate(m.id);
-          }}
-        >
-          {m.failed_stage ? "Skip clean-up" : "Abort"}
-        </button>
-      )}
-      {m.stage === "ready" && (
-        <button
-          type="button"
-          className="btn-sm primary"
-          disabled={cutover.isPending}
-          onClick={() => {
-            if (
-              confirm(
-                `Cut ${m.tenant_name} over to ${m.target_server_name} now? ${
-                  m.kind === "move"
-                    ? "The tenant is offline from the freeze until it runs on the target."
-                    : "The source is frozen briefly for the final copy."
-                }`,
-              )
-            )
-              cutover.mutate(m.id);
-          }}
-        >
-          Cut over now
-        </button>
-      )}
-      {cancellable && (
-        <button
-          type="button"
-          className="btn-sm danger"
-          disabled={cancel.isPending}
-          onClick={() => {
-            if (confirm(`Cancel the ${m.kind} of ${m.tenant_name}? The partial copy on ${m.target_server_name} is removed.`))
-              cancel.mutate(m.id);
-          }}
-        >
-          Cancel
-        </button>
+    <>
+      {icons ? (
+        list.length > 0 && (
+          <IconActions>
+            {list.map((x) => (
+              <IconButton key={x.key} label={x.label} name={name} icon={x.icon} tone={x.tone} title={x.title} disabled={x.disabled} onClick={x.onClick} />
+            ))}
+          </IconActions>
+        )
+      ) : (
+        <div className="row-actions">
+          {list.map((x) => (
+            <button key={x.key} type="button" className={`btn-sm ${x.tone}`} title={x.title} disabled={x.disabled} onClick={x.onClick}>
+              {x.label}
+            </button>
+          ))}
+        </div>
       )}
       <ErrorText error={cancel.error || cutover.error || abort.error} />
-    </div>
+    </>
   );
 }
 
@@ -311,7 +330,7 @@ export function MigrationsTable({
                   )}
                 </td>
                 <td>
-                  <MigrationControls m={m} />
+                  <MigrationControls m={m} icons />
                 </td>
               </tr>
             ))}
