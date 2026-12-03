@@ -1,4 +1,4 @@
-import { ComponentType, Fragment, useEffect, useRef, useState } from "react";
+import { ComponentType, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { logout } from "./api/client";
@@ -45,97 +45,77 @@ interface NavItem {
   perm?: string;
 }
 
+// A rail section: one icon in the sidebar, its pages shown as tabs at the
+// top of the content area. Keeps the rail short (6 icons) however many
+// pages there are, without dropping any.
 interface NavGroup {
+  id: string;
   title: string;
+  icon: ComponentType<{ size?: number }>;
   items: NavItem[];
+  // Pinned to the bottom of the rail.
+  bottom?: boolean;
 }
 
-// Grouped by workflow: what you look at (Overview), the fleet you manage
-// (Endpoints), how you watch it (Monitoring), what you run on it
-// (Automation), who/what it belongs to (Organization), and admin (System).
+// Grouped by workflow: the fleet you manage (Endpoints), what is installed
+// on it (Software), how you watch it (Monitoring), what you run on it
+// (Automation), and tenant administration (Admin).
 const NAV: NavGroup[] = [
   {
-    title: "Overview",
+    id: "dashboard",
+    title: "Dashboard",
+    icon: DashboardIcon,
     items: [{ to: "/dashboard", label: "Dashboard", icon: DashboardIcon }],
   },
   {
+    id: "endpoints",
     title: "Endpoints",
+    icon: DevicesIcon,
     items: [
       { to: "/devices", label: "Devices", icon: DevicesIcon },
-      { to: "/software", label: "Software", icon: LayersIcon },
-      {
-        to: "/enroll",
-        label: "Enrollment",
-        icon: EnrollIcon,
-        perm: "devices.enroll",
-      },
+      { to: "/enroll", label: "Enrollment", icon: EnrollIcon, perm: "devices.enroll" },
+      { to: "/updates", label: "Agent Updates", icon: UpdatesIcon, perm: "devices.read" },
     ],
   },
   {
+    id: "software",
+    title: "Software",
+    icon: LayersIcon,
+    items: [
+      { to: "/software", label: "Inventory", icon: LayersIcon },
+      { to: "/deployments", label: "App Deployment", icon: AppsIcon, perm: "apps.read" },
+      { to: "/apps", label: "Quick Deploy", icon: RocketIcon, perm: "apps.deploy" },
+    ],
+  },
+  {
+    id: "monitoring",
     title: "Monitoring",
+    icon: AlertsIcon,
     items: [
       { to: "/alerts", label: "Alerts", icon: AlertsIcon, perm: "alerts.read" },
-      {
-        to: "/health-checks",
-        label: "Health Checks",
-        icon: HealthIcon,
-        perm: "scripts.read",
-      },
-      {
-        to: "/policies",
-        label: "Policies",
-        icon: PoliciesIcon,
-        perm: "policies.read",
-      },
+      { to: "/health-checks", label: "Health Checks", icon: HealthIcon, perm: "scripts.read" },
+      { to: "/policies", label: "Policies", icon: PoliciesIcon, perm: "policies.read" },
     ],
   },
   {
+    id: "automation",
     title: "Automation",
+    icon: ScriptsIcon,
     items: [
-      {
-        to: "/scripts",
-        label: "Scripts",
-        icon: ScriptsIcon,
-        perm: "scripts.read",
-      },
+      { to: "/scripts", label: "Scripts", icon: ScriptsIcon, perm: "scripts.read" },
       { to: "/jobs", label: "Jobs", icon: JobsIcon, perm: "scripts.read" },
-      {
-        to: "/schedules",
-        label: "Schedules",
-        icon: SchedulesIcon,
-        perm: "scripts.read",
-      },
-      {
-        to: "/deployments",
-        label: "App Deployment",
-        icon: AppsIcon,
-        perm: "apps.read",
-      },
-      {
-        to: "/apps",
-        label: "Quick Deploy",
-        icon: RocketIcon,
-        perm: "apps.deploy",
-      },
-      {
-        to: "/updates",
-        label: "Agent Updates",
-        icon: UpdatesIcon,
-        perm: "devices.read",
-      },
+      { to: "/schedules", label: "Schedules", icon: SchedulesIcon, perm: "scripts.read" },
     ],
   },
   {
-    title: "Organization",
+    id: "admin",
+    title: "Admin",
+    icon: SettingsIcon,
+    bottom: true,
     items: [
       { to: "/customers", label: "Customers", icon: CustomersIcon },
       { to: "/users", label: "Users", icon: UsersIcon },
       { to: "/tokens", label: "API Tokens", icon: TokensIcon },
-    ],
-  },
-  {
-    title: "System",
-    items: [
       { to: "/audit", label: "Audit Log", icon: AuditIcon },
       { to: "/settings", label: "Settings", icon: SettingsIcon },
     ],
@@ -146,11 +126,15 @@ const NAV: NavGroup[] = [
 // library) hosted on RMM-managed servers.
 const CLOUD_NAV: NavGroup[] = [
   {
-    title: "Overview",
+    id: "cloud-dashboard",
+    title: "Cloud Dashboard",
+    icon: DashboardIcon,
     items: [{ to: "/cloud", label: "Cloud Dashboard", icon: DashboardIcon }],
   },
   {
+    id: "cloud-hosting",
     title: "Hosting",
+    icon: ServerIcon,
     items: [
       { to: "/cloud/servers", label: "Servers", icon: ServerIcon },
       { to: "/cloud/tenants", label: "Tenants", icon: TenantIcon },
@@ -159,7 +143,10 @@ const CLOUD_NAV: NavGroup[] = [
     ],
   },
   {
-    title: "System",
+    id: "cloud-settings",
+    title: "Cloud Settings",
+    icon: SettingsIcon,
+    bottom: true,
     items: [{ to: "/cloud/settings", label: "Cloud Settings", icon: SettingsIcon }],
   },
 ];
@@ -174,12 +161,10 @@ interface AppDef {
   nav: NavGroup[];
   // Permission for every page of the app; RMM pages gate individually.
   perm?: string;
-  // Items always pinned to the rail bottom.
-  bottom: Set<string>;
 }
 
 const APPS: AppDef[] = [
-  { id: "rmm", label: "RMM", home: "/dashboard", icon: RmmIcon, nav: NAV, bottom: new Set(["/settings"]) },
+  { id: "rmm", label: "RMM", home: "/dashboard", icon: RmmIcon, nav: NAV },
   {
     id: "cloud",
     label: "CloudManager",
@@ -187,9 +172,43 @@ const APPS: AppDef[] = [
     icon: CloudIcon,
     nav: CLOUD_NAV,
     perm: "cloud.read",
-    bottom: new Set(["/cloud/settings"]),
   },
 ];
+
+// The section a path belongs to: the item with the longest matching
+// prefix, so detail routes (/devices/123, /cloud/servers/abc) light up
+// their list page's section. App homes (/dashboard, /cloud) match exactly.
+function matchItem(sections: NavGroup[], pathname: string, home: string) {
+  let best: { section: NavGroup; item: NavItem } | null = null;
+  for (const section of sections) {
+    for (const item of section.items) {
+      const hit =
+        item.to === home ? pathname === home : pathname === item.to || pathname.startsWith(`${item.to}/`);
+      if (hit && (!best || item.to.length > best.item.to.length)) best = { section, item };
+    }
+  }
+  return best;
+}
+
+const lastPageKey = (sectionId: string) => `rmm.nav.last.${sectionId}`;
+
+// Sibling pages of the active section, as tabs above the page.
+function SectionTabs({ section, home }: { section: NavGroup; home: string }) {
+  if (section.items.length < 2) return null;
+  return (
+    <nav className="section-tabs" aria-label={`${section.title} pages`}>
+      {section.items.map((item) => {
+        const Icon = item.icon;
+        return (
+          <NavLink key={item.to} to={item.to} end={item.to === home} className={({ isActive }) => (isActive ? "active" : "")}>
+            <Icon size={15} />
+            {item.label}
+          </NavLink>
+        );
+      })}
+    </nav>
+  );
+}
 
 function appForPath(pathname: string): AppDef {
   return pathname === "/cloud" || pathname.startsWith("/cloud/") ? APPS[1] : APPS[0];
@@ -325,7 +344,28 @@ export function AppShell() {
       .filter((g) => g.items.length > 0);
   const apps = APPS.filter((a) => !a.perm || can(a.perm));
   const groups = visibleGroups(activeApp.nav);
-  const bottomPaths = activeApp.bottom;
+  const current = matchItem(groups, pathname, activeApp.home);
+
+  // Remember the last page opened in each section, so its rail icon
+  // returns there (e.g. Endpoints -> Agent Updates).
+  useEffect(() => {
+    if (!current) return;
+    try {
+      localStorage.setItem(lastPageKey(current.section.id), current.item.to);
+    } catch {
+      /* storage unavailable: fall back to the first page */
+    }
+  }, [current?.section.id, current?.item.to]);
+
+  const sectionTarget = (section: NavGroup) => {
+    let last: string | null = null;
+    try {
+      last = localStorage.getItem(lastPageKey(section.id));
+    } catch {
+      /* ignore */
+    }
+    return section.items.some((i) => i.to === last) ? last! : section.items[0].to;
+  };
 
   // Search covers every app the user can open, not just the active one.
   const paletteNav: PaletteNavItem[] = apps.flatMap((a) =>
@@ -433,38 +473,29 @@ export function AppShell() {
       <div className="shell-body">
         <aside className="rail">
           <nav aria-label={`${activeApp.label} navigation`}>
-            {groups.map((group, gi) => (
-              <Fragment key={group.title}>
-                {gi > 0 && group.items.some((i) => !bottomPaths.has(i.to)) && (
-                  <div className="rail-sep" role="presentation" />
-                )}
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.to === activeApp.home}
-                      aria-label={item.label}
-                      data-label={item.label}
-                      onClick={() => setNavOpen(false)}
-                      className={({ isActive }) =>
-                        [isActive ? "active" : "", bottomPaths.has(item.to) ? "rail-bottom" : ""]
-                          .filter(Boolean)
-                          .join(" ")
-                      }
-                    >
-                      <Icon />
-                      <span className="rail-label">{item.label}</span>
-                    </NavLink>
-                  );
-                })}
-              </Fragment>
-            ))}
+            {groups.map((section) => {
+              const Icon = section.icon;
+              const active = current?.section.id === section.id;
+              return (
+                <Link
+                  key={section.id}
+                  to={sectionTarget(section)}
+                  aria-label={section.title}
+                  aria-current={active ? "page" : undefined}
+                  data-label={section.title}
+                  onClick={() => setNavOpen(false)}
+                  className={[active ? "active" : "", section.bottom ? "rail-bottom" : ""].filter(Boolean).join(" ")}
+                >
+                  <Icon />
+                  <span className="rail-label">{section.title}</span>
+                </Link>
+              );
+            })}
           </nav>
         </aside>
         <div className="shell-main">
           <main className={`content${isDashboard ? " content-wide" : ""}`}>
+            {current && <SectionTabs section={current.section} home={activeApp.home} />}
             <Outlet />
           </main>
         </div>

@@ -793,13 +793,6 @@ label:has(> input[type="radio"]:first-child) {
   min-height: 100%;
 }
 
-.rail-sep {
-  width: 24px;
-  height: 1px;
-  background: var(--border);
-  margin: 6px 0;
-  flex-shrink: 0;
-}
 
 .rail a {
   width: 38px;
@@ -864,6 +857,49 @@ label:has(> input[type="radio"]:first-child) {
 
 .rail-bottom {
   margin-top: auto;
+}
+
+/* Pages of the active rail section, as tabs above the page content. */
+.section-tabs {
+  display: flex;
+  gap: 2px;
+  margin: -8px 0 20px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.section-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.section-tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 9px 12px 10px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.section-tabs a:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.section-tabs a.active {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent);
+}
+
+.section-tabs a svg {
+  opacity: 0.8;
 }
 
 .shell-main {
@@ -4308,9 +4344,6 @@ button.tab.active::after {
   }
   .rail-label {
     display: inline;
-  }
-  .rail-sep {
-    width: auto;
   }
   .app-tabs a {
     padding: 0 12px;
