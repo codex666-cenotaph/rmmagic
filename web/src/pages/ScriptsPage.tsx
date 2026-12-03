@@ -476,17 +476,23 @@ function ScriptEditorDialog({
               onChange={(e) => {
                 const v = e.target.value;
                 // Typing a comma or space finishes a tag; picking one
-                // from the suggestions adds it straight away.
-                if (/[,\s]/.test(v) || allTags.includes(v.trim().toLowerCase())) {
+                // from the suggestions (a replacement, not typing) adds it
+                // straight away.
+                const picked = (e.nativeEvent as InputEvent).inputType === "insertReplacementText" ||
+                  !(e.nativeEvent instanceof InputEvent);
+                if (/[,\s]/.test(v) || (picked && allTags.includes(v.trim().toLowerCase()))) {
                   setTags(addTags(tags, v));
                   setTagInput("");
                 } else setTagInput(v);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && tagInput.trim()) {
+                if (e.key === "Enter") {
+                  // Enter finishes the tag; it never submits the form.
                   e.preventDefault();
-                  setTags(addTags(tags, tagInput));
-                  setTagInput("");
+                  if (tagInput.trim()) {
+                    setTags(addTags(tags, tagInput));
+                    setTagInput("");
+                  }
                 } else if (e.key === "Backspace" && !tagInput && tags.length) {
                   setTags(tags.slice(0, -1));
                 }
