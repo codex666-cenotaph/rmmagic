@@ -2054,7 +2054,14 @@ export const deleteBackupPolicy = (id: string) =>
 export const setCloudTenantBackupPolicy = (id: string, policyId: string | null) =>
   request<{ ok: true }>("PUT", `/cloud/tenants/${id}/backup-policy`, { policy_id: policyId });
 export const listCloudTenantBackups = (id: string) =>
-  request<{ backups: CloudBackup[] }>("GET", `/cloud/tenants/${id}/backups`);
+  request<{ backups: CloudBackup[]; schedule?: BackupScheduleInfo }>("GET", `/cloud/tenants/${id}/backups`);
+
+/** When the scheduler runs the tenant's next backup, or what holds it up.
+ *  next_at is null when nothing is scheduled (no policy, paused). */
+export interface BackupScheduleInfo {
+  next_at: string | null;
+  waiting?: string;
+}
 export const runCloudTenantBackup = (id: string) =>
   request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backup`, {});
 export const restoreCloudTenant = (id: string, backupId: string) =>

@@ -243,6 +243,34 @@ func InsertCloudBackup(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, b Clo
 	return id, err
 }
 
+// InsertFailedCloudBackup records a backup that could not even be started
+// (a destination whose secrets can't be opened, a template that can't be
+// resolved, ...), so the failure is visible next to the real runs.
+func InsertFailedCloudBackup(ctx context.Context, tx pgx.Tx, tenantID, cloudTenantID, policyID uuid.UUID,
+	trigger, msg string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO cloud_backups (tenant_id, cloud_tenant_id, tenant_name, policy_id, destination_id, server_id,
+		                           kind, trigger, status, error, finished_at)
+		SELECT $1, t.id, t.name, p.id, p.destination_id, t.server_id, 'backup', $4, 'failed', $5, now()
+		FROM cloud_tenants t
+		LEFT JOIN cloud_backup_policies p ON p.id = $3
+		WHERE t.id = $2`,
+		tenantID, cloudTenantID, policyID, trigger, msg)
+	return err
+}
+
+// LastCloudBackupAttempt returns when the tenant's last backup started
+// (nil if never) and whether a backup or restore is in flight.
+func LastCloudBackupAttempt(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UUID) (*time.Time, bool, error) {
+	var last *time.Time
+	var running bool
+	err := tx.QueryRow(ctx, `
+		SELECT (SELECT max(started_at) FROM cloud_backups WHERE cloud_tenant_id = $1 AND kind = 'backup'),
+		       EXISTS (SELECT 1 FROM cloud_backups WHERE cloud_tenant_id = $1 AND status = 'running')`,
+		cloudTenantID).Scan(&last, &running)
+	return last, running, err
+}
+
 func GetCloudBackup(ctx context.Context, tx pgx.Tx, id uuid.UUID) (CloudBackup, error) {
 	return scanCloudBackup(tx.QueryRow(ctx, cloudBackupSelect+" WHERE b.id = $1", id))
 }

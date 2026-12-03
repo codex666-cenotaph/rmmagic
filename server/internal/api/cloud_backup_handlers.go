@@ -572,19 +572,23 @@ func (s *Server) handleListCloudTenantBackups(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var out []store.CloudBackup
+	var sched cloud.BackupScheduleInfo
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		if _, _, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudRead, id, false); err != nil {
+		t, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudRead, id, false)
+		if err != nil {
 			return err
 		}
-		var err error
-		out, err = store.ListCloudBackups(ctx, tx, id, 200)
+		if out, err = store.ListCloudBackups(ctx, tx, id, 200); err != nil {
+			return err
+		}
+		sched, err = cloud.ScheduleInfo(ctx, tx, t, cs, time.Now())
 		return err
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"backups": out})
+	writeJSON(w, http.StatusOK, map[string]any{"backups": out, "schedule": sched})
 }
 
 func (s *Server) handleRunCloudTenantBackup(w http.ResponseWriter, r *http.Request) {

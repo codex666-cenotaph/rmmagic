@@ -17,8 +17,8 @@ const (
 	cloudApplyBatch      = 100
 	cloudHealthRetention = 72 * time.Hour
 	// A server whose agent hasn't been heard from in this long gets no
-	// new health sweeps (they would only pile up in its queue).
-	cloudOnlineWindow = 90 * time.Second
+	// new health sweeps or backups (they would only pile up in its queue).
+	cloudOnlineWindow = cloud.OnlineWindow
 )
 
 // reconcileCloud is the CloudManager share of a worker tick:
@@ -211,6 +211,13 @@ func (w *Worker) scheduleCloudBackups(ctx context.Context, tenantID uuid.UUID) (
 			if err != nil {
 				_ = sp.Rollback(ctx)
 				w.Log.Warn("cloud backup not queued", "cloud_tenant_id", d.CloudTenantID, "error", err)
+				// Record the failed attempt so it shows in the tenant's
+				// backup list, and so the next try waits for the interval
+				// instead of failing again every tick.
+				if err := store.InsertFailedCloudBackup(ctx, tx, tenantID, d.CloudTenantID, d.Policy.ID,
+					"schedule", "could not start the backup: "+err.Error()); err != nil {
+					return err
+				}
 				continue
 			}
 			if err := sp.Commit(ctx); err != nil {

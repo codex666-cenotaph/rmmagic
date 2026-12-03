@@ -249,6 +249,72 @@ func BackupDue(pol store.BackupPolicy, last *time.Time, now time.Time) bool {
 	return last == nil || now.Sub(*last) >= interval
 }
 
+// OnlineWindow: a server whose agent hasn't been heard from in this long
+// counts as offline, and gets no scheduled work.
+const OnlineWindow = 90 * time.Second
+
+// NextBackupAt is when BackupDue first turns true at or after now: the
+// time the scheduler will queue the next backup, if nothing else holds
+// it up.
+func NextBackupAt(pol store.BackupPolicy, last *time.Time, now time.Time) time.Time {
+	interval := time.Duration(pol.IntervalHours) * time.Hour
+	if pol.RunAtHour != nil && pol.IntervalHours >= 24 {
+		base := now.UTC()
+		if last != nil && last.Add(interval-time.Hour).After(base) {
+			base = last.Add(interval - time.Hour).UTC()
+		}
+		if base.Hour() == *pol.RunAtHour {
+			return base
+		}
+		c := time.Date(base.Year(), base.Month(), base.Day(), *pol.RunAtHour, 0, 0, 0, time.UTC)
+		if c.Before(base) {
+			c = c.AddDate(0, 0, 1)
+		}
+		return c
+	}
+	if last == nil || !last.Add(interval).After(now) {
+		return now
+	}
+	return last.Add(interval)
+}
+
+// BackupScheduleInfo says when a tenant's next scheduled backup runs, or what
+// holds it up. NextAt is nil when no backup is scheduled at all.
+type BackupScheduleInfo struct {
+	NextAt  *time.Time `json:"next_at"`
+	Waiting string     `json:"waiting,omitempty"`
+}
+
+// ScheduleInfo explains the scheduler's view of one tenant, using the
+// same rules as the worker.
+func ScheduleInfo(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.CloudServer, now time.Time) (BackupScheduleInfo, error) {
+	if t.BackupPolicyID == nil {
+		return BackupScheduleInfo{Waiting: "no backup policy assigned"}, nil
+	}
+	pol, err := store.GetBackupPolicy(ctx, tx, *t.BackupPolicyID)
+	if err != nil {
+		return BackupScheduleInfo{}, err
+	}
+	if !pol.Enabled {
+		return BackupScheduleInfo{Waiting: "the policy is paused"}, nil
+	}
+	last, running, err := store.LastCloudBackupAttempt(ctx, tx, t.ID)
+	if err != nil {
+		return BackupScheduleInfo{}, err
+	}
+	next := NextBackupAt(pol, last, now)
+	info := BackupScheduleInfo{NextAt: &next}
+	switch {
+	case running:
+		info.Waiting = "a backup or restore is running"
+	case t.Status != "running" && t.Status != "stopped":
+		info.Waiting = "the tenant is " + t.Status + "; only running or stopped tenants are backed up"
+	case srv.DeviceStatus != "active" || srv.DeviceLastSeen == nil || now.Sub(*srv.DeviceLastSeen) > OnlineWindow:
+		info.Waiting = "the server " + srv.Name + " is offline"
+	}
+	return info, nil
+}
+
 // NewSSHKey makes an ed25519 key pair: the private key in OpenSSH PEM form
 // and the public key as an authorized_keys line (without comment).
 func NewSSHKey() (priv, pub string, err error) {

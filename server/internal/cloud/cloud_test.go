@@ -976,3 +976,41 @@ func TestPinnedAndUpgradeRules(t *testing.T) {
 		t.Fatalf("TenantImages = %+v", got)
 	}
 }
+
+// NextBackupAt must agree with BackupDue: not due one minute before the
+// time it names (unless that is now), and due at it.
+func TestNextBackupAtMatchesBackupDue(t *testing.T) {
+	two := 2
+	now := time.Date(2026, 12, 3, 14, 20, 0, 0, time.UTC)
+	ago := func(d time.Duration) *time.Time { x := now.Add(-d); return &x }
+	cases := []struct {
+		name string
+		pol  store.BackupPolicy
+		last *time.Time
+		want time.Time
+	}{
+		{"never ran, hourly", store.BackupPolicy{IntervalHours: 6}, nil, now},
+		{"6h, ran 2h ago", store.BackupPolicy{IntervalHours: 6}, ago(2 * time.Hour), now.Add(4 * time.Hour)},
+		{"6h, overdue", store.BackupPolicy{IntervalHours: 6}, ago(9 * time.Hour), now},
+		{"daily 02:00, never ran", store.BackupPolicy{IntervalHours: 24, RunAtHour: &two}, nil,
+			time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)},
+		{"daily 02:00, ran today", store.BackupPolicy{IntervalHours: 24, RunAtHour: &two},
+			ptr(time.Date(2026, 12, 3, 2, 10, 0, 0, time.UTC)), time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)},
+		{"weekly 02:00, ran 2 days ago", store.BackupPolicy{IntervalHours: 168, RunAtHour: &two},
+			ptr(time.Date(2026, 12, 1, 2, 5, 0, 0, time.UTC)), time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		got := NextBackupAt(c.pol, c.last, now)
+		if !got.Equal(c.want) {
+			t.Errorf("%s: next = %v, want %v", c.name, got, c.want)
+		}
+		if !BackupDue(c.pol, c.last, got) {
+			t.Errorf("%s: not due at the time NextBackupAt names (%v)", c.name, got)
+		}
+		if got.After(now) && BackupDue(c.pol, c.last, got.Add(-time.Minute)) {
+			t.Errorf("%s: already due a minute before %v", c.name, got)
+		}
+	}
+}
+
+func ptr(t time.Time) *time.Time { return &t }

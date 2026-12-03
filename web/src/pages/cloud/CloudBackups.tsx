@@ -65,6 +65,7 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
   });
 
   const list = backups.data?.backups ?? [];
+  const sched = backups.data?.schedule;
   const pol = policies.data?.policies.find((p) => p.id === tenant.backup_policy_id);
   const running = list.some((b) => b.status === "running");
   const canBackup = tenant.status === "running" || tenant.status === "stopped";
@@ -98,6 +99,7 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
             </span>
           )}
         </label>
+        {pol && sched && <NextBackup sched={sched} />}
         <ErrorText error={setPolicy.error} />
         {canManage && (
           <div className="row-actions">
@@ -200,6 +202,29 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
 }
 
 /** Moves / copies a tenant took part in. */
+/** "Next backup: today 03:00 (in 4 h)", or why the scheduler is waiting. */
+function NextBackup({ sched }: { sched: api.BackupScheduleInfo }) {
+  const next = sched.next_at ? new Date(sched.next_at) : null;
+  const mins = next ? Math.round((next.getTime() - Date.now()) / 60000) : 0;
+  const when = !next
+    ? null
+    : mins <= 1
+      ? sched.waiting
+        ? "overdue, as soon as it can run"
+        : "now, within a minute"
+      : `${fmtTime(sched.next_at!)} (in ${mins < 60 ? `${mins} min` : mins < 2880 ? `${Math.round(mins / 60)} h` : `${Math.round(mins / 1440)} days`})`;
+  return (
+    <div className={sched.waiting ? "notice warn" : "muted"} style={{ fontSize: 12.5 }}>
+      {when && (
+        <div>
+          Next scheduled backup: <strong>{when}</strong>
+        </div>
+      )}
+      {sched.waiting && <div>Waiting: {sched.waiting}.</div>}
+    </div>
+  );
+}
+
 export function TenantMigrations({ tenant }: { tenant: api.CloudTenant }) {
   const [open, setOpen] = useState<string | null>(null);
   const q = useQuery({

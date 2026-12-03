@@ -683,6 +683,58 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		return c["manifest_at"] != nil && ref == "nextcloud:27-apache"
 	})
 
+	// The tenant's backup list says when the next scheduled run is: an
+	// hourly policy that just ran is next due in about an hour.
+	waitFor("scheduled backup applied", func() bool {
+		bs := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any)
+		return len(bs) > 0 && bs[0].(map[string]any)["status"] == "succeeded"
+	})
+	sched := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["schedule"].(map[string]any)
+	if next, err := time.Parse(time.RFC3339Nano, fmt.Sprint(sched["next_at"])); err != nil ||
+		next.Before(time.Now().Add(50*time.Minute)) || next.After(time.Now().Add(61*time.Minute)) || sched["waiting"] != nil {
+		t.Fatalf("schedule after a run = %v", sched)
+	}
+
+	// A scheduled backup that can't even be queued (here: destination
+	// secrets that no longer open) shows up as a failed run, once per
+	// interval, instead of only in the server log.
+	var sealed []byte
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT secrets_sealed FROM cloud_backup_destinations WHERE id = $1`, destID).Scan(&sealed); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE cloud_backup_destinations SET secrets_sealed = '\x00' WHERE id = $1`, destID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE cloud_backups SET started_at = now() - interval '2 hours'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	failedRuns := func() int {
+		n := 0
+		for _, x := range alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any) {
+			if b := x.(map[string]any); b["status"] == "failed" && strings.HasPrefix(fmt.Sprint(b["error"]), "could not start the backup") {
+				n++
+			}
+		}
+		return n
+	}
+	wk.Tick(ctx)
+	if n := failedRuns(); n != 1 {
+		t.Fatalf("want 1 failed scheduled run, got %d", n)
+	}
+	wk.Tick(ctx)
+	if n := failedRuns(); n != 1 {
+		t.Fatalf("a failed start must wait for the interval, got %d failed runs", n)
+	}
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE cloud_backup_destinations SET secrets_sealed = $2 WHERE id = $1`, destID, sealed)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	// --- the host is decommissioned and added back: discover + reattach/import ---
 	alpha.post(t, "/api/v1/devices/"+src.deviceID+"/decommission", nil, 200)
 	src2 := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "src-box-again")
