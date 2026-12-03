@@ -142,6 +142,10 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleCreateEnrollmentToken},
 		{Method: "DELETE", Pattern: "/api/v1/enrollment-tokens/{id}", Perm: auth.PermDevicesEnroll, Handler: s.handleRevokeEnrollmentToken},
 
+		// Fleet-wide aggregates for the dashboard (latest metrics per
+		// device, trend series, 24h job rollups), scope-filtered like
+		// the device list.
+		{Method: "GET", Pattern: "/api/v1/dashboard/fleet", Perm: auth.PermDevicesRead, Handler: s.handleFleetDashboard},
 		{Method: "GET", Pattern: "/api/v1/devices", Perm: auth.PermDevicesRead, Handler: s.handleListDevices},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}", Perm: auth.PermDevicesRead, Handler: s.handleGetDevice},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/stats", Perm: auth.PermDevicesRead, Handler: s.handleDeviceStats},

@@ -656,6 +656,34 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 		t.Fatalf("expected 1 stats sample, got %d", len(samples))
 	}
 
+	// Fleet dashboard: the sample shows up as the device's latest metrics
+	// and in the trend series, and stays invisible to another tenant.
+	fleet := alpha.get(t, "/api/v1/dashboard/fleet?range=1h", 200)
+	metrics := fleet["metrics"].([]any)
+	if len(metrics) != 1 {
+		t.Fatalf("fleet metrics: want 1 device, got %v", metrics)
+	}
+	m := metrics[0].(map[string]any)
+	if m["device_id"] != deviceID || m["cpu"].(float64) != 12.5 || m["mem"].(float64) != 50 || m["disk"].(float64) != 10 {
+		t.Fatalf("fleet metric = %v", m)
+	}
+	series := fleet["series"].([]any)
+	if len(series) != 1 || series[0].(map[string]any)["reporting"].(float64) != 1 {
+		t.Fatalf("fleet series = %v", series)
+	}
+	if fleet["jobs"] == nil {
+		t.Fatal("owner should get job aggregates")
+	}
+	betaFleet := beta.get(t, "/api/v1/dashboard/fleet", 200)
+	if n := len(betaFleet["metrics"].([]any)) + len(betaFleet["series"].([]any)); n != 0 {
+		t.Fatalf("beta must see no fleet data, got %v", betaFleet)
+	}
+	alpha.get(t, "/api/v1/dashboard/fleet?range=7d", 400)
+	alpha.get(t, "/api/v1/dashboard/fleet?customer=nope", 400)
+	if n := len(alpha.get(t, "/api/v1/dashboard/fleet?customer=00000000-0000-4000-8000-000000000001", 200)["metrics"].([]any)); n != 0 {
+		t.Fatalf("an unrelated customer filter must match no devices, got %d", n)
+	}
+
 	// Decommission: live connection receives Decommission and re-auth fails.
 	alpha.post(t, "/api/v1/devices/"+deviceID+"/decommission", nil, 200)
 	deadline := time.Now().Add(5 * time.Second)
@@ -906,6 +934,18 @@ func testScriptsFlow(t *testing.T, baseURL string, alpha, beta *client, siteID s
 	}
 	if offlineStatus != "failed" {
 		t.Fatalf("offline job should be failed, got %q", offlineStatus)
+	}
+
+	// The fleet job rollup counts the failure against its script.
+	fj := alpha.get(t, "/api/v1/dashboard/fleet", 200)["jobs"].(map[string]any)
+	if fj["by_status"].(map[string]any)["failed"].(float64) < 1 || len(fj["failures"].([]any)) < 1 {
+		t.Fatalf("fleet jobs should include the failed job: %v", fj)
+	}
+	if top := fj["scripts"].([]any)[0].(map[string]any); top["failed"].(float64) < 1 || top["devices"].(float64) != 1 {
+		t.Fatalf("fleet scripts[0] = %v", top)
+	}
+	if n := beta.get(t, "/api/v1/dashboard/fleet", 200)["jobs"].(map[string]any)["total"].(float64); n != 0 {
+		t.Fatalf("beta must see no jobs in the fleet rollup, got %v", n)
 	}
 
 	// --- Archive script: excluded from the default list, still

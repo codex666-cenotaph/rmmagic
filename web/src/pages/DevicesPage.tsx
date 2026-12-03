@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import {
@@ -14,9 +14,37 @@ import {
 import { CHART, Donut, StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 
+// Quick filters; the dashboard links here with ?state=…&q=… so its
+// counts drill down into the matching devices.
+const STATES = {
+  offline: "Offline",
+  stale: "Offline > 24h",
+  never: "Never seen",
+  critical: "Critical",
+  warning: "Warning",
+  outdated: "Agent behind",
+} as const;
+type StateFilter = keyof typeof STATES;
+
 export function DevicesPage() {
   const { can } = useAuth();
-  const [filter, setFilter] = useState("");
+  const [params, setParams] = useSearchParams();
+  const [filter, setFilterState] = useState(() => params.get("q") ?? "");
+  const stateParam = params.get("state");
+  const state: StateFilter | null = stateParam && stateParam in STATES ? (stateParam as StateFilter) : null;
+  const setFilter = (v: string) => {
+    setFilterState(v);
+    const next = new URLSearchParams(params);
+    if (v) next.set("q", v);
+    else next.delete("q");
+    setParams(next, { replace: true });
+  };
+  const setState = (v: StateFilter | null) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set("state", v);
+    else next.delete("state");
+    setParams(next, { replace: true });
+  };
   const devices = useQuery({
     queryKey: ["devices"],
     queryFn: api.listDevices,
@@ -53,14 +81,39 @@ export function DevicesPage() {
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((d) =>
-      [d.hostname, d.customer_name, d.site_name, d.os, d.agent_version, ...(d.tags ?? [])]
-        .join(" ")
-        .toLowerCase()
-        .includes(q),
+    const now = Date.now();
+    const matchState = (d: (typeof list)[number]) => {
+      if (!state) return true;
+      if (d.status === "decommissioned") return false;
+      switch (state) {
+        case "offline":
+          return !d.online;
+        case "stale":
+          return !d.online && !!d.last_seen_at && now - Date.parse(d.last_seen_at) > 86_400_000;
+        case "never":
+          return !d.last_seen_at;
+        case "critical":
+        case "warning":
+          return d.health === state;
+        case "outdated":
+          return (
+            !!summary.newest &&
+            !!d.agent_version &&
+            d.agent_version !== "unknown" &&
+            compareVersions(d.agent_version, summary.newest) < 0
+          );
+      }
+    };
+    return list.filter(
+      (d) =>
+        matchState(d) &&
+        (!q ||
+          [d.hostname, d.customer_name, d.site_name, d.os, d.agent_version, ...(d.tags ?? [])]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)),
     );
-  }, [list, filter]);
+  }, [list, filter, state, summary.newest]);
 
   if (devices.isLoading) return <p>Loading devices…</p>;
   if (devices.error)
@@ -162,6 +215,19 @@ export function DevicesPage() {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
+            <div className="chip-filters" role="group" aria-label="Quick filters">
+              {(Object.keys(STATES) as StateFilter[]).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`chip-filter${state === k ? " on" : ""}`}
+                  aria-pressed={state === k}
+                  onClick={() => setState(state === k ? null : k)}
+                >
+                  {STATES[k]}
+                </button>
+              ))}
+            </div>
             <span className="muted toolbar-count">
               {filtered.length === list.length
                 ? `${list.length} devices`
@@ -263,7 +329,10 @@ export function DevicesPage() {
                 {filtered.length === 0 && (
                   <tr>
                     <td colSpan={8} className="muted">
-                      No devices match “{filter}”.
+                      No devices match
+                      {state ? ` “${STATES[state]}”` : ""}
+                      {state && filter ? " and" : ""}
+                      {filter ? ` “${filter}”` : ""}.
                     </td>
                   </tr>
                 )}

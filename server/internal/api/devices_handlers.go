@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"sort"
@@ -86,22 +87,8 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 			}
 			return j
 		}
-		all := p.HasTenantWide(auth.PermDevicesRead)
-		allowedCustomers := map[uuid.UUID]bool{}
-		if !all {
-			for _, id := range p.CustomerIDsWith(auth.PermDevicesRead) {
-				allowedCustomers[id] = true
-			}
-		}
-		for _, d := range devices {
-			if all || allowedCustomers[d.CustomerID] {
-				out = append(out, withSC(toDeviceJSON(d, health[d.ID])))
-				continue
-			}
-			// Site-scoped grants.
-			if requireInTx(ctx, tx, auth.PermDevicesRead, auth.Scope{Type: auth.ScopeSite, ID: d.SiteID}) == nil {
-				out = append(out, withSC(toDeviceJSON(d, health[d.ID])))
-			}
+		for _, d := range visibleDevices(ctx, tx, p, devices) {
+			out = append(out, withSC(toDeviceJSON(d, health[d.ID])))
 		}
 		return nil
 	})
@@ -110,6 +97,29 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
+// visibleDevices narrows devices to those the principal may read: all of
+// them for a tenant-wide grant, otherwise the devices of customers (or
+// sites) it holds devices.read on. Every fleet-level listing or
+// aggregate goes through this so scoped principals never see, or count,
+// other customers' endpoints.
+func visibleDevices(ctx context.Context, tx pgx.Tx, p *auth.Principal, devices []store.Device) []store.Device {
+	if p.HasTenantWide(auth.PermDevicesRead) {
+		return devices
+	}
+	allowedCustomers := map[uuid.UUID]bool{}
+	for _, id := range p.CustomerIDsWith(auth.PermDevicesRead) {
+		allowedCustomers[id] = true
+	}
+	out := make([]store.Device, 0, len(devices))
+	for _, d := range devices {
+		if allowedCustomers[d.CustomerID] ||
+			requireInTx(ctx, tx, auth.PermDevicesRead, auth.Scope{Type: auth.ScopeSite, ID: d.SiteID}) == nil {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // getAuthorizedDevice resolves the device under RLS and checks perm at

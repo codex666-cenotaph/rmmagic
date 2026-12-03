@@ -1,20 +1,23 @@
 import { ReactNode, useMemo, useState } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate } from "react-router-dom";
 import * as api from "../api/client";
-import type { Device, Job, StatsSample } from "../api/client";
+import type { Alert, Device, FleetMetric, FleetRange, Job } from "../api/client";
 import { useAuth } from "../auth";
 import { compareVersions, fmtRelative } from "../components/ui";
-import {
-  AlertsIcon,
-  CustomersIcon,
-  DevicesIcon,
-  ScriptsIcon,
-} from "../components/icons";
+import { AlertsIcon, CustomersIcon, DevicesIcon, ScriptsIcon } from "../components/icons";
 
-/* ------------------------------------------------------------------
-   Icons (feather / lucide style, inherit currentColor)
-   ------------------------------------------------------------------ */
+/* ==================================================================
+   Fleet dashboard
+
+   Built for fleets of thousands of endpoints across hundreds of
+   customers. Nothing here lists "the first N" of anything: every number
+   covers the whole (scoped) fleet, every list is ranked worst-first and
+   searchable/paged, and per-device telemetry comes pre-aggregated from
+   /dashboard/fleet rather than one stats request per device.
+   ================================================================== */
+
+/* ---------------- icons (lucide style, inherit currentColor) ------- */
 type IcoProps = { size?: number };
 function Svg({ size = 16, children }: IcoProps & { children: ReactNode }) {
   return (
@@ -40,15 +43,14 @@ const ServerIco = (p: IcoProps) => (
     <path d="M6 7h.01M6 17h.01" />
   </Svg>
 );
-const MonitorIco = (p: IcoProps) => (
-  <Svg {...p}>
-    <rect x="2" y="3" width="20" height="14" rx="2" />
-    <path d="M8 21h8M12 17v4" />
-  </Svg>
-);
 const ChevronRightIco = (p: IcoProps) => (
   <Svg {...p}>
     <path d="m9 18 6-6-6-6" />
+  </Svg>
+);
+const ChevronDownIco = (p: IcoProps) => (
+  <Svg {...p}>
+    <path d="m6 9 6 6 6-6" />
   </Svg>
 );
 const RefreshIco = (p: IcoProps) => (
@@ -57,122 +59,59 @@ const RefreshIco = (p: IcoProps) => (
     <path d="M21 3v5h-5" />
   </Svg>
 );
-const PlusIco = (p: IcoProps) => (
-  <Svg {...p}>
-    <path d="M12 5v14M5 12h14" />
-  </Svg>
-);
 const CheckCircleIco = (p: IcoProps) => (
   <Svg {...p}>
     <circle cx="12" cy="12" r="10" />
     <path d="m9 12 2 2 4-4" />
   </Svg>
 );
-const AlertCircleIco = (p: IcoProps) => (
+const XIco = (p: IcoProps) => (
   <Svg {...p}>
-    <circle cx="12" cy="12" r="10" />
-    <path d="M12 8v4M12 16h.01" />
+    <path d="M18 6 6 18M6 6l12 12" />
   </Svg>
 );
-const ShieldCheckIco = (p: IcoProps) => (
+const SearchIco = (p: IcoProps) => (
+  <Svg {...p}>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m21 21-4.3-4.3" />
+  </Svg>
+);
+const ShieldIco = (p: IcoProps) => (
   <Svg {...p}>
     <path d="M12 3l8 3v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3z" />
-    <path d="M9 12l2 2 4-4" />
-  </Svg>
-);
-const TerminalIco = (p: IcoProps) => (
-  <Svg {...p}>
-    <path d="m4 17 6-6-6-6M12 19h8" />
-  </Svg>
-);
-const WindowIco = (p: IcoProps) => (
-  <Svg {...p}>
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <path d="M3 12h18M12 3v18" />
-  </Svg>
-);
-const LaptopIco = (p: IcoProps) => (
-  <Svg {...p}>
-    <rect x="4" y="4" width="16" height="11" rx="2" />
-    <path d="M2 20h20" />
   </Svg>
 );
 
-/* ------------------------------------------------------------------
-   Helpers
-   ------------------------------------------------------------------ */
-const HEALTH_RANK: Record<string, number> = {
-  critical: 0,
-  warning: 1,
-  unknown: 2,
-  healthy: 3,
-};
+/* ---------------- constants & helpers ------------------------------ */
+const RANGES: FleetRange[] = ["1h", "6h", "24h"];
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const HOT = 90; // % at/above which CPU, memory or disk is "critical"
+const WARM = 80;
 
-const RANGES = {
-  "1h": { ms: 3_600_000, buckets: 60 },
-  "6h": { ms: 6 * 3_600_000, buckets: 72 },
-  "24h": { ms: 24 * 3_600_000, buckets: 96 },
-} as const;
-type RangeKey = keyof typeof RANGES;
+const nf = new Intl.NumberFormat();
+const fmtN = (n: number) => nf.format(n);
+const pct = (n: number, d: number) => (d > 0 ? (n / d) * 100 : null);
+const fmtPct = (v: number | null, digits = 0) => (v === null ? "—" : `${v.toFixed(digits)}%`);
+const plural = (n: number, one: string, many = `${one}s`) => `${fmtN(n)} ${n === 1 ? one : many}`;
 
-// The stats endpoint returns at most 2000 one-minute samples per device, so the
-// chart stops at 24h. Longer ranges need server-side downsampling first.
-const MAX_CHART_DEVICES = 25;
-
-function groupCount(values: string[]): { label: string; value: number }[] {
-  const map = new Map<string, number>();
-  for (const v of values) map.set(v, (map.get(v) ?? 0) + 1);
-  return [...map.entries()]
-    .map(([label, value]) => ({ label, value }))
-    .sort((a, b) => b.value - a.value);
-}
-
-const isFailed = (j: Job) =>
-  j.status === "failed" || j.status === "timed_out" || j.status === "expired";
-const isTerminal = (j: Job) => j.status === "succeeded" || isFailed(j);
+const isFailedStatus = (s: Job["status"]) => s === "failed" || s === "timed_out" || s === "expired";
 
 function jobTitle(j: Job) {
   return (
     j.script_name ||
-    (j.kind === "package_install"
-      ? "Install package"
-      : j.kind === "package_remove"
-        ? "Remove package"
-        : j.kind === "agent_upgrade"
-          ? "Upgrade agent"
-          : j.kind === "cloud_task"
-            ? "CloudManager task"
-            : "Script run")
+    ({
+      package_install: "Install package",
+      package_remove: "Remove package",
+      agent_upgrade: "Upgrade agent",
+      cloud_task: "CloudManager task",
+    } as Record<string, string>)[j.kind] ||
+    "Script run"
   );
-}
-
-function fmtDuration(j: Job): string {
-  if (!j.started_at || !j.finished_at) return "—";
-  const s = Math.max(0, Math.round((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
 function fmtClock(t: number) {
   return new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
-
-function latestMetrics(samples: StatsSample[] | undefined) {
-  const s = samples?.at(-1);
-  if (!s) return null;
-  const mem = s.mem_total > 0 ? (s.mem_used / s.mem_total) * 100 : null;
-  const disk = s.disks.reduce((m, d) => Math.max(m, d.total > 0 ? (d.used / d.total) * 100 : 0), 0);
-  return { cpu: s.cpu_pct, mem, disk: s.disks.length ? disk : null };
-}
-
-function deviceTone(d: Device): string {
-  if (!d.online) return "var(--red)";
-  if (d.health === "critical") return "var(--red)";
-  if (d.health === "warning") return "var(--amber)";
-  if (d.health === "healthy") return "var(--green)";
-  return "var(--text-faint)";
 }
 
 function linePath(values: (number | null)[], max: number) {
@@ -195,86 +134,637 @@ function linePath(values: (number | null)[], max: number) {
 function niceMax(v: number) {
   if (v <= 4) return 4;
   const step = Math.pow(10, Math.floor(Math.log10(v)));
-  return Math.ceil(v / step) * step + (Math.ceil(v / step) * step === v ? step : 0);
+  const up = Math.ceil(v / step) * step;
+  return up === v ? up + step : up;
 }
 
-function Donut({ segments, label }: { segments: { value: number; color: string }[]; label: string }) {
-  const total = segments.reduce((s, x) => s + x.value, 0);
-  const r = 38;
-  const c = 2 * Math.PI * r;
-  let offset = 0;
+/* ---------------- per-device classification ------------------------ */
+type Issue =
+  | "critical"
+  | "offline_long"
+  | "never"
+  | "disk_full"
+  | "repeat_failures"
+  | "offline_recent"
+  | "cpu_hot"
+  | "mem_hot"
+  | "warning"
+  | "disk_low"
+  | "outdated";
+
+const ISSUES: Record<
+  Issue,
+  { title: (n: number) => string; sub: string; tone: string; weight: number; devicesFilter?: string }
+> = {
+  critical: {
+    title: (n) => `${plural(n, "endpoint")} failing health checks`,
+    sub: "Critical health-check result",
+    tone: "var(--red)",
+    weight: 100,
+    devicesFilter: "critical",
+  },
+  offline_long: {
+    title: (n) => `${plural(n, "endpoint")} offline over 24h`,
+    sub: "Likely powered off, re-imaged or retired",
+    tone: "var(--red)",
+    weight: 60,
+    devicesFilter: "stale",
+  },
+  never: {
+    title: (n) => `${plural(n, "endpoint")} never checked in`,
+    sub: "Enrolled but the agent never connected",
+    tone: "var(--red)",
+    weight: 55,
+    devicesFilter: "never",
+  },
+  disk_full: {
+    title: (n) => `${plural(n, "endpoint")} with a disk ≥ ${HOT}% full`,
+    sub: "Fullest volume, latest sample",
+    tone: "var(--red)",
+    weight: 50,
+  },
+  repeat_failures: {
+    title: (n) => `${plural(n, "endpoint")} with repeated job failures`,
+    sub: "2 or more failed jobs in 24h",
+    tone: "var(--red)",
+    weight: 40,
+  },
+  offline_recent: {
+    title: (n) => `${plural(n, "endpoint")} dropped offline`,
+    sub: "Offline for less than 24h",
+    tone: "var(--amber)",
+    weight: 35,
+    devicesFilter: "offline",
+  },
+  cpu_hot: {
+    title: (n) => `${plural(n, "endpoint")} with CPU ≥ ${HOT}%`,
+    sub: "Latest sample",
+    tone: "var(--amber)",
+    weight: 25,
+  },
+  mem_hot: {
+    title: (n) => `${plural(n, "endpoint")} with memory ≥ ${HOT}%`,
+    sub: "Latest sample",
+    tone: "var(--amber)",
+    weight: 20,
+  },
+  warning: {
+    title: (n) => `${plural(n, "endpoint")} with health warnings`,
+    sub: "Warning health-check result",
+    tone: "var(--amber)",
+    weight: 15,
+    devicesFilter: "warning",
+  },
+  disk_low: {
+    title: (n) => `${plural(n, "endpoint")} with a disk ${WARM}–${HOT}% full`,
+    sub: "Fullest volume, latest sample",
+    tone: "var(--amber)",
+    weight: 10,
+  },
+  outdated: {
+    title: (n) => `${plural(n, "agent")} behind latest`,
+    sub: "Schedule an agent update",
+    tone: "var(--amber)",
+    weight: 5,
+    devicesFilter: "outdated",
+  },
+};
+
+interface Row {
+  d: Device;
+  m: FleetMetric | undefined;
+  failed: number;
+  outdated: boolean;
+  issues: Issue[];
+  score: number;
+}
+
+function classify(d: Device, m: FleetMetric | undefined, failed: number, outdated: boolean, now: number): Row {
+  const issues: Issue[] = [];
+  const seen = d.last_seen_at ? Date.parse(d.last_seen_at) : null;
+  if (d.health === "critical") issues.push("critical");
+  if (!d.online) {
+    if (seen === null) issues.push("never");
+    else if (now - seen > DAY) issues.push("offline_long");
+    else issues.push("offline_recent");
+  }
+  if (m?.disk != null) {
+    if (m.disk >= HOT) issues.push("disk_full");
+    else if (m.disk >= WARM) issues.push("disk_low");
+  }
+  if (failed >= 2) issues.push("repeat_failures");
+  // Live load only means something for devices that are reporting now.
+  if (d.online && m) {
+    if (m.cpu >= HOT) issues.push("cpu_hot");
+    if (m.mem != null && m.mem >= HOT) issues.push("mem_hot");
+  }
+  if (d.health === "warning") issues.push("warning");
+  if (outdated) issues.push("outdated");
+  const score = issues.reduce((s, i) => s + ISSUES[i].weight, 0);
+  return { d, m, failed, outdated, issues, score };
+}
+
+/* ---------------- small presentational pieces ---------------------- */
+function Meter({ parts, label }: { parts: { value: number; color: string }[]; label?: string }) {
+  const total = parts.reduce((s, p) => s + p.value, 0);
   return (
-    <svg width="96" height="96" viewBox="0 0 96 96" role="img" aria-label={label}>
-      <circle cx="48" cy="48" r={r} fill="none" strokeWidth="9" style={{ stroke: "var(--track)" }} />
+    <div className="fd-meter" role={label ? "img" : undefined} aria-label={label}>
       {total > 0 &&
-        segments.map((s, i) => {
-          const len = (s.value / total) * c;
-          const el = (
-            <circle
-              key={i}
-              cx="48"
-              cy="48"
-              r={r}
-              fill="none"
-              strokeWidth="9"
-              strokeDasharray={`${Math.max(0, len - (segments.length > 1 ? 1.5 : 0))} ${c}`}
-              strokeDashoffset={-offset}
-              transform="rotate(-90 48 48)"
-              style={{ stroke: s.color }}
-            />
-          );
-          offset += len;
-          return el;
-        })}
-    </svg>
+        parts.map((p, i) =>
+          p.value > 0 ? <i key={i} style={{ width: `${(p.value / total) * 100}%`, background: p.color }} /> : null,
+        )}
+    </div>
   );
 }
 
-/* ------------------------------------------------------------------
-   Page
-   ------------------------------------------------------------------ */
+function Kpi({
+  label,
+  value,
+  sub,
+  tone,
+  to,
+  children,
+}: {
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  tone?: "ok" | "warn" | "err";
+  to?: string;
+  children?: ReactNode;
+}) {
+  const body = (
+    <>
+      <span className="fd-kpi-label">{label}</span>
+      <span className={`fd-kpi-value ud-num${tone ? ` ud-${tone}` : ""}`}>{value}</span>
+      {children}
+      {sub && <span className="fd-kpi-sub">{sub}</span>}
+    </>
+  );
+  return to ? (
+    <Link to={to} className="fd-kpi ud-panel">
+      {body}
+    </Link>
+  ) : (
+    <div className="fd-kpi ud-panel">{body}</div>
+  );
+}
+
+function Histogram({
+  bins,
+}: {
+  bins: { label: string; count: number; color: string; title?: string }[];
+}) {
+  const max = Math.max(1, ...bins.map((b) => b.count));
+  return (
+    <div className="fd-hist" style={{ gridTemplateColumns: `repeat(${bins.length}, minmax(0, 1fr))` }}>
+      {bins.map((b) => (
+        <div key={b.label} className="fd-hist-col" title={b.title ?? `${b.label}: ${fmtN(b.count)}`}>
+          <span className="fd-hist-n ud-num">{b.count ? fmtN(b.count) : ""}</span>
+          <div className="fd-hist-track">
+            <i
+              style={{
+                height: b.count ? `${Math.max(4, (b.count / max) * 100)}%` : 0,
+                background: b.color,
+              }}
+            />
+          </div>
+          <span className="fd-hist-l">{b.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SortTh({
+  k,
+  sort,
+  setSort,
+  children,
+  right = true,
+}: {
+  k: string;
+  sort: { key: string; dir: 1 | -1 };
+  setSort: (s: { key: string; dir: 1 | -1 }) => void;
+  children: ReactNode;
+  right?: boolean;
+}) {
+  const active = sort.key === k;
+  return (
+    <th
+      className={right ? "r" : undefined}
+      aria-sort={active ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        className={`fd-sort${active ? " on" : ""}`}
+        onClick={() => setSort({ key: k, dir: active ? (sort.dir === 1 ? -1 : 1) : -1 })}
+      >
+        {children}
+        <span aria-hidden="true">{active ? (sort.dir === 1 ? "▲" : "▼") : ""}</span>
+      </button>
+    </th>
+  );
+}
+
+function Pager({ page, pages, setPage, total }: { page: number; pages: number; setPage: (n: number) => void; total: string }) {
+  return (
+    <div className="fd-pager">
+      <span className="ud-faint">{total}</span>
+      {pages > 1 && (
+        <span className="fd-pager-btns">
+          <button type="button" className="ud-obtn" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            Prev
+          </button>
+          <span className="ud-num ud-dim">
+            {page + 1} / {pages}
+          </span>
+          <button type="button" className="ud-obtn" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>
+            Next
+          </button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- fleet map ---------------------------------------- */
+type MapMode = "status" | "cpu" | "mem" | "disk" | "agent";
+const MAP_MODES: { key: MapMode; label: string }[] = [
+  { key: "status", label: "Status" },
+  { key: "cpu", label: "CPU" },
+  { key: "mem", label: "Memory" },
+  { key: "disk", label: "Disk" },
+  { key: "agent", label: "Agent" },
+];
+
+function mapCell(r: Row, mode: MapMode): { color: string; bucket: string } {
+  const { d, m } = r;
+  switch (mode) {
+    case "status":
+      if (!d.online) return { color: "var(--fd-offline)", bucket: "Offline" };
+      if (d.health === "critical") return { color: "var(--red)", bucket: "Critical" };
+      if (d.health === "warning") return { color: "var(--amber)", bucket: "Warning" };
+      if (d.health === "healthy") return { color: "var(--green)", bucket: "Healthy" };
+      return { color: "var(--fd-unknown)", bucket: "No checks" };
+    case "agent":
+      if (!d.agent_version || d.agent_version === "unknown") return { color: "var(--track)", bucket: "Unknown" };
+      return r.outdated
+        ? { color: "var(--amber)", bucket: "Behind" }
+        : { color: "var(--green)", bucket: "Latest" };
+    default: {
+      const v = mode === "cpu" ? m?.cpu : mode === "mem" ? m?.mem : m?.disk;
+      if (v === null || v === undefined) return { color: "var(--track)", bucket: "No data" };
+      if (v >= HOT) return { color: "var(--red)", bucket: `≥ ${HOT}%` };
+      if (v >= WARM) return { color: "var(--amber)", bucket: `${WARM}–${HOT}%` };
+      return { color: "var(--green)", bucket: `< ${WARM}%` };
+    }
+  }
+}
+
+function FleetMap({ rows, grouped }: { rows: Row[]; grouped: boolean }) {
+  const navigate = useNavigate();
+  const [mode, setMode] = useState<MapMode>("status");
+  const [focus, setFocus] = useState<string | null>(null);
+
+  const cells = useMemo(() => {
+    const order = [...rows].sort((a, b) =>
+      grouped
+        ? a.d.customer_name.localeCompare(b.d.customer_name) || b.score - a.score || a.d.hostname.localeCompare(b.d.hostname)
+        : b.score - a.score || a.d.hostname.localeCompare(b.d.hostname),
+    );
+    return order.map((r) => ({ r, ...mapCell(r, mode) }));
+  }, [rows, mode, grouped]);
+
+  const legend = useMemo(() => {
+    const m = new Map<string, { color: string; count: number }>();
+    for (const c of cells) {
+      const cur = m.get(c.bucket) ?? { color: c.color, count: 0 };
+      cur.count += 1;
+      m.set(c.bucket, cur);
+    }
+    const order = ["Critical", `≥ ${HOT}%`, "Offline", "Warning", `${WARM}–${HOT}%`, "Behind", "Healthy", `< ${WARM}%`, "Latest", "No checks", "No data", "Unknown"];
+    return [...m.entries()]
+      .map(([bucket, v]) => ({ bucket, ...v }))
+      .sort((a, b) => order.indexOf(a.bucket) - order.indexOf(b.bucket));
+  }, [cells]);
+
+  const describe = (r: Row) => {
+    const { d, m } = r;
+    const parts = [d.hostname, `${d.customer_name} / ${d.site_name}`, d.online ? d.health : `offline · seen ${fmtRelative(d.last_seen_at)}`];
+    if (m) parts.push(`CPU ${m.cpu.toFixed(0)}%${m.mem != null ? ` · Mem ${m.mem.toFixed(0)}%` : ""}${m.disk != null ? ` · Disk ${m.disk.toFixed(0)}%` : ""}`);
+    parts.push(`Agent ${d.agent_version}${r.outdated ? " (behind)" : ""}`);
+    return parts.join("\n");
+  };
+
+  return (
+    <section className="ud-panel">
+      <div className="ud-panel-head">
+        <h2>
+          Fleet map <span className="ud-faint ud-num" style={{ fontWeight: 400 }}>{fmtN(rows.length)} endpoints</span>
+        </h2>
+        <div className="ud-segs" role="group" aria-label="Colour endpoints by">
+          {MAP_MODES.map((m) => (
+            <button key={m.key} type="button" aria-pressed={mode === m.key} onClick={() => { setMode(m.key); setFocus(null); }}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="fd-legend">
+        {legend.map((l) => (
+          <button
+            key={l.bucket}
+            type="button"
+            className={`fd-legend-item${focus === l.bucket ? " on" : ""}`}
+            aria-pressed={focus === l.bucket}
+            onClick={() => setFocus(focus === l.bucket ? null : l.bucket)}
+            title="Highlight these endpoints"
+          >
+            <i style={{ background: l.color }} />
+            {l.bucket}
+            <span className="ud-num ud-dim">{fmtN(l.count)}</span>
+          </button>
+        ))}
+        <span className="ud-faint" style={{ marginLeft: "auto", fontSize: 12 }}>
+          {grouped ? "Grouped by customer" : "Worst first"} · click a square to open it
+        </span>
+      </div>
+      {cells.length === 0 ? (
+        <div className="ud-faint">No endpoints enrolled yet.</div>
+      ) : (
+        <div
+          className={`fd-map${cells.length > 3000 ? " dense" : ""}`}
+          role="img"
+          aria-label={`Fleet map: ${legend.map((l) => `${l.count} ${l.bucket}`).join(", ")}`}
+          onClick={(e) => {
+            const id = (e.target as HTMLElement).dataset.id;
+            if (id) navigate(`/devices/${id}`);
+          }}
+        >
+          {cells.map((c) => (
+            <i
+              key={c.r.d.id}
+              data-id={c.r.d.id}
+              title={describe(c.r)}
+              style={{ background: c.color, opacity: focus && focus !== c.bucket ? 0.15 : 1 }}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ---------------- group (customer / site) table ------------------- */
+interface Group {
+  id: string;
+  name: string;
+  devices: number;
+  online: number;
+  critical: number;
+  warning: number;
+  alerts: number;
+  critAlerts: number;
+  diskFull: number;
+  outdated: number;
+  failedJobs: number;
+  lastSeen: string | null;
+  score: number;
+}
+
+const GROUP_PAGE = 12;
+
+function GroupTable({
+  groups,
+  kind,
+  onPick,
+  hasJobs,
+}: {
+  groups: Group[];
+  kind: "customer" | "site";
+  onPick?: (id: string) => void;
+  hasJobs: boolean;
+}) {
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "score", dir: -1 });
+  const [page, setPage] = useState(0);
+  const [hideEmpty, setHideEmpty] = useState(true);
+
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const list = groups.filter((g) => (!hideEmpty || g.devices > 0) && (!needle || g.name.toLowerCase().includes(needle)));
+    const k = sort.key as keyof Group;
+    return list.sort((a, b) => {
+      const av = k === "online" ? (a.devices ? a.online / a.devices : 2) : a[k];
+      const bv = k === "online" ? (b.devices ? b.online / b.devices : 2) : b[k];
+      const c =
+        typeof av === "string" || typeof bv === "string"
+          ? String(av ?? "").localeCompare(String(bv ?? ""))
+          : (Number(av) || 0) - (Number(bv) || 0);
+      return c * sort.dir || b.devices - a.devices || a.name.localeCompare(b.name);
+    });
+  }, [groups, q, sort, hideEmpty]);
+
+  const pages = Math.max(1, Math.ceil(filtered.length / GROUP_PAGE));
+  const cur = Math.min(page, pages - 1);
+  const shown = filtered.slice(cur * GROUP_PAGE, cur * GROUP_PAGE + GROUP_PAGE);
+  const empty = groups.filter((g) => g.devices === 0).length;
+  // Risk bars share one scale (the riskiest group), so a large customer
+  // with many problems reads as riskier than a tiny one with one.
+  const maxScore = Math.max(1, ...groups.map((g) => g.score));
+  const noun = kind === "customer" ? "customer" : "site";
+  const setSortP = (s: { key: string; dir: 1 | -1 }) => {
+    setSort(s);
+    setPage(0);
+  };
+
+  return (
+    <section className="ud-panel">
+      <div className="ud-panel-head">
+        <h2>{kind === "customer" ? "Customers" : "Sites"} by risk</h2>
+        <div className="fd-head-tools">
+          {empty > 0 && (
+            <label className="ud-chk">
+              <input type="checkbox" checked={!hideEmpty} onChange={() => setHideEmpty(!hideEmpty)} />
+              Show {plural(empty, `empty ${noun}`)}
+            </label>
+          )}
+          <label className="fd-search">
+            <SearchIco size={14} />
+            <input
+              type="search"
+              placeholder={`Search ${noun}s…`}
+              aria-label={`Search ${noun}s`}
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setPage(0);
+              }}
+            />
+          </label>
+          {kind === "customer" && (
+            <Link to="/customers" className="ud-link">
+              Manage <ChevronRightIco size={14} />
+            </Link>
+          )}
+        </div>
+      </div>
+      <div className="ud-table-wrap">
+        <table className="ud-table fd-group-table">
+          <thead>
+            <tr>
+              <SortTh k="name" sort={sort} setSort={setSortP} right={false}>
+                {kind === "customer" ? "Customer" : "Site"}
+              </SortTh>
+              <SortTh k="devices" sort={sort} setSort={setSortP}>Endpoints</SortTh>
+              <SortTh k="online" sort={sort} setSort={setSortP}>Online</SortTh>
+              <SortTh k="critical" sort={sort} setSort={setSortP}>Critical</SortTh>
+              <SortTh k="warning" sort={sort} setSort={setSortP}>Warning</SortTh>
+              <SortTh k="alerts" sort={sort} setSort={setSortP}>Alerts</SortTh>
+              <SortTh k="diskFull" sort={sort} setSort={setSortP}>Disk ≥{HOT}%</SortTh>
+              <SortTh k="outdated" sort={sort} setSort={setSortP}>Agents behind</SortTh>
+              {hasJobs && <SortTh k="failedJobs" sort={sort} setSort={setSortP}>Failed jobs</SortTh>}
+              <SortTh k="score" sort={sort} setSort={setSortP}>Risk</SortTh>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={hasJobs ? 10 : 9} className="ud-faint">
+                  {q ? `No ${noun}s match “${q}”.` : `No ${noun}s with endpoints yet.`}
+                </td>
+              </tr>
+            )}
+            {shown.map((g) => {
+              const onPct = pct(g.online, g.devices);
+              return (
+                <tr
+                  key={g.id}
+                  className={onPick ? "fd-click" : undefined}
+                  onClick={onPick ? () => onPick(g.id) : undefined}
+                >
+                  <td style={{ color: "var(--text)" }}>
+                    {onPick ? (
+                      <button
+                        type="button"
+                        className="fd-rowbtn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPick(g.id);
+                        }}
+                        title={`Scope the dashboard to ${g.name}`}
+                      >
+                        {g.name}
+                      </button>
+                    ) : (
+                      g.name
+                    )}
+                  </td>
+                  <td className="r ud-num">{fmtN(g.devices)}</td>
+                  <td className="r">
+                    {g.devices ? (
+                      <span className="fd-online">
+                        <Meter
+                          parts={[
+                            { value: g.online, color: "var(--green)" },
+                            { value: g.devices - g.online, color: "var(--red)" },
+                          ]}
+                        />
+                        <span className={`ud-num${g.online < g.devices ? " ud-warn" : ""}`}>{fmtPct(onPct)}</span>
+                      </span>
+                    ) : (
+                      <span className="ud-faint">—</span>
+                    )}
+                  </td>
+                  <td className={`r ud-num${g.critical ? " ud-err" : " ud-faint"}`}>{g.critical || "·"}</td>
+                  <td className={`r ud-num${g.warning ? " ud-warn" : " ud-faint"}`}>{g.warning || "·"}</td>
+                  <td className={`r ud-num${g.critAlerts ? " ud-err" : g.alerts ? " ud-warn" : " ud-faint"}`}>
+                    {g.alerts || "·"}
+                  </td>
+                  <td className={`r ud-num${g.diskFull ? " ud-err" : " ud-faint"}`}>{g.diskFull || "·"}</td>
+                  <td className={`r ud-num${g.outdated ? " ud-warn" : " ud-faint"}`}>{g.outdated || "·"}</td>
+                  {hasJobs && (
+                    <td className={`r ud-num${g.failedJobs ? " ud-err" : " ud-faint"}`}>{g.failedJobs || "·"}</td>
+                  )}
+                  <td className="r">
+                    <span className="fd-risk" title={`Risk score ${g.score}`}>
+                      <i
+                        style={{
+                          width: `${g.score ? Math.max(4, (g.score / maxScore) * 100) : 0}%`,
+                          background: g.score >= maxScore * 0.5 ? "var(--red)" : "var(--amber)",
+                        }}
+                      />
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <Pager
+        page={cur}
+        pages={pages}
+        setPage={setPage}
+        total={`${fmtN(filtered.length)} ${filtered.length === 1 ? noun : `${noun}s`}${q ? " matching" : ""}`}
+      />
+    </section>
+  );
+}
+
+/* ================================================================== */
 export function DashboardPage() {
   const { me, can } = useAuth();
   const qc = useQueryClient();
   const canDevices = can("devices.read");
   const canAlerts = can("alerts.read");
   const canScripts = can("scripts.read");
-  const canEnroll = can("devices.enroll");
 
-  const [range, setRange] = useState<RangeKey>("24h");
+  const [range, setRange] = useState<FleetRange>("24h");
   const [customer, setCustomer] = useState("");
+  const [customerText, setCustomerText] = useState("");
   const [show, setShow] = useState({ cpu: true, mem: true, jobs: true });
+  const [openIssue, setOpenIssue] = useState<Issue | null>(null);
+  const [scriptsAll, setScriptsAll] = useState(false);
 
   const devicesQ = useQuery({
     queryKey: ["devices"],
     queryFn: api.listDevices,
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
     enabled: canDevices,
+  });
+  const fleetQ = useQuery({
+    queryKey: ["dashboard-fleet", range, customer],
+    queryFn: () => api.getFleetSummary(range, customer || undefined),
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+    enabled: canDevices,
+    placeholderData: (prev) => prev,
   });
   const alertsQ = useQuery({
     queryKey: ["alerts", "firing", "dashboard"],
-    queryFn: () => api.listAlerts({ status: "firing", limit: 100 }),
-    refetchInterval: 15_000,
+    queryFn: () => api.listAlerts({ status: "firing", limit: 1000 }),
+    refetchInterval: 30_000,
     enabled: canAlerts,
-  });
-  const jobsQ = useQuery({
-    queryKey: ["jobs"],
-    queryFn: () => api.listJobs(),
-    refetchInterval: 20_000,
-    enabled: canScripts,
   });
   const customersQ = useQuery({
     queryKey: ["customers"],
     queryFn: api.listCustomers,
-    refetchInterval: 60_000,
+    refetchInterval: 120_000,
   });
-  const scriptsQ = useQuery({
-    queryKey: ["scripts"],
-    queryFn: () => api.listScripts(),
-    enabled: canScripts,
+  // Users who can see jobs but not devices still get a recent-jobs list.
+  const jobsQ = useQuery({
+    queryKey: ["jobs"],
+    queryFn: () => api.listJobs(),
+    refetchInterval: 30_000,
+    enabled: canScripts && !canDevices,
   });
 
+  const fleet = fleetQ.data;
+  const fleetJobs = canScripts ? (fleet?.jobs ?? null) : null;
   const customers = useMemo(() => customersQ.data?.customers ?? [], [customersQ.data]);
+  const customerName = customers.find((c) => c.id === customer)?.name;
+
   const allActive = useMemo(
     () => (devicesQ.data?.devices ?? []).filter((d) => d.status !== "decommissioned"),
     [devicesQ.data],
@@ -283,22 +773,11 @@ export function DashboardPage() {
     () => (customer ? allActive.filter((d) => d.customer_id === customer) : allActive),
     [allActive, customer],
   );
-  const deviceIds = useMemo(() => new Set(active.map((d) => d.id)), [active]);
-
-  const jobs = useMemo(() => {
-    const all = jobsQ.data?.jobs ?? [];
-    return customer ? all.filter((j) => deviceIds.has(j.device_id)) : all;
-  }, [jobsQ.data, customer, deviceIds]);
   const alerts = useMemo(() => {
     const all = alertsQ.data?.alerts ?? [];
     return customer ? all.filter((a) => a.customer_id === customer) : all;
   }, [alertsQ.data, customer]);
 
-  const online = active.filter((d) => d.online).length;
-  const offline = active.length - online;
-  const critical = alerts.filter((a) => a.severity === "critical").length;
-
-  /* agent versions */
   const newest = useMemo(
     () =>
       allActive
@@ -308,636 +787,452 @@ export function DashboardPage() {
         .at(-1) ?? null,
     [allActive],
   );
-  const isOutdated = (d: Device) =>
-    !!newest && !!d.agent_version && d.agent_version !== "unknown" && compareVersions(d.agent_version, newest) < 0;
-  const outdated = active.filter(isOutdated);
 
-  /* worst-first device order, used by the chart, tiles and pills */
-  const ranked = useMemo(
-    () =>
-      [...active].sort((a, b) => {
-        if (a.online !== b.online) return a.online ? 1 : -1;
-        const ha = HEALTH_RANK[a.health] ?? 3;
-        const hb = HEALTH_RANK[b.health] ?? 3;
-        if (ha !== hb) return ha - hb;
-        return a.hostname.localeCompare(b.hostname);
-      }),
-    [active],
-  );
-  const chartDevices = ranked.slice(0, MAX_CHART_DEVICES);
-
-  const rangeCfg = RANGES[range];
-  const statsResults = useQueries({
-    queries: chartDevices.map((d) => ({
-      queryKey: ["device-stats-range", d.id, range],
-      queryFn: () => api.getDeviceStats(d.id, new Date(Date.now() - rangeCfg.ms).toISOString()),
-      refetchInterval: 60_000,
-      staleTime: 30_000,
-      enabled: canDevices,
-    })),
-  });
-  const statsKey = statsResults.map((r) => r.dataUpdatedAt).join(",");
-
-  const latest = useMemo(() => {
-    const m = new Map<string, ReturnType<typeof latestMetrics>>();
-    chartDevices.forEach((d, i) => m.set(d.id, latestMetrics(statsResults[i]?.data?.samples)));
-    return m;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statsKey, chartDevices.map((d) => d.id).join(",")]);
-
-  /* ---- chart series ---- */
-  const chart = useMemo(() => {
+  /* ---- one classified row per endpoint ---- */
+  const rows = useMemo(() => {
     const now = Date.now();
-    const since = now - rangeCfg.ms;
-    const N = rangeCfg.buckets;
-    const bucketMs = rangeCfg.ms / N;
-    const cpuSum = new Array(N).fill(0);
-    const cpuN = new Array(N).fill(0);
-    const memSum = new Array(N).fill(0);
-    const memN = new Array(N).fill(0);
-    const seen: Set<number>[] = Array.from({ length: N }, () => new Set<number>());
-    chartDevices.forEach((_, di) => {
-      for (const s of statsResults[di]?.data?.samples ?? []) {
-        const idx = Math.floor((Date.parse(s.ts) - since) / bucketMs);
-        if (idx < 0 || idx >= N) continue;
-        cpuSum[idx] += s.cpu_pct;
-        cpuN[idx] += 1;
-        if (s.mem_total > 0) {
-          memSum[idx] += (s.mem_used / s.mem_total) * 100;
-          memN[idx] += 1;
-        }
-        seen[idx].add(di);
-      }
+    const metrics = new Map((fleet?.metrics ?? []).map((m) => [m.device_id, m]));
+    const fails = new Map((fleetJobs?.devices ?? []).map((d) => [d.device_id, d.failed]));
+    return active.map((d) => {
+      const outdated =
+        !!newest && !!d.agent_version && d.agent_version !== "unknown" && compareVersions(d.agent_version, newest) < 0;
+      return classify(d, metrics.get(d.id), fails.get(d.id) ?? 0, outdated, now);
     });
-    const jobCounts = new Array(N).fill(0);
-    const failures: { left: number; job: Job }[] = [];
-    for (const j of jobs) {
-      const t = Date.parse(j.created_at);
-      const idx = Math.floor((t - since) / bucketMs);
-      if (idx < 0 || idx >= N) continue;
-      jobCounts[idx] += 1;
-      if (isFailed(j)) failures.push({ left: ((t - since) / rangeCfg.ms) * 100, job: j });
+  }, [active, fleet, fleetJobs, newest]);
+
+  const issueBuckets = useMemo(() => {
+    const m = new Map<Issue, Row[]>();
+    for (const r of rows) for (const i of r.issues) m.set(i, [...(m.get(i) ?? []), r]);
+    return (Object.keys(ISSUES) as Issue[])
+      .filter((k) => m.has(k))
+      .map((k) => ({ key: k, rows: m.get(k)!.sort((a, b) => b.score - a.score) }));
+  }, [rows]);
+  const issueCount = (k: Issue) => issueBuckets.find((b) => b.key === k)?.rows.length ?? 0;
+
+  /* ---- headline numbers ---- */
+  const total = rows.length;
+  const online = rows.filter((r) => r.d.online).length;
+  const offline = total - online;
+  const critical = issueCount("critical");
+  const warning = issueCount("warning");
+  const healthy = rows.filter((r) => r.d.health === "healthy").length;
+  const outdated = issueCount("outdated");
+  const critAlerts = alerts.filter((a) => a.severity === "critical").length;
+  const atRisk = rows.filter((r) => r.score >= 50).length;
+  const withMetrics = rows.filter((r) => r.m && r.d.online);
+
+  const byStatus = fleetJobs?.by_status ?? {};
+  const failed24 = (byStatus.failed ?? 0) + (byStatus.timed_out ?? 0) + (byStatus.expired ?? 0);
+  const ok24 = byStatus.succeeded ?? 0;
+  const success24 = pct(ok24, ok24 + failed24);
+  const queued24 = (byStatus.pending ?? 0) + (byStatus.sent ?? 0);
+  const running24 = byStatus.running ?? 0;
+
+  /* ---- trend chart ---- */
+  const chart = useMemo(() => {
+    if (!fleet) return null;
+    const N = fleet.buckets;
+    const since = Date.parse(fleet.since);
+    const bucketMs = fleet.bucket_seconds * 1000;
+    const cpu: (number | null)[] = new Array(N).fill(null);
+    const mem: (number | null)[] = new Array(N).fill(null);
+    const reporting = new Array(N).fill(0);
+    for (const b of fleet.series) {
+      cpu[b.i] = b.cpu;
+      mem[b.i] = b.mem;
+      reporting[b.i] = b.reporting;
     }
-    const jobMax = niceMax(Math.max(0, ...jobCounts));
+    const created = active.map((d) => Date.parse(d.created_at)).sort((a, b) => a - b);
+    const now = Date.parse(fleet.generated_at);
+    let seenTotal = 0;
+    let expectedTotal = 0;
+    const coverage = reporting.map((n, i) => {
+      const end = since + (i + 1) * bucketMs;
+      // devices that existed by the end of the bucket
+      let lo = 0;
+      let hi = created.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (created[mid] <= end) lo = mid + 1;
+        else hi = mid;
+      }
+      const expected = lo;
+      const pending = end > now;
+      const ratio = expected ? Math.min(1, n / expected) : null;
+      if (!pending && expected) {
+        seenTotal += Math.min(n, expected);
+        expectedTotal += expected;
+      }
+      return { ratio, pending, n, expected, t: since + i * bucketMs };
+    });
+    const counts = fleetJobs?.range_counts ?? [];
+    const jobMax = niceMax(Math.max(0, ...counts));
     const w = 1000 / N;
-    const bars = jobCounts
+    const bars = counts
       .map((k, i) => {
         if (!k) return "";
         const y = 280 - (k / jobMax) * 280;
         return `M${(i * w + w * 0.15).toFixed(1)} ${y.toFixed(1)}h${(w * 0.7).toFixed(2)}V280h-${(w * 0.7).toFixed(2)}Z`;
       })
       .join("");
-
-    // Reporting coverage per bucket: how many devices (that existed then) sent a sample.
-    let seenTotal = 0;
-    let expectedTotal = 0;
-    const coverage = seen.map((set, i) => {
-      const end = since + (i + 1) * bucketMs;
-      const expected = chartDevices.filter((d) => Date.parse(d.created_at) <= end).length;
-      const pending = end > now - 90_000;
-      if (!pending) {
-        seenTotal += Math.min(set.size, expected);
-        expectedTotal += expected;
-      }
-      if (expected === 0 || (pending && set.size < expected)) return "var(--track)";
-      if (set.size >= expected) return "var(--green)";
-      if (set.size > 0) return "var(--amber)";
-      return "var(--red)";
-    });
-
-    const labels = Array.from({ length: 7 }, (_, i) =>
-      i === 6 ? "Now" : fmtClock(since + (i / 6) * rangeCfg.ms),
-    );
-    const hasData = cpuN.some((n) => n > 0);
+    const span = N * bucketMs;
+    const failures = (fleetJobs?.failures ?? [])
+      .map((f) => ({ f, left: ((Date.parse(f.created_at) - since) / span) * 100 }))
+      .filter((x) => x.left >= 0 && x.left <= 100);
     return {
-      cpu: linePath(cpuSum.map((s, i) => (cpuN[i] ? s / cpuN[i] : null)), 100),
-      mem: linePath(memSum.map((s, i) => (memN[i] ? s / memN[i] : null)), 100),
+      cpu: linePath(cpu, 100),
+      mem: linePath(mem, 100),
       bars,
       jobMax,
-      failures: failures.slice(-30),
+      failures,
       coverage,
-      availability: expectedTotal > 0 ? (seenTotal / expectedTotal) * 100 : null,
-      labels,
-      hasData,
+      availability: expectedTotal ? (seenTotal / expectedTotal) * 100 : null,
+      labels: Array.from({ length: 7 }, (_, i) => (i === 6 ? "Now" : fmtClock(since + (i / 6) * span))),
+      hasData: fleet.series.length > 0,
+      peakCpu: Math.max(0, ...cpu.map((v) => v ?? 0)),
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statsKey, jobs, range, chartDevices.map((d) => d.id).join(",")]);
+  }, [fleet, fleetJobs, active]);
 
-  /* ---- summary numbers ---- */
-  const now = Date.now();
-  const jobs24h = jobs.filter((j) => now - Date.parse(j.created_at) < 86_400_000);
-  const failed24 = jobs24h.filter(isFailed).length;
-  const latestVals = [...latest.values()].filter((v): v is NonNullable<typeof v> => !!v);
-  const avgCpu = latestVals.length ? latestVals.reduce((s, v) => s + v.cpu, 0) / latestVals.length : null;
-  const memVals = latestVals.map((v) => v.mem).filter((v): v is number => v !== null);
-  const avgMem = memVals.length ? memVals.reduce((s, v) => s + v, 0) / memVals.length : null;
-  const lastCheckIn = active
-    .map((d) => d.last_seen_at)
-    .filter((t): t is string => !!t)
-    .sort()
-    .at(-1);
-  const sites = new Set(active.map((d) => d.site_id)).size;
-
-  const perHour = useMemo(() => {
-    const b = new Array(24).fill(0);
-    for (const j of jobs) {
-      const h = Math.floor((Date.now() - Date.parse(j.created_at)) / 3_600_000);
-      if (h >= 0 && h < 24) b[23 - h] += 1;
-    }
-    return b;
-  }, [jobs]);
-  const perHourMax = Math.max(1, ...perHour);
-
-  const stalest = [...active]
-    .sort((a, b) => (a.last_seen_at ?? "").localeCompare(b.last_seen_at ?? ""))
-    .slice(0, 3);
-
-  const channels = (["stable", "beta"] as const).map((c) => ({
-    label: c,
-    count: active.filter((d) => d.update_channel === c).length,
-  }));
-
-  /* ---- needs attention ---- */
-  const attention: { key: string; tone: string; title: ReactNode; sub?: string; to: string }[] = [];
-  if (canDevices && offline > 0)
-    attention.push({
-      key: "offline",
-      tone: "var(--red)",
-      title: `${offline} endpoint${offline > 1 ? "s" : ""} offline`,
-      sub: "Not reporting in",
-      to: "/devices",
-    });
-  if (canDevices && outdated.length > 0)
-    attention.push({
-      key: "outdated",
-      tone: "var(--amber)",
-      title: `${outdated.length} agent${outdated.length > 1 ? "s" : ""} behind latest`,
-      sub: outdated.slice(0, 3).map((d) => d.hostname).join(", "),
-      to: "/updates",
-    });
-  for (const a of alerts.slice(0, 2))
-    attention.push({
-      key: `alert-${a.id}`,
-      tone: a.severity === "critical" ? "var(--red)" : "var(--amber)",
-      title: a.message,
-      sub: `${a.hostname} · ${fmtRelative(a.fired_at)}`,
-      to: "/alerts",
-    });
-  if (canDevices && !customer) {
-    const withDevices = new Set(allActive.map((d) => d.customer_id));
-    const empty = customers.filter((c) => !withDevices.has(c.id)).length;
-    if (empty > 0)
-      attention.push({
-        key: "empty-customers",
-        tone: "var(--text-faint)",
-        title: `${empty} customer${empty > 1 ? "s" : ""} without devices`,
-        sub: "Awaiting enrollment",
-        to: "/customers",
-      });
-  }
-
-  /* ---- tiles ---- */
-  const tileDevices = ranked.slice(0, 8);
-  const topScripts = useMemo(() => {
-    const m = new Map<string, { name: string; count: number; lastFailed: boolean; last: number }>();
-    for (const j of jobs) {
-      if (j.kind !== "script") continue;
-      const name = jobTitle(j);
-      const t = Date.parse(j.created_at);
-      const cur = m.get(name) ?? { name, count: 0, lastFailed: false, last: 0 };
-      cur.count += 1;
-      if (t >= cur.last) {
-        cur.last = t;
-        cur.lastFailed = isFailed(j);
-      }
-      m.set(name, cur);
-    }
-    return [...m.values()].sort((a, b) => b.count - a.count).slice(0, 6);
-  }, [jobs]);
-  const customerTiles = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const d of allActive) counts.set(d.customer_id, (counts.get(d.customer_id) ?? 0) + 1);
-    return [...customers]
-      .map((c) => ({ ...c, count: counts.get(c.id) ?? 0 }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-      .slice(0, 6);
-  }, [customers, allActive]);
-
-  /* ---- strips ---- */
-  const checkinBuckets = useMemo(() => {
+  /* ---- distributions ---- */
+  const checkin = useMemo(() => {
     const defs = [
       { label: "< 2m", max: 120, color: "var(--green)" },
-      { label: "2–10m", max: 600, color: "var(--green)" },
-      { label: "10–60m", max: 3600, color: "var(--amber)" },
+      { label: "2–15m", max: 900, color: "var(--green)" },
+      { label: "15–60m", max: 3600, color: "var(--amber)" },
       { label: "1–24h", max: 86_400, color: "var(--amber)" },
-      { label: "> 1d", max: Infinity, color: "var(--red)" },
+      { label: "1–7d", max: 7 * 86_400, color: "var(--red)" },
+      { label: "> 7d", max: Infinity, color: "var(--red)" },
       { label: "Never", max: -1, color: "var(--red)" },
     ];
     const counts = new Array(defs.length).fill(0);
+    const now = Date.now();
     for (const d of active) {
       if (!d.last_seen_at) {
-        counts[5] += 1;
+        counts[defs.length - 1] += 1;
         continue;
       }
-      const age = (Date.now() - Date.parse(d.last_seen_at)) / 1000;
+      const age = (now - Date.parse(d.last_seen_at)) / 1000;
       const i = defs.findIndex((b) => b.max >= 0 && age < b.max);
-      counts[i === -1 ? 4 : i] += 1;
+      counts[i === -1 ? defs.length - 2 : i] += 1;
     }
     return defs.map((d, i) => ({ ...d, count: counts[i] }));
   }, [active]);
 
-  const pipeline = [
-    {
-      label: "Queued",
-      count: jobs24h.filter((j) => j.status === "pending" || j.status === "sent").length,
-      color: "var(--accent)",
-    },
-    { label: "Running", count: jobs24h.filter((j) => j.status === "running").length, color: "var(--accent)" },
-    { label: "Succeeded", count: jobs24h.filter((j) => j.status === "succeeded").length, color: "var(--green)" },
-    { label: "Failed", count: failed24, color: "var(--red)" },
-  ];
-  const terminal24 = jobs24h.filter(isTerminal).length;
-  const success24 = terminal24 ? (pipeline[2].count / terminal24) * 100 : null;
-
-  /* ---- disk scale ---- */
-  const diskPins = chartDevices
-    .map((d) => ({ d, used: latest.get(d.id)?.disk ?? null }))
-    .filter((p): p is { d: Device; used: number } => p.used !== null)
-    .sort((a, b) => b.used - a.used);
-  const fullCount = diskPins.filter((p) => p.used >= 90).length;
-  const lowCount = diskPins.filter((p) => p.used >= 80).length;
-  let lastLabelAt = -100;
-  const pinsWithLabels = diskPins.map((p) => {
-    const left = 100 - p.used;
-    const showLabel = diskPins.length <= 12 && left - lastLabelAt >= 7;
-    if (showLabel) lastLabelAt = left;
-    return { ...p, left, showLabel };
-  });
-
-  /* ---- bottom tables ---- */
-  const recent = useMemo(
-    () =>
-      [...jobs]
-        .sort((a, b) => {
-          const ta = Date.parse(a.finished_at || a.sent_at || a.created_at);
-          const tb = Date.parse(b.finished_at || b.sent_at || b.created_at);
-          return tb - ta;
-        })
-        .slice(0, 6),
-    [jobs],
-  );
-  const terminalAll = jobs.filter(isTerminal);
-  const okAll = terminalAll.filter((j) => j.status === "succeeded").length;
-
-  const osColors = ["var(--accent)", "var(--brand)", "var(--green)", "var(--text-faint)"];
-  const platforms = groupCount(active.map((d) => d.os || "unknown")).map((o, i) => {
-    const devs = active.filter((d) => (d.os || "unknown") === o.label);
+  const usageBins = (pick: (m: FleetMetric) => number | null) => {
+    const defs = [
+      { label: "<50", lo: 0, color: "var(--green)" },
+      { label: "50–70", lo: 50, color: "var(--green)" },
+      { label: "70–80", lo: 70, color: "var(--green)" },
+      { label: "80–90", lo: 80, color: "var(--amber)" },
+      { label: "90–95", lo: 90, color: "var(--red)" },
+      { label: "95+", lo: 95, color: "var(--red)" },
+    ];
+    const counts = new Array(defs.length).fill(0);
+    let none = 0;
+    for (const r of rows) {
+      const v = r.m ? pick(r.m) : null;
+      if (v === null) {
+        none += 1;
+        continue;
+      }
+      let i = defs.length - 1;
+      while (i > 0 && v < defs[i].lo) i--;
+      counts[i] += 1;
+    }
     return {
-      ...o,
-      color: osColors[i % osColors.length],
-      online: devs.filter((d) => d.online).length,
-      current: devs.filter((d) => !isOutdated(d)).length,
-      healthy: devs.filter((d) => d.health === "healthy").length,
+      bins: defs.map((d, i) => ({ label: d.label, color: d.color, count: counts[i], title: `${d.label}% used: ${fmtN(counts[i])}` })),
+      none,
     };
-  });
+  };
+  const disk = useMemo(() => usageBins((m) => m.disk), [rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function refresh() {
-    void qc.invalidateQueries();
+  const versions = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const d of active) {
+      const v = d.agent_version || "unknown";
+      m.set(v, (m.get(v) ?? 0) + 1);
+    }
+    const list = [...m.entries()]
+      .map(([v, n]) => ({ v, n }))
+      .sort((a, b) => (a.v === "unknown" ? 1 : b.v === "unknown" ? -1 : compareVersions(b.v, a.v)));
+    return { top: list.slice(0, 5), rest: list.slice(5).reduce((s, x) => s + x.n, 0) };
+  }, [active]);
+
+  const platforms = useMemo(() => {
+    const m = new Map<string, { n: number; online: number }>();
+    for (const d of active) {
+      const k = d.os || "unknown";
+      const cur = m.get(k) ?? { n: 0, online: 0 };
+      cur.n += 1;
+      if (d.online) cur.online += 1;
+      m.set(k, cur);
+    }
+    return [...m.entries()].map(([os, v]) => ({ os, ...v })).sort((a, b) => b.n - a.n);
+  }, [active]);
+
+  /* ---- customer (or, when scoped, site) breakdown ---- */
+  const groups = useMemo(() => {
+    const bySite = !!customer;
+    const g = new Map<string, Group>();
+    const ensure = (id: string, name: string) => {
+      let cur = g.get(id);
+      if (!cur) {
+        cur = {
+          id, name, devices: 0, online: 0, critical: 0, warning: 0, alerts: 0, critAlerts: 0,
+          diskFull: 0, outdated: 0, failedJobs: 0, lastSeen: null, score: 0,
+        };
+        g.set(id, cur);
+      }
+      return cur;
+    };
+    if (!bySite) for (const c of customers) ensure(c.id, c.name);
+    const siteOf = new Map<string, string>();
+    for (const r of rows) {
+      const { d } = r;
+      siteOf.set(d.id, d.site_id);
+      const x = bySite ? ensure(d.site_id, d.site_name) : ensure(d.customer_id, d.customer_name);
+      x.devices += 1;
+      if (d.online) x.online += 1;
+      if (d.health === "critical") x.critical += 1;
+      if (d.health === "warning") x.warning += 1;
+      if (r.m?.disk != null && r.m.disk >= HOT) x.diskFull += 1;
+      if (r.outdated) x.outdated += 1;
+      x.failedJobs += r.failed;
+      x.score += r.score;
+      if (d.last_seen_at && (!x.lastSeen || d.last_seen_at > x.lastSeen)) x.lastSeen = d.last_seen_at;
+    }
+    for (const a of alerts as Alert[]) {
+      const id = bySite ? (siteOf.get(a.device_id) ?? a.site_id) : a.customer_id;
+      const x = g.get(id);
+      if (!x) continue;
+      x.alerts += 1;
+      if (a.severity === "critical") {
+        x.critAlerts += 1;
+        x.score += 50;
+      } else x.score += 10;
+    }
+    return [...g.values()];
+  }, [rows, customers, alerts, customer]);
+
+  /* ---- scripts ---- */
+  const scripts = fleetJobs?.scripts ?? [];
+  const shownScripts = scriptsAll ? scripts : scripts.slice(0, 8);
+
+  /* ---- customer picker (searchable; a <select> of 1000 names is unusable) ---- */
+  function pickCustomer(id: string) {
+    setCustomer(id);
+    setCustomerText(customers.find((c) => c.id === id)?.name ?? "");
+    setOpenIssue(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function onCustomerText(v: string) {
+    setCustomerText(v);
+    const hit = customers.find((c) => c.name.toLowerCase() === v.trim().toLowerCase());
+    if (hit) {
+      setCustomer(hit.id);
+      setOpenIssue(null);
+    } else if (!v.trim()) setCustomer("");
   }
 
   if (!canDevices && !canAlerts && !canScripts) {
     return (
-      <div className="ud">
-        <section className="ud-panel" style={{ flex: 1 }}>
+      <div className="fd">
+        <section className="ud-panel">
           <h1 style={{ margin: "0 0 6px", fontSize: 18 }}>Dashboard</h1>
           <p className="ud-dim" style={{ margin: 0 }}>
-            You don't have access to any dashboard data. Contact an administrator for additional
-            permissions.
+            You don't have access to any dashboard data. Contact an administrator for additional permissions.
           </p>
         </section>
       </div>
     );
   }
 
-  const osIcon = (os: string) =>
-    os === "windows" ? <WindowIco /> : os === "darwin" ? <LaptopIco /> : <TerminalIco />;
+  const coverageTone =
+    chart?.availability == null ? "" : chart.availability >= 99 ? "ok" : chart.availability >= 95 ? "warn" : "err";
 
   return (
-    <div className="ud">
-      <h1
-        style={{
-          position: "absolute",
-          width: 1,
-          height: 1,
-          overflow: "hidden",
-          clip: "rect(0 0 0 0)",
-          whiteSpace: "nowrap",
-        }}
-      >
-        Dashboard
-      </h1>
-
-      {/* =================== Summary column =================== */}
-      <div className="ud-side">
-        <section className="ud-panel">
-          <div className="ud-title">
-            <ServerIco size={18} />
-            <h2>{me.tenant.name}</h2>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={refresh}
-              aria-label="Refresh dashboard"
-              title="Refresh"
-              style={{ width: 30, height: 30, minHeight: 30 }}
-            >
-              <RefreshIco size={15} />
-            </button>
-          </div>
-
-          <div className="ud-counts ud-num">
-            {canDevices && (
-              <span title="Endpoints">
-                <DevicesIcon size={15} />
-                {active.length}
-              </span>
-            )}
-            <span title="Customers">
-              <CustomersIcon size={15} />
-              {customer ? 1 : customers.length}
+    <div className="fd">
+      {/* =================== header =================== */}
+      <header className="fd-header ud-panel">
+        <div className="fd-header-title">
+          <ServerIco size={18} />
+          <h1>{customerName ?? me.tenant.name}</h1>
+          {customer && (
+            <span className="fd-scope-chip">
+              Customer view
+              <button type="button" aria-label="Back to all customers" onClick={() => onCustomerText("")}>
+                <XIco size={12} />
+              </button>
             </span>
-            {canDevices && (
-              <span title="Sites with devices">
-                <ServerIco size={15} />
-                {sites}
-              </span>
-            )}
-            {canAlerts && (
-              <span title="Firing alerts">
-                <AlertsIcon size={15} />
-                {alerts.length}
-              </span>
-            )}
-            {canScripts && (
-              <span title="Scripts">
-                <ScriptsIcon size={15} />
-                {scriptsQ.data?.scripts.length ?? "—"}
-              </span>
-            )}
-          </div>
-
+          )}
+        </div>
+        <div className="fd-header-tools">
           {canDevices && (
-            <>
-              <div className="ud-kv">
-                <span>Online</span>
-                <span className="ud-num">
-                  {online} of {active.length}
-                </span>
-              </div>
-              <div className="ud-kv">
-                <span>Latest agent</span>
-                <span className="ud-mono">{newest ?? "—"}</span>
-              </div>
-              <div className="ud-kv">
-                <span>Agents</span>
-                <span className={outdated.length ? "ud-warn" : undefined}>
-                  {outdated.length ? `${outdated.length} of ${active.length} behind` : "Up to date"}
-                </span>
-              </div>
-              <div className="ud-kv">
-                <span>Last check-in</span>
-                <span>{fmtRelative(lastCheckIn)}</span>
-              </div>
-              <div className="ud-rule" />
-              <div className="ud-kv">
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                  <ShieldCheckIco size={16} />
-                  <span style={{ color: "var(--accent-text)" }}>Reporting, {range}</span>
-                </span>
-                <span
-                  className={`ud-num ${
-                    chart.availability === null
-                      ? ""
-                      : chart.availability >= 99.5
-                        ? "ud-ok"
-                        : chart.availability >= 95
-                          ? "ud-warn"
-                          : "ud-err"
-                  }`}
-                >
-                  {chart.availability === null ? "—" : `${chart.availability.toFixed(1)}%`}
-                </span>
-              </div>
-              <div className="ud-kv">
-                <span>Avg CPU, now</span>
-                <span className="ud-num">{avgCpu === null ? "—" : `${avgCpu.toFixed(0)}%`}</span>
-              </div>
-              <div className="ud-kv">
-                <span>Avg memory, now</span>
-                <span className="ud-num">{avgMem === null ? "—" : `${avgMem.toFixed(0)}%`}</span>
-              </div>
-            </>
-          )}
-          {canScripts && (
-            <>
-              <div className="ud-kv">
-                <span>Jobs, 24h</span>
-                <span className="ud-num">
-                  {jobs24h.length}
-                  {failed24 > 0 && (
-                    <>
-                      {" · "}
-                      <span className="ud-err">{failed24} failed</span>
-                    </>
-                  )}
-                </span>
-              </div>
-              <div className="ud-minibars" aria-hidden="true">
-                {perHour.map((v, i) => (
-                  <i
-                    key={i}
-                    className={v === perHourMax && v > 0 ? "peak" : undefined}
-                    style={{ height: `${(v / perHourMax) * 100}%` }}
-                  />
+            <label className="fd-search" title="Scope the dashboard to one customer">
+              <CustomersIcon size={14} />
+              <input
+                list="fd-customer-list"
+                placeholder={`All ${fmtN(customers.length)} customers`}
+                aria-label="Customer"
+                value={customerText}
+                onChange={(e) => onCustomerText(e.target.value)}
+              />
+              <datalist id="fd-customer-list">
+                {customers.map((c) => (
+                  <option key={c.id} value={c.name} />
                 ))}
-              </div>
-              <div className="ud-kv" style={{ fontSize: 12, padding: 0 }}>
-                <span className="ud-dim">Jobs per hour, 24h</span>
-                <span className="ud-num">peak {Math.max(...perHour)}</span>
-              </div>
-            </>
+              </datalist>
+            </label>
           )}
-
-          {canDevices && stalest.length > 0 && (
-            <>
-              <div className="ud-dim" style={{ fontSize: 12, margin: "14px 0 6px" }}>
-                Oldest check-ins
-              </div>
-              <div className="ud-pills">
-                {stalest.map((d) => (
-                  <Link key={d.id} to={`/devices/${d.id}`} className="ud-pill" title={d.hostname}>
-                    <span className="ud-mono">{d.hostname}</span>
-                    <span className="ud-num" style={{ fontSize: 13.5 }}>
-                      {fmtRelative(d.last_seen_at)}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-            </>
-          )}
-
-          {(canScripts || canEnroll) && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 14 }}>
-              {canScripts && (
-                <Link to="/scripts" className="ud-obtn">
-                  <TerminalIco size={15} /> Run script
-                </Link>
-              )}
-              {canEnroll && (
-                <Link to="/enroll" className="ud-obtn">
-                  <PlusIco size={15} /> Enroll device
-                </Link>
-              )}
-            </div>
-          )}
-        </section>
-
-        {canDevices && (
-          <section className="ud-panel">
-            <div className="ud-panel-head">
-              <h2>Update channels</h2>
-              <Link to="/updates" className="ud-link">
-                Agent updates <ChevronRightIco size={14} />
-              </Link>
-            </div>
-            <div className="ud-cells ud-num" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
-              {channels.map((c) => (
-                <div key={c.label} className={`ud-cell${c.count ? " on" : ""}`}>
-                  <span style={{ textTransform: "capitalize" }}>{c.label}</span>
-                  <span>{c.count}</span>
-                </div>
+          {canDevices && (
+            <div className="ud-segs" role="group" aria-label="Time range">
+              {RANGES.map((r) => (
+                <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}>
+                  {r}
+                </button>
               ))}
             </div>
-          </section>
-        )}
-
-        <section className="ud-panel">
-          <div className="ud-panel-head">
-            <h2>Needs attention</h2>
-            <span className="ud-faint ud-num">{attention.length || ""}</span>
-          </div>
-          {attention.length === 0 ? (
-            <div className="ud-att" style={{ color: "var(--ok-fg)" }}>
-              <CheckCircleIco size={16} />
-              <span>Nothing needs attention</span>
-            </div>
-          ) : (
-            attention.slice(0, 5).map((a) => (
-              <Link key={a.key} to={a.to} className="ud-att">
-                <span className="ud-dot" style={{ background: a.tone }} />
-                <span className="ud-att-body">
-                  <span style={{ display: "block" }}>{a.title}</span>
-                  {a.sub && <span className="ud-att-sub" style={{ display: "block" }}>{a.sub}</span>}
-                </span>
-                <span className="ud-chev">
-                  <ChevronRightIco size={14} />
-                </span>
-              </Link>
-            ))
           )}
-        </section>
+          <span className="ud-faint" style={{ fontSize: 12 }}>
+            {fleet ? `Updated ${fmtRelative(fleet.generated_at)}` : ""}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void qc.invalidateQueries()}
+            aria-label="Refresh dashboard"
+            title="Refresh"
+            style={{ width: 30, height: 30, minHeight: 30 }}
+          >
+            <RefreshIco size={15} />
+          </button>
+        </div>
+      </header>
 
+      {/* =================== KPI strip =================== */}
+      <div className="fd-kpis">
+        {canDevices && (
+          <Kpi
+            label="Endpoints online"
+            value={total ? fmtPct(pct(online, total), 1) : "—"}
+            tone={!total ? undefined : online === total ? "ok" : pct(online, total)! >= 95 ? "warn" : "err"}
+            sub={`${fmtN(online)} of ${fmtN(total)} · ${fmtN(offline)} offline`}
+            to="/devices"
+          >
+            <Meter
+              label={`${online} online, ${offline} offline`}
+              parts={[
+                { value: online, color: "var(--green)" },
+                { value: offline, color: "var(--red)" },
+              ]}
+            />
+          </Kpi>
+        )}
+        {canDevices && (
+          <Kpi
+            label="Health checks"
+            value={critical ? fmtN(critical) : warning ? fmtN(warning) : fmtN(healthy)}
+            tone={critical ? "err" : warning ? "warn" : healthy ? "ok" : undefined}
+            sub={
+              critical
+                ? `critical · ${fmtN(warning)} warning`
+                : warning
+                  ? "warning · none critical"
+                  : `healthy · ${fmtN(total - healthy)} without checks`
+            }
+            to="/devices?state=critical"
+          >
+            <Meter
+              parts={[
+                { value: critical, color: "var(--red)" },
+                { value: warning, color: "var(--amber)" },
+                { value: healthy, color: "var(--green)" },
+                { value: total - critical - warning - healthy, color: "var(--track)" },
+              ]}
+            />
+          </Kpi>
+        )}
         {canAlerts && (
-          <section className="ud-panel">
-            <Link to="/alerts" className="ud-panel-head" style={{ textDecoration: "none" }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <span style={{ color: "var(--accent-text)", display: "inline-flex" }}>
-                  <AlertsIcon size={17} />
-                </span>
-                <h2>Alerts</h2>
-              </span>
-              <span className="ud-chev">
-                <ChevronRightIco size={15} />
-              </span>
-            </Link>
-            <div className="ud-kv">
-              <span>Firing</span>
-              <span className="ud-num">{alerts.length}</span>
-            </div>
-            <div className="ud-kv">
-              <span>Critical</span>
-              <span className={`ud-num${critical ? " ud-err" : ""}`}>{critical}</span>
-            </div>
-            <div className="ud-kv">
-              <span>Warning</span>
-              <span className={`ud-num${alerts.length - critical ? " ud-warn" : ""}`}>
-                {alerts.length - critical}
-              </span>
-            </div>
-            <div className="ud-kv">
-              <span>Latest fired</span>
-              <span>{alerts.length ? fmtRelative(alerts.map((a) => a.fired_at).sort().at(-1)) : "—"}</span>
-            </div>
-          </section>
+          <Kpi
+            label="Firing alerts"
+            value={fmtN(alerts.length)}
+            tone={critAlerts ? "err" : alerts.length ? "warn" : "ok"}
+            sub={alerts.length ? `${fmtN(critAlerts)} critical · latest ${fmtRelative(alerts.map((a) => a.fired_at).sort().at(-1))}` : "All quiet"}
+            to="/alerts"
+          />
+        )}
+        {canDevices && (
+          <Kpi
+            label="At risk"
+            value={fmtN(atRisk)}
+            tone={atRisk ? "err" : "ok"}
+            sub={atRisk ? `endpoints with a serious issue · ${fmtPct(pct(atRisk, total), 1)}` : "No endpoint has a serious issue"}
+          />
+        )}
+        {canDevices && (
+          <Kpi
+            label="Agents on latest"
+            value={total ? fmtPct(pct(total - outdated, total)) : "—"}
+            tone={outdated ? "warn" : "ok"}
+            sub={newest ? `${newest} · ${fmtN(outdated)} behind` : "No version reported"}
+            to="/updates"
+          />
+        )}
+        {canDevices && canScripts && (
+          <Kpi
+            label="Job success, 24h"
+            value={fmtPct(success24, success24 !== null && success24 < 99.5 ? 1 : 0)}
+            tone={success24 === null ? undefined : success24 >= 98 ? "ok" : success24 >= 90 ? "warn" : "err"}
+            sub={
+              fleetJobs
+                ? `${fmtN(failed24)} failed · ${fmtN(fleetJobs.total)} run${fleetJobs.truncated ? "+" : ""}${queued24 + running24 ? ` · ${fmtN(queued24 + running24)} in flight` : ""}`
+                : "—"
+            }
+            to="/jobs"
+          >
+            {fleetJobs && (
+              <div className="ud-minibars" aria-hidden="true" style={{ height: 18, margin: "2px 0 0" }}>
+                {fleetJobs.hourly.map((v, i) => {
+                  const max = Math.max(1, ...fleetJobs.hourly);
+                  return <i key={i} style={{ height: `${(v / max) * 100}%` }} />;
+                })}
+              </div>
+            )}
+          </Kpi>
         )}
       </div>
 
-      {/* =================== Main column =================== */}
-      <div className="ud-main">
-        {canDevices && (
-          <section className="ud-panel" style={{ padding: "12px 14px 14px" }}>
+      {canDevices && (
+        <div className="fd-row fd-row-main">
+          {/* =================== trend =================== */}
+          <section className="ud-panel fd-trend">
             <div className="ud-toolbar">
-              <label className="ud-select">
-                Customer
-                <select value={customer} onChange={(e) => setCustomer(e.target.value)} aria-label="Customer">
-                  <option value="">All customers</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <h2 style={{ margin: 0, fontSize: 14 }}>
+                Fleet trend{" "}
+                <span className="ud-faint" style={{ fontWeight: 400 }}>
+                  all {fmtN(total)} endpoints, last {range}
+                </span>
+              </h2>
               <div className="ud-toolbar-right">
                 <label className="ud-chk">
-                  <input
-                    type="checkbox"
-                    checked={show.cpu}
-                    onChange={() => setShow((s) => ({ ...s, cpu: !s.cpu }))}
-                  />
+                  <input type="checkbox" checked={show.cpu} onChange={() => setShow((s) => ({ ...s, cpu: !s.cpu }))} />
                   <span style={{ width: 12, height: 2, background: "var(--accent)" }} />
                   Avg CPU
                 </label>
                 <label className="ud-chk">
-                  <input
-                    type="checkbox"
-                    checked={show.mem}
-                    onChange={() => setShow((s) => ({ ...s, mem: !s.mem }))}
-                  />
+                  <input type="checkbox" checked={show.mem} onChange={() => setShow((s) => ({ ...s, mem: !s.mem }))} />
                   <span style={{ width: 12, borderTop: "2px dotted var(--amber)" }} />
                   Avg memory
                 </label>
                 {canScripts && (
                   <label className="ud-chk">
-                    <input
-                      type="checkbox"
-                      checked={show.jobs}
-                      onChange={() => setShow((s) => ({ ...s, jobs: !s.jobs }))}
-                    />
+                    <input type="checkbox" checked={show.jobs} onChange={() => setShow((s) => ({ ...s, jobs: !s.jobs }))} />
                     <span style={{ width: 10, height: 8, background: "var(--track)" }} />
                     Jobs
                   </label>
                 )}
-                <div className="ud-segs" role="group" aria-label="Time range" style={{ marginLeft: 4 }}>
-                  {(Object.keys(RANGES) as RangeKey[]).map((r) => (
-                    <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}>
-                      {r}
-                    </button>
-                  ))}
-                </div>
               </div>
             </div>
-
             <div className="ud-chart">
               <div className="ud-axis left" aria-hidden="true">
                 <span>100%</span>
@@ -951,404 +1246,452 @@ export function DashboardPage() {
                   viewBox="0 0 1000 280"
                   preserveAspectRatio="none"
                   role="img"
-                  aria-label={`Average CPU and memory across ${chartDevices.length} endpoints, and jobs started, over the last ${range}`}
+                  aria-label={`Average CPU and memory across ${total} endpoints, and jobs started, over the last ${range}`}
                 >
                   {[0, 70, 140, 210, 280].map((y) => (
-                    <line
-                      key={y}
-                      x1="0"
-                      x2="1000"
-                      y1={y}
-                      y2={y}
-                      vectorEffect="non-scaling-stroke"
-                      style={{ stroke: "var(--border-soft)" }}
-                    />
+                    <line key={y} x1="0" x2="1000" y1={y} y2={y} vectorEffect="non-scaling-stroke" style={{ stroke: "var(--border-soft)" }} />
                   ))}
-                  {show.jobs && canScripts && <path d={chart.bars} style={{ fill: "var(--track)" }} />}
-                  {show.mem && (
-                    <path
-                      d={chart.mem}
-                      fill="none"
-                      vectorEffect="non-scaling-stroke"
-                      strokeWidth="2"
-                      strokeDasharray="2 4"
-                      strokeLinecap="round"
-                      style={{ stroke: "var(--amber)" }}
-                    />
+                  {chart && show.jobs && canScripts && <path d={chart.bars} style={{ fill: "var(--track)" }} />}
+                  {chart && show.mem && (
+                    <path d={chart.mem} fill="none" vectorEffect="non-scaling-stroke" strokeWidth="2" strokeDasharray="2 4" strokeLinecap="round" style={{ stroke: "var(--amber)" }} />
                   )}
-                  {show.cpu && (
-                    <path
-                      d={chart.cpu}
-                      fill="none"
-                      vectorEffect="non-scaling-stroke"
-                      strokeWidth="1.6"
-                      strokeLinejoin="round"
-                      style={{ stroke: "var(--accent)" }}
-                    />
+                  {chart && show.cpu && (
+                    <path d={chart.cpu} fill="none" vectorEffect="non-scaling-stroke" strokeWidth="1.6" strokeLinejoin="round" style={{ stroke: "var(--accent)" }} />
                   )}
                 </svg>
-                {canScripts &&
-                  chart.failures.map((f) => (
+                {chart &&
+                  canScripts &&
+                  chart.failures.map(({ f, left }) => (
                     <Link
-                      key={f.job.id}
+                      key={f.id}
                       to="/jobs"
                       className="ud-marker"
-                      style={{ left: `${f.left}%` }}
-                      title={`${jobTitle(f.job)} failed on ${f.job.hostname} · ${fmtRelative(f.job.created_at)}`}
-                      aria-label={`${jobTitle(f.job)} failed on ${f.job.hostname}`}
+                      style={{ left: `${left}%` }}
+                      title={`${f.name} failed on ${f.hostname} · ${fmtRelative(f.created_at)}`}
+                      aria-label={`${f.name} failed on ${f.hostname}`}
                     />
                   ))}
-                {!chart.hasData && (
+                {!chart?.hasData && (
                   <div className="ud-empty-chart">
-                    {statsResults.some((r) => r.isLoading) ? "Loading stats…" : "No stats in this range yet."}
+                    {fleetQ.isLoading ? "Loading fleet stats…" : fleetQ.error ? "Couldn't load fleet stats." : "No stats in this range yet."}
                   </div>
                 )}
               </div>
               <div className="ud-axis right" aria-hidden="true">
                 {[1, 0.75, 0.5, 0.25, 0].map((f) => (
-                  <span key={f}>{canScripts ? Math.round(chart.jobMax * f) : ""}</span>
+                  <span key={f}>{canScripts && chart ? Math.round(chart.jobMax * f) : ""}</span>
                 ))}
               </div>
             </div>
             <div className="ud-xaxis" aria-hidden="true">
-              {chart.labels.map((l, i) => (
+              {(chart?.labels ?? []).map((l, i) => (
                 <span key={i}>{l}</span>
               ))}
             </div>
             <div className="ud-avail">
-              <span className="ud-dim" style={{ width: 70 }}>
-                Reporting
+              <span className="ud-dim" style={{ width: 70, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <ShieldIco size={13} /> Reporting
               </span>
-              <div className="ud-avail-bar" aria-hidden="true">
-                {chart.coverage.map((c, i) => (
-                  <i key={i} style={{ background: c }} />
+              <div className="ud-avail-bar">
+                {(chart?.coverage ?? []).map((c, i) => (
+                  <i
+                    key={i}
+                    title={`${fmtClock(c.t)} · ${fmtN(c.n)} of ${fmtN(c.expected)} endpoints reported`}
+                    style={{
+                      background:
+                        c.ratio === null || c.pending
+                          ? "var(--track)"
+                          : c.ratio >= 0.99
+                            ? "var(--green)"
+                            : c.ratio >= 0.9
+                              ? "var(--amber)"
+                              : "var(--red)",
+                    }}
+                  />
                 ))}
               </div>
-              <span className="ud-num" style={{ width: 48, textAlign: "right" }}>
-                {chart.availability === null ? "—" : `${chart.availability.toFixed(1)}%`}
+              <span className={`ud-num${coverageTone ? ` ud-${coverageTone}` : ""}`} style={{ width: 48, textAlign: "right" }}>
+                {fmtPct(chart?.availability ?? null, 1)}
               </span>
             </div>
-            {active.length > MAX_CHART_DEVICES && (
-              <div className="ud-faint" style={{ fontSize: 12, marginTop: 8 }}>
-                Showing the {MAX_CHART_DEVICES} endpoints that need the most attention, out of {active.length}.
+            <div className="fd-trend-foot ud-dim">
+              <span>
+                Now: CPU{" "}
+                <b className="ud-num">
+                  {fmtPct(withMetrics.length ? withMetrics.reduce((s, r) => s + r.m!.cpu, 0) / withMetrics.length : null)}
+                </b>
+              </span>
+              <span>
+                Memory{" "}
+                <b className="ud-num">
+                  {(() => {
+                    const v = withMetrics.filter((r) => r.m!.mem != null);
+                    return fmtPct(v.length ? v.reduce((s, r) => s + r.m!.mem!, 0) / v.length : null);
+                  })()}
+                </b>
+              </span>
+              <span>
+                Peak avg CPU <b className="ud-num">{chart?.hasData ? fmtPct(chart.peakCpu) : "—"}</b>
+              </span>
+              <span>
+                Hot now{" "}
+                <b className={`ud-num${issueCount("cpu_hot") + issueCount("mem_hot") ? " ud-warn" : ""}`}>
+                  {fmtN(rows.filter((r) => r.issues.includes("cpu_hot") || r.issues.includes("mem_hot")).length)}
+                </b>
+              </span>
+            </div>
+          </section>
+
+          {/* =================== needs attention =================== */}
+          <section className="ud-panel fd-attention">
+            <div className="ud-panel-head">
+              <h2>Needs attention</h2>
+              <span className="ud-faint ud-num">{issueBuckets.length ? plural(rows.filter((r) => r.score > 0).length, "endpoint") : ""}</span>
+            </div>
+            {canAlerts && critAlerts > 0 && (
+              <Link to="/alerts" className="ud-att">
+                <span className="ud-dot" style={{ background: "var(--red)" }} />
+                <span className="ud-att-body">
+                  <span style={{ display: "block" }}>{plural(critAlerts, "critical alert")} firing</span>
+                  <span className="ud-att-sub" style={{ display: "block" }}>
+                    {[...new Set(alerts.filter((a) => a.severity === "critical").map((a) => a.hostname))].slice(0, 3).join(", ")}
+                  </span>
+                </span>
+                <span className="ud-chev">
+                  <ChevronRightIco size={14} />
+                </span>
+              </Link>
+            )}
+            {issueBuckets.length === 0 && critAlerts === 0 ? (
+              <div className="ud-att" style={{ color: "var(--ok-fg)" }}>
+                <CheckCircleIco size={16} />
+                <span>{total ? "Nothing needs attention" : "No endpoints enrolled yet"}</span>
+              </div>
+            ) : (
+              issueBuckets.map(({ key, rows: list }) => {
+                const meta = ISSUES[key];
+                const open = openIssue === key;
+                return (
+                  <div key={key} className={`fd-issue${open ? " open" : ""}`}>
+                    <button
+                      type="button"
+                      className="ud-att"
+                      aria-expanded={open}
+                      onClick={() => setOpenIssue(open ? null : key)}
+                    >
+                      <span className="ud-dot" style={{ background: meta.tone }} />
+                      <span className="ud-att-body">
+                        <span style={{ display: "block" }}>{meta.title(list.length)}</span>
+                        <span className="ud-att-sub" style={{ display: "block" }}>
+                          {meta.sub}
+                          {!customer && ` · ${plural(new Set(list.map((r) => r.d.customer_id)).size, "customer")}`}
+                        </span>
+                      </span>
+                      <span className="ud-chev">{open ? <ChevronDownIco size={14} /> : <ChevronRightIco size={14} />}</span>
+                    </button>
+                    {open && (
+                      <div className="fd-issue-list">
+                        {list.slice(0, 25).map((r) => (
+                          <Link key={r.d.id} to={`/devices/${r.d.id}`} className="fd-issue-row">
+                            <span className="ud-mono">{r.d.hostname}</span>
+                            <span className="ud-faint">{customer ? r.d.site_name : r.d.customer_name}</span>
+                            <span className="ud-num ud-dim">
+                              {key === "disk_full" || key === "disk_low"
+                                ? fmtPct(r.m?.disk ?? null)
+                                : key === "cpu_hot"
+                                  ? fmtPct(r.m?.cpu ?? null)
+                                  : key === "mem_hot"
+                                    ? fmtPct(r.m?.mem ?? null)
+                                    : key === "repeat_failures"
+                                      ? `${r.failed} failed`
+                                      : key === "outdated"
+                                        ? r.d.agent_version
+                                        : fmtRelative(r.d.last_seen_at)}
+                            </span>
+                          </Link>
+                        ))}
+                        <div className="fd-issue-more">
+                          {list.length > 25 && <span className="ud-faint">+{fmtN(list.length - 25)} more</span>}
+                          {meta.devicesFilter && (
+                            <Link
+                              to={`/devices?state=${meta.devicesFilter}${customerName ? `&q=${encodeURIComponent(customerName)}` : ""}`}
+                              className="ud-link"
+                            >
+                              Open in Devices <ChevronRightIco size={13} />
+                            </Link>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* =================== fleet map =================== */}
+      {canDevices && <FleetMap rows={rows} grouped={!customer && customers.length > 1} />}
+
+      {/* =================== customers / sites =================== */}
+      {canDevices && (
+        <GroupTable
+          key={customer || "all"}
+          groups={groups}
+          kind={customer ? "site" : "customer"}
+          onPick={customer ? undefined : pickCustomer}
+          hasJobs={!!fleetJobs}
+        />
+      )}
+
+      {/* =================== scripts + failures =================== */}
+      {canDevices && fleetJobs && (
+        <div className="fd-row">
+          <section className="ud-panel" style={{ flex: "3 1 520px" }}>
+            <div className="ud-panel-head">
+              <h2>
+                Script reliability, 24h{" "}
+                <span className="ud-faint" style={{ fontWeight: 400 }}>
+                  most failures first
+                </span>
+              </h2>
+              <Link to="/scripts" className="ud-link">
+                Scripts <ChevronRightIco size={14} />
+              </Link>
+            </div>
+            <div className="ud-table-wrap">
+              <table className="ud-table">
+                <thead>
+                  <tr>
+                    <th>Script</th>
+                    <th className="r">Runs</th>
+                    <th className="r">Endpoints</th>
+                    <th className="r">Failed</th>
+                    <th className="r" style={{ width: 140 }}>Success</th>
+                    <th className="r">Last failure</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {scripts.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="ud-faint">
+                        No jobs in the last 24 hours.
+                      </td>
+                    </tr>
+                  )}
+                  {shownScripts.map((s) => {
+                    const done = s.succeeded + s.failed;
+                    const rate = pct(s.succeeded, done);
+                    return (
+                      <tr key={`${s.kind}:${s.name}`}>
+                        <td style={{ color: "var(--text)" }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                            <span style={{ color: "var(--accent-text)", display: "inline-flex" }}>
+                              <ScriptsIcon size={14} />
+                            </span>
+                            {s.name}
+                          </span>
+                        </td>
+                        <td className="r ud-num">{fmtN(s.runs)}</td>
+                        <td className="r ud-num">{fmtN(s.devices)}</td>
+                        <td className={`r ud-num${s.failed ? " ud-err" : " ud-faint"}`}>
+                          {s.failed ? `${fmtN(s.failed)}${s.failed_devices !== s.failed ? ` on ${fmtN(s.failed_devices)}` : ""}` : "·"}
+                        </td>
+                        <td className="r">
+                          <span className="fd-online">
+                            <Meter
+                              parts={[
+                                { value: s.succeeded, color: "var(--green)" },
+                                { value: s.failed, color: "var(--red)" },
+                                { value: s.runs - done, color: "var(--accent)" },
+                              ]}
+                            />
+                            <span className={`ud-num${rate !== null && rate < 90 ? " ud-err" : rate !== null && rate < 99 ? " ud-warn" : ""}`}>
+                              {fmtPct(rate)}
+                            </span>
+                          </span>
+                        </td>
+                        <td className="r ud-dim">{s.last_failed_at ? fmtRelative(s.last_failed_at) : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {scripts.length > 8 && (
+              <div className="fd-pager">
+                <span className="ud-faint">{plural(scripts.length, "script")} ran in 24h</span>
+                <button type="button" className="ud-obtn" onClick={() => setScriptsAll(!scriptsAll)}>
+                  {scriptsAll ? "Show top 8" : `Show all ${scripts.length}`}
+                </button>
               </div>
             )}
           </section>
-        )}
 
-        {/* tiles */}
-        <section className="ud-panel ud-tiles-panel">
-          {canDevices && (
-            <div>
-              <h3 style={{ marginBottom: 10 }}>Endpoints</h3>
-              <div className="ud-tiles">
-                {tileDevices.length === 0 && <span className="ud-faint">No devices enrolled yet.</span>}
-                {tileDevices.map((d) => {
-                  const m = latest.get(d.id);
-                  const detail = m
-                    ? ` · CPU ${m.cpu.toFixed(0)}%${m.mem !== null ? ` · Mem ${m.mem.toFixed(0)}%` : ""}`
-                    : "";
-                  return (
-                    <Link
-                      key={d.id}
-                      to={`/devices/${d.id}`}
-                      className="ud-tile"
-                      title={`${d.hostname} · ${d.online ? d.health : "offline"}${detail}`}
-                    >
-                      <span className="ud-tile-ic">
-                        {d.os === "windows" ? <MonitorIco /> : <ServerIco />}
-                        <span className="ud-tile-st" style={{ background: deviceTone(d) }} />
-                      </span>
-                      <span className="ud-tile-l ud-mono" style={{ fontSize: 11 }}>
-                        {d.hostname}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
+          <section className="ud-panel" style={{ flex: "2 1 360px" }}>
+            <div className="ud-panel-head">
+              <h2>Latest failures</h2>
+              <Link to="/jobs" className="ud-link">
+                Jobs <ChevronRightIco size={14} />
+              </Link>
             </div>
-          )}
-          {canScripts && (
-            <div>
-              <h3 style={{ marginBottom: 10 }}>Top scripts</h3>
-              <div className="ud-tiles">
-                {topScripts.length === 0 && <span className="ud-faint">No scripts run yet.</span>}
-                {topScripts.map((s) => (
-                  <Link
-                    key={s.name}
-                    to="/scripts"
-                    className="ud-tile"
-                    title={`${s.name} · ${s.count} run${s.count > 1 ? "s" : ""}${s.lastFailed ? " · last run failed" : ""}`}
-                  >
-                    <span className="ud-tile-ic" style={{ color: "var(--accent-text)" }}>
-                      <ScriptsIcon size={20} />
-                      {s.lastFailed && <span className="ud-tile-st" style={{ background: "var(--red)" }} />}
-                    </span>
-                    <span className="ud-tile-l">{s.name}</span>
-                  </Link>
-                ))}
-              </div>
-            </div>
-          )}
-          <div>
-            <h3 style={{ marginBottom: 10 }}>Customers</h3>
-            <div className="ud-tiles">
-              {customerTiles.length === 0 && <span className="ud-faint">No customers yet.</span>}
-              {customerTiles.map((c) => (
-                <Link
-                  key={c.id}
-                  to="/customers"
-                  className="ud-tile"
-                  title={`${c.name} · ${c.count} device${c.count === 1 ? "" : "s"}`}
-                >
-                  <span className="ud-tile-ic" style={{ color: c.count ? "var(--accent-text)" : "var(--text-faint)" }}>
-                    {c.name.charAt(0).toUpperCase()}
-                  </span>
-                  <span className="ud-tile-l">{c.name}</span>
-                </Link>
+            <div className="fd-pipeline ud-num">
+              {[
+                { label: "Queued", n: queued24, c: "var(--accent)" },
+                { label: "Running", n: running24, c: "var(--accent)" },
+                { label: "Succeeded", n: ok24, c: "var(--green)" },
+                { label: "Failed", n: failed24, c: "var(--red)" },
+              ].map((p) => (
+                <span key={p.label}>
+                  <i style={{ background: p.n ? p.c : "var(--track)" }} />
+                  {p.label} <b>{fmtN(p.n)}</b>
+                </span>
               ))}
             </div>
-          </div>
-        </section>
-
-        {/* strips */}
-        <div className="ud-row">
-          {canDevices && (
-            <section className="ud-panel">
-              <div className="ud-panel-head">
-                <h3>Last check-in</h3>
-                <Link to="/devices" className="ud-chev" aria-label="Open devices">
-                  <ChevronRightIco size={16} />
-                </Link>
-              </div>
-              <div className="ud-strip" style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}>
-                {checkinBuckets.map((b) => (
-                  <div key={b.label} className="ud-strip-cell">
-                    <div
-                      className="ud-strip-bar"
-                      style={{
-                        background: b.count ? b.color : undefined,
-                        justifyContent: "center",
-                      }}
-                    >
-                      {b.count || ""}
-                    </div>
-                    <span className="ud-strip-label" style={{ textAlign: "center" }}>
-                      {b.label}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-          {canScripts && (
-            <section className="ud-panel">
-              <div className="ud-panel-head">
-                <h3>
-                  Job pipeline, 24h{" "}
-                  <span className="ud-dim" style={{ fontWeight: 400, marginLeft: 6 }}>
-                    Success{" "}
-                    <span className={success24 === null ? "" : success24 >= 90 ? "ud-ok" : "ud-warn"}>
-                      {success24 === null ? "—" : `${success24.toFixed(0)}%`}
-                    </span>
-                  </span>
-                </h3>
-                <Link to="/jobs" className="ud-chev" aria-label="Open jobs">
-                  <ChevronRightIco size={16} />
-                </Link>
-              </div>
-              <div className="ud-strip" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
-                {pipeline.map((p) => (
-                  <div key={p.label} className="ud-strip-cell">
-                    <div
-                      className="ud-strip-bar"
-                      style={
-                        p.count
-                          ? { background: p.color, color: p.color === "var(--accent)" ? "var(--accent-fg)" : "#0d1117" }
-                          : { color: "var(--text-dim)", fontWeight: 500 }
-                      }
-                    >
-                      {p.label}
-                    </div>
-                    <span className="ud-strip-label">
-                      {p.count}
-                      {jobs24h.length > 0 && ` · ${((p.count / jobs24h.length) * 100).toFixed(0)}%`}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
+            <div className="ud-table-wrap">
+              <table className="ud-table">
+                <tbody>
+                  {fleetJobs.failures.length === 0 && (
+                    <tr>
+                      <td className="ud-faint" style={{ color: "var(--ok-fg)" }}>
+                        No failed jobs in the last 24 hours.
+                      </td>
+                    </tr>
+                  )}
+                  {fleetJobs.failures.slice(0, 10).map((f) => (
+                    <tr key={f.id}>
+                      <td style={{ color: "var(--text)" }}>
+                        <span className="ud-dot" style={{ background: "var(--red)", marginRight: 8 }} />
+                        {f.name}
+                      </td>
+                      <td>
+                        <Link to={`/devices/${f.device_id}`} className="ud-mono">
+                          {f.hostname}
+                        </Link>
+                      </td>
+                      <td className="r ud-err">{f.status.replace("_", " ")}</td>
+                      <td className="r ud-dim">{fmtRelative(f.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
+      )}
 
-        {/* disk headroom */}
-        {canDevices && (
+      {/* =================== distributions =================== */}
+      {canDevices && (
+        <div className="fd-row">
           <section className="ud-panel">
             <div className="ud-panel-head">
-              <div
-                style={{ display: "flex", alignItems: "center", gap: 8 }}
-                className={fullCount ? "ud-err" : lowCount ? "ud-warn" : "ud-ok"}
-              >
-                {fullCount || lowCount ? <AlertCircleIco size={17} /> : <CheckCircleIco size={17} />}
-                {diskPins.length === 0
-                  ? "No disk data yet"
-                  : fullCount
-                    ? `${fullCount} endpoint${fullCount > 1 ? "s" : ""} nearly out of disk space`
-                    : lowCount
-                      ? `${lowCount} endpoint${lowCount > 1 ? "s" : ""} running low on disk space`
-                      : "Disk headroom is good"}
-              </div>
-              <Link to="/devices" className="ud-chev" aria-label="Open devices">
+              <h3>Last check-in</h3>
+              <Link to="/devices?state=offline" className="ud-chev" aria-label="Open offline devices">
                 <ChevronRightIco size={16} />
               </Link>
             </div>
-            <div className="ud-scale">
-              <div className="ud-scale-track" />
-              {pinsWithLabels.map((p) => (
-                <Link
-                  key={p.d.id}
-                  to={`/devices/${p.d.id}`}
-                  className="ud-scale-pin"
-                  style={{ left: `${p.left}%` }}
-                  title={`${p.d.hostname} · fullest disk ${p.used.toFixed(0)}% used`}
-                  aria-label={`${p.d.hostname}, fullest disk ${p.used.toFixed(0)}% used`}
-                >
-                  {p.showLabel && <span className="ud-mono">{p.d.hostname}</span>}
-                  <i
-                    style={{
-                      borderColor: p.used >= 90 ? "var(--red)" : p.used >= 80 ? "var(--amber)" : "var(--green)",
-                    }}
-                  />
-                </Link>
-              ))}
+            <Histogram bins={checkin} />
+          </section>
+          <section className="ud-panel">
+            <div className="ud-panel-head">
+              <h3>Disk usage, fullest volume</h3>
+              <span className="ud-faint" style={{ fontSize: 12 }}>
+                {disk.none ? `${fmtN(disk.none)} without data` : ""}
+              </span>
             </div>
-            <div className="ud-scale-axis" aria-hidden="true">
-              {[100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0].map((v) => (
-                <span key={v} style={{ left: `${100 - v}%` }}>
-                  {v === 100 ? "100% used" : v === 0 ? "0%" : v}
+            <Histogram bins={disk.bins} />
+          </section>
+          <section className="ud-panel">
+            <div className="ud-panel-head">
+              <h3>Agent versions</h3>
+              <Link to="/updates" className="ud-chev" aria-label="Open agent updates">
+                <ChevronRightIco size={16} />
+              </Link>
+            </div>
+            <div className="fd-bars">
+              {versions.top.map((v) => (
+                <div key={v.v} className="fd-bar-row">
+                  <span className="ud-mono">{v.v}</span>
+                  <span className="fd-bar">
+                    <i
+                      style={{
+                        width: `${(v.n / Math.max(1, total)) * 100}%`,
+                        background: v.v === newest ? "var(--green)" : v.v === "unknown" ? "var(--track)" : "var(--amber)",
+                      }}
+                    />
+                  </span>
+                  <span className="ud-num">{fmtN(v.n)}</span>
+                </div>
+              ))}
+              {versions.rest > 0 && <div className="ud-faint" style={{ fontSize: 12 }}>+{fmtN(versions.rest)} on older versions</div>}
+            </div>
+            <div className="ud-rule" />
+            <div className="fd-platforms">
+              {platforms.map((p) => (
+                <span key={p.os} title={`${p.online} of ${p.n} online`}>
+                  <DevicesIcon size={13} />
+                  <span style={{ textTransform: "capitalize" }}>{p.os}</span>
+                  <b className="ud-num">{fmtN(p.n)}</b>
                 </span>
               ))}
             </div>
           </section>
-        )}
-
-        {/* bottom tables */}
-        <div className="ud-row">
-          {canScripts && (
-            <section className="ud-panel ud-split" style={{ flexBasis: 440 }}>
-              <Donut
-                label={`Job results: ${okAll} succeeded, ${terminalAll.length - okAll} failed`}
-                segments={[
-                  { value: okAll, color: "var(--green)" },
-                  { value: terminalAll.length - okAll, color: "var(--red)" },
-                ]}
-              />
-              <div className="ud-table-wrap">
-                <table className="ud-table">
-                  <thead>
-                    <tr>
-                      <th>Job</th>
-                      <th>Device</th>
-                      <th className="r">Duration</th>
-                      <th className="r">
-                        <Link to="/jobs" className="ud-link" style={{ fontWeight: 600 }}>
-                          Result
-                        </Link>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recent.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="ud-faint">
-                          No jobs dispatched yet.
-                        </td>
-                      </tr>
-                    )}
-                    {recent.map((j) => {
-                      const failed = isFailed(j);
-                      const done = j.status === "succeeded";
-                      return (
-                        <tr key={j.id}>
-                          <td style={{ color: "var(--text)" }}>
-                            <span
-                              className="ud-dot"
-                              style={{
-                                background: failed ? "var(--red)" : done ? "var(--green)" : "var(--accent)",
-                                marginRight: 8,
-                              }}
-                            />
-                            {jobTitle(j)}
-                          </td>
-                          <td>
-                            <Link to={`/devices/${j.device_id}`} className="ud-mono">
-                              {j.hostname}
-                            </Link>
-                          </td>
-                          <td className="r ud-num">{fmtDuration(j)}</td>
-                          <td className={`r ${failed ? "ud-err" : done ? "ud-ok" : ""}`}>
-                            {failed ? j.status.replace("_", " ") : done ? "Succeeded" : j.status}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {canDevices && (
-            <section className="ud-panel ud-split" style={{ flexBasis: 440 }}>
-              <Donut
-                label={`Platforms: ${platforms.map((p) => `${p.value} ${p.label}`).join(", ")}`}
-                segments={platforms.map((p) => ({ value: p.value, color: p.color }))}
-              />
-              <div className="ud-table-wrap">
-                <table className="ud-table">
-                  <thead>
-                    <tr>
-                      <th>Platform</th>
-                      <th className="r">Devices</th>
-                      <th className="r">Online</th>
-                      <th className="r">On latest</th>
-                      <th className="r">
-                        <Link to="/devices" className="ud-link" style={{ fontWeight: 600 }}>
-                          Healthy
-                        </Link>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {platforms.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="ud-faint">
-                          No devices enrolled yet.
-                        </td>
-                      </tr>
-                    )}
-                    {platforms.map((p) => (
-                      <tr key={p.label}>
-                        <td style={{ color: "var(--text)", textTransform: "capitalize" }}>
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                            <span className="ud-dot" style={{ background: p.color }} />
-                            <span style={{ display: "inline-flex", color: "var(--text-dim)" }}>{osIcon(p.label)}</span>
-                            {p.label}
-                          </span>
-                        </td>
-                        <td className="r ud-num">{p.value}</td>
-                        <td className={`r ud-num${p.online < p.value ? " ud-err" : ""}`}>{p.online}</td>
-                        <td className={`r ud-num${p.current < p.value ? " ud-warn" : ""}`}>{p.current}</td>
-                        <td className={`r ud-num${p.healthy < p.value ? " ud-warn" : " ud-ok"}`}>{p.healthy}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
         </div>
-      </div>
+      )}
+
+      {/* =================== jobs-only fallback =================== */}
+      {!canDevices && canScripts && (
+        <section className="ud-panel">
+          <div className="ud-panel-head">
+            <h2>Recent jobs</h2>
+            <Link to="/jobs" className="ud-link">
+              Jobs <ChevronRightIco size={14} />
+            </Link>
+          </div>
+          <div className="ud-table-wrap">
+            <table className="ud-table">
+              <tbody>
+                {(jobsQ.data?.jobs ?? []).slice(0, 15).map((j) => (
+                  <tr key={j.id}>
+                    <td style={{ color: "var(--text)" }}>{jobTitle(j)}</td>
+                    <td className="ud-mono">{j.hostname}</td>
+                    <td className={`r ${isFailedStatus(j.status) ? "ud-err" : j.status === "succeeded" ? "ud-ok" : ""}`}>
+                      {j.status.replace("_", " ")}
+                    </td>
+                    <td className="r ud-dim">{fmtRelative(j.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {!canDevices && canAlerts && (
+        <section className="ud-panel">
+          <div className="ud-panel-head">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <AlertsIcon size={16} />
+              <h2>Firing alerts</h2>
+            </span>
+            <Link to="/alerts" className="ud-link">
+              Alerts <ChevronRightIco size={14} />
+            </Link>
+          </div>
+          {alerts.slice(0, 10).map((a) => (
+            <Link key={a.id} to="/alerts" className="ud-att">
+              <span className="ud-dot" style={{ background: a.severity === "critical" ? "var(--red)" : "var(--amber)" }} />
+              <span className="ud-att-body">
+                <span style={{ display: "block" }}>{a.message}</span>
+                <span className="ud-att-sub" style={{ display: "block" }}>
+                  {a.hostname} · {fmtRelative(a.fired_at)}
+                </span>
+              </span>
+            </Link>
+          ))}
+          {alerts.length === 0 && <div className="ud-faint">No alerts firing.</div>}
+        </section>
+      )}
     </div>
   );
 }

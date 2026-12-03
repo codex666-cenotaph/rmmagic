@@ -307,6 +307,76 @@ export const getDeviceStats = (id: string, since?: string, until?: string) => {
   );
 };
 
+/* Fleet dashboard: aggregates the server computes over every visible
+   device and every job in the window (no client-side sampling). */
+export type FleetRange = "1h" | "6h" | "24h";
+
+export interface FleetMetric {
+  device_id: string;
+  ts: string;
+  cpu: number;
+  mem: number | null;
+  disk: number | null; // fullest volume, % used
+}
+
+export interface FleetBucket {
+  i: number;
+  cpu: number;
+  mem: number | null;
+  reporting: number;
+}
+
+export interface FleetScript {
+  name: string;
+  kind: Job["kind"];
+  runs: number;
+  succeeded: number;
+  failed: number;
+  devices: number;
+  failed_devices: number;
+  last_run_at: string;
+  last_failed_at: string | null;
+}
+
+export interface FleetFailure {
+  id: string;
+  name: string;
+  kind: Job["kind"];
+  device_id: string;
+  hostname: string;
+  status: Job["status"];
+  created_at: string;
+}
+
+export interface FleetJobs {
+  since: string;
+  total: number;
+  truncated: boolean;
+  by_status: Partial<Record<Job["status"], number>>;
+  hourly: number[];
+  range_counts: number[];
+  scripts: FleetScript[];
+  devices: { device_id: string; runs: number; failed: number }[];
+  failures: FleetFailure[];
+}
+
+export interface FleetSummary {
+  generated_at: string;
+  range: FleetRange;
+  since: string;
+  bucket_seconds: number;
+  buckets: number;
+  metrics: FleetMetric[];
+  series: FleetBucket[];
+  jobs: FleetJobs | null;
+}
+
+export const getFleetSummary = (range: FleetRange, customerId?: string) => {
+  const q = new URLSearchParams({ range });
+  if (customerId) q.set("customer", customerId);
+  return request<FleetSummary>("GET", `/dashboard/fleet?${q}`);
+};
+
 export const setDeviceTags = (id: string, tags: string[]) =>
   request<{ tags: string[] }>("PUT", `/devices/${id}/tags`, { tags });
 
