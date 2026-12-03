@@ -366,12 +366,22 @@ export function CheckIcon(p: IconProps) {
   );
 }
 
-/** Revoke / disable: a circle with a slash. */
-export function BanIcon(p: IconProps) {
+/** Revoke (a token): a broken link. */
+export function UnlinkIcon(p: IconProps) {
   return (
     <Svg size={p.size ?? 15}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="m5.6 5.6 12.8 12.8" />
+      <path d="M9 17H7a5 5 0 0 1 0-10h2M15 7h2a5 5 0 0 1 4 8" />
+      <path d="M8 12h3M3 3l18 18" />
+    </Svg>
+  );
+}
+
+/** Cancel / end something in progress: an octagon with a cross. */
+export function OctagonXIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z" />
+      <path d="m15 9-6 6M9 9l6 6" />
     </Svg>
   );
 }

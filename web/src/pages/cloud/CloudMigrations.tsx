@@ -3,7 +3,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { ErrorText, fmtBytes, fmtRelative, fmtTime, Modal, IconActions, IconButton } from "../../components/ui";
-import { ArrowRightCircleIcon, BanIcon, SkipIcon, XCircleIcon } from "../../components/icons";
+import { ArrowRightCircleIcon, OctagonXIcon, SkipIcon, XCircleIcon } from "../../components/icons";
 
 // Moving / copying tenants between cloud servers. A move keeps the tenant
 // (record, credentials, backup policy) and only changes where it runs; a
@@ -236,7 +236,7 @@ function MigrationControls({ m, icons = false }: { m: api.CloudMigration; icons?
     list.push({
       key: "cancel",
       label: "Cancel",
-      icon: <BanIcon />,
+      icon: <OctagonXIcon />,
       tone: "danger",
       disabled: cancel.isPending,
       onClick: () => {

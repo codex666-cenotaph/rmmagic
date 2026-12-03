@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader, fmtTime, Modal, IconActions, IconButton } from "../components/ui";
-import { BanIcon } from "../components/icons";
+import { UnlinkIcon } from "../components/icons";
 
 export function TokensPage() {
   const { can } = useAuth();
@@ -81,7 +81,7 @@ export function TokensPage() {
                     <IconButton
                       label="Revoke"
                       name={t.name}
-                      icon={<BanIcon />}
+                      icon={<UnlinkIcon />}
                       tone="danger"
                       onClick={() => {
                         if (confirm(`Revoke token "${t.name}"? This cannot be undone.`))

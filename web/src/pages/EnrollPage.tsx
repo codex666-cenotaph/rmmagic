@@ -5,7 +5,7 @@ import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader, SectionHeader, fmtTime, Modal, IconActions, IconButton } from "../components/ui";
 import { AgentInstall } from "../components/AgentInstall";
 import { SiteSelect } from "../components/SiteSelect";
-import { BanIcon } from "../components/icons";
+import { UnlinkIcon } from "../components/icons";
 
 function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
   if (t.revoked_at) return "revoked";
@@ -98,7 +98,7 @@ export function EnrollPage() {
                       <IconButton
                         label="Revoke"
                         name={`token for ${t.site_name}`}
-                        icon={<BanIcon />}
+                        icon={<UnlinkIcon />}
                         tone="danger"
                         onClick={() => {
                           if (
