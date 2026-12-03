@@ -32,7 +32,7 @@ export function AuditPage() {
 
   return (
     <div>
-      <PageHeader title="Audit log" description="Every change made by users and API tokens in this tenant." />
+      <PageHeader title="Audit log" description="Every change made by users, API tokens and the AI assistant in this tenant." />
       {entries.length === 0 && <p className="muted">No audit entries.</p>}
       <table className="data">
         <thead>
@@ -74,6 +74,36 @@ export function AuditPage() {
   );
 }
 
+const ACTOR_KIND: Record<string, string> = {
+  user: "User",
+  api_token: "API token",
+  device: "Device",
+};
+
+/** Who did it, readable: "AI assistant for jan@…", an email, a token or
+ *  device name, or "System". The raw type and ID stay in the tooltip. */
+function AuditActor({ entry }: { entry: api.AuditEntry }) {
+  const raw = entry.actor_id ? `${entry.actor_type}:${entry.actor_id}` : entry.actor_type;
+  if (entry.actor_type === "system") return <span className="muted">System</span>;
+  // A deleted user or token: say what it was, not a bare ID.
+  const name = entry.actor_name || `deleted ${(ACTOR_KIND[entry.actor_type] ?? entry.actor_type).toLowerCase()}`;
+  if (entry.via === "assistant")
+    return (
+      <span className="audit-actor" title={raw}>
+        <span className="badge audit-ai">
+          <span aria-hidden="true">✦</span> AI assistant
+        </span>
+        <span className="muted audit-for">for {name}</span>
+      </span>
+    );
+  return (
+    <span className="audit-actor" title={raw}>
+      {entry.actor_type !== "user" && <span className="muted">{ACTOR_KIND[entry.actor_type] ?? entry.actor_type} </span>}
+      {entry.actor_name ? name : <span className="muted">{name}</span>}
+    </span>
+  );
+}
+
 function AuditRow({
   entry,
   expanded,
@@ -88,8 +118,7 @@ function AuditRow({
       <tr>
         <td style={{ whiteSpace: "nowrap" }}>{fmtTime(entry.created_at)}</td>
         <td>
-          {entry.actor_type}
-          <span className="muted">:{entry.actor_id}</span>
+          <AuditActor entry={entry} />
         </td>
         <td>{entry.action}</td>
         <td>

@@ -37,9 +37,15 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type entryJSON struct {
-		ID         uuid.UUID       `json:"id"`
-		ActorType  string          `json:"actor_type"`
-		ActorID    *uuid.UUID      `json:"actor_id"`
+		ID        uuid.UUID  `json:"id"`
+		ActorType string     `json:"actor_type"`
+		ActorID   *uuid.UUID `json:"actor_id"`
+		// ActorName is the user's email, the API token's name or the
+		// device's hostname; "" when the actor is gone or is the system.
+		ActorName string `json:"actor_name"`
+		// Via is how a user acted, e.g. "assistant" when the AI assistant
+		// made the change on their behalf; "" for direct actions.
+		Via        string          `json:"via"`
 		Action     string          `json:"action"`
 		TargetType *string         `json:"target_type"`
 		TargetID   *uuid.UUID      `json:"target_id"`
@@ -56,9 +62,23 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		names, err := store.AuditActorNames(ctx, tx, entries)
+		if err != nil {
+			return err
+		}
 		for _, e := range entries {
-			out = append(out, entryJSON{e.ID, e.ActorType, e.ActorID, e.Action,
-				e.TargetType, e.TargetID, e.IP, e.Details, e.CreatedAt})
+			j := entryJSON{ID: e.ID, ActorType: e.ActorType, ActorID: e.ActorID, Action: e.Action,
+				TargetType: e.TargetType, TargetID: e.TargetID, IP: e.IP, Details: e.Details, CreatedAt: e.CreatedAt}
+			if e.ActorID != nil {
+				j.ActorName = names[*e.ActorID]
+			}
+			var d struct {
+				Via string `json:"via"`
+			}
+			if json.Unmarshal(e.Details, &d) == nil {
+				j.Via = d.Via
+			}
+			out = append(out, j)
 		}
 		return nil
 	})

@@ -190,6 +190,11 @@ export interface AuditEntry {
   id: string;
   actor_type: string;
   actor_id: string;
+  // The user's email, API token's name or device's hostname; "" when the
+  // actor no longer exists or is the system.
+  actor_name: string;
+  // "assistant" when the AI assistant acted on the user's behalf.
+  via: string;
   action: string;
   target_type: string;
   target_id: string;

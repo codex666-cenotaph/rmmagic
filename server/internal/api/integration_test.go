@@ -215,7 +215,15 @@ func TestAPIIntegration(t *testing.T) {
 	entries := alpha.get(t, "/api/v1/audit?limit=200", 200)["entries"].([]any)
 	actions := map[string]bool{}
 	for _, e := range entries {
-		actions[e.(map[string]any)["action"].(string)] = true
+		m := e.(map[string]any)
+		actions[m["action"].(string)] = true
+		// User actors resolve to their email, API tokens to their name.
+		if m["actor_type"] == "user" && m["actor_name"] == "" {
+			t.Errorf("audit entry %v has no actor_name for its user", m["action"])
+		}
+		if m["actor_type"] == "api_token" && m["actor_name"] == "" {
+			t.Errorf("audit entry %v has no actor_name for its token", m["action"])
+		}
 	}
 	for _, want := range []string{"user.login", "customer.create", "site.create",
 		"api_token.create", "api_token.revoke", "user.mfa_enabled", "role_assignment.create"} {

@@ -62,6 +62,11 @@ func testAssistantWritesFlow(t *testing.T, srv *Server, baseURL string, alpha *c
 		if d, _ := m["details"].(map[string]any); d["via"] != "assistant" {
 			t.Errorf("audit details should mark via=assistant: %v", m["details"])
 		}
+		// The API surfaces both, so the audit page can say "AI assistant
+		// for owner@alpha.test" instead of a bare user ID.
+		if m["via"] != "assistant" || m["actor_name"] != "owner@alpha.test" {
+			t.Errorf("audit entry via=%v actor_name=%v, want assistant / owner@alpha.test", m["via"], m["actor_name"])
+		}
 		if ip, _ := m["ip"].(string); ip != "192.0.2.10" && ip != "192.0.2.10/32" {
 			t.Errorf("audit ip = %v, want the user's IP", m["ip"])
 		}

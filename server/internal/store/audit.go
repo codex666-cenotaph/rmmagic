@@ -65,3 +65,43 @@ func deref(s *string) string {
 	}
 	return *s
 }
+
+// AuditActorNames resolves audit actor IDs to readable names: a user's
+// email, an API token's name, a device's hostname. IDs that no longer
+// resolve (deleted user or token) are absent from the map.
+func AuditActorNames(ctx context.Context, tx pgx.Tx, entries []AuditEntry) (map[uuid.UUID]string, error) {
+	ids := map[string][]uuid.UUID{}
+	for _, e := range entries {
+		if e.ActorID != nil {
+			ids[e.ActorType] = append(ids[e.ActorType], *e.ActorID)
+		}
+	}
+	out := map[uuid.UUID]string{}
+	for actorType, q := range map[string]string{
+		"user":      `SELECT id, email FROM users WHERE id = ANY($1)`,
+		"api_token": `SELECT id, name FROM api_tokens WHERE id = ANY($1)`,
+		"device":    `SELECT id, hostname FROM devices WHERE id = ANY($1)`,
+	} {
+		if len(ids[actorType]) == 0 {
+			continue
+		}
+		rows, err := tx.Query(ctx, q, ids[actorType])
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id uuid.UUID
+			var name string
+			if err := rows.Scan(&id, &name); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = name
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

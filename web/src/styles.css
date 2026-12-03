@@ -5493,3 +5493,18 @@ a.icon-btn:hover {
 .card-header > .icon-actions {
   margin-left: auto;
 }
+
+/* Audit log actor cell. */
+.audit-actor {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.badge.audit-ai {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.audit-for {
+  font-size: 12.5px;
+}
