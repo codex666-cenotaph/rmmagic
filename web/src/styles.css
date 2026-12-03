@@ -5417,3 +5417,18 @@ table.scripts-table tr.group-row:hover {
     margin: -10px -12px -14px 0;
   }
 }
+
+/* Task / job output in a dialog: a terminal-style block, same as the Jobs page. */
+.output-pre {
+  max-height: 400px;
+  overflow: auto;
+  margin: 0 0 14px;
+  padding: 12px;
+  border-radius: 4px;
+  background: #111;
+  color: #eee;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

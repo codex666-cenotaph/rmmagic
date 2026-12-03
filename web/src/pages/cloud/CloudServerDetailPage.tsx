@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
-import { ErrorText, fmtRelative, fmtTime } from "../../components/ui";
+import { ErrorText, fmtRelative, fmtTime, Modal } from "../../components/ui";
 import { EditIcon, EraserIcon, PulseIcon, TrashIcon } from "../../components/icons";
 import { MetricCard } from "../DeviceDetailPage";
 import { ServerFormModal } from "./CloudServersPage";
@@ -20,7 +20,7 @@ import {
   useCloudTask,
 } from "./common";
 
-type Tab = "tenants" | "metrics" | "activity";
+type Tab = "tenants" | "metrics" | "log";
 
 function Meta({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
@@ -182,7 +182,7 @@ export function CloudServerDetailPage() {
       </div>
 
       <div className="tabs" role="tablist">
-        {(["tenants", "metrics", "activity"] as Tab[]).map((t) => (
+        {(["tenants", "metrics", "log"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -198,7 +198,7 @@ export function CloudServerDetailPage() {
 
       {tab === "tenants" && <ServerTenants serverId={s.id} />}
       {tab === "metrics" && <ServerMetrics server={s} diskPct={diskPct} />}
-      {tab === "activity" && <ServerActivity serverId={s.id} />}
+      {tab === "log" && <ServerLog serverId={s.id} />}
 
       {editing && (
         <ServerFormModal
@@ -327,20 +327,15 @@ function ServerMetrics({ server, diskPct }: { server: api.CloudServer; diskPct: 
   );
 }
 
-function ServerActivity({ serverId }: { serverId: string }) {
+function ServerLog({ serverId }: { serverId: string }) {
   const [includeHealth, setIncludeHealth] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<api.CloudTask | null>(null);
   const tasks = useQuery({
     queryKey: ["cloud-server-tasks", serverId, includeHealth],
     queryFn: () => api.listCloudServerTasks(serverId, includeHealth),
     refetchInterval: 5_000,
   });
-  const detail = useQuery({
-    queryKey: ["cloud-task", open],
-    queryFn: () => api.getCloudTask(open!),
-    enabled: !!open,
-  });
-  if (tasks.isLoading) return <p>Loading activity…</p>;
+  if (tasks.isLoading) return <p>Loading log…</p>;
   if (tasks.error) return <ErrorText error={tasks.error} />;
   const list = tasks.data?.tasks ?? [];
   return (
@@ -367,7 +362,7 @@ function ServerActivity({ serverId }: { serverId: string }) {
                 <th>Status</th>
                 <th>Queued</th>
                 <th>Finished</th>
-                <th />
+                <th>Output</th>
               </tr>
             </thead>
             <tbody>
@@ -380,12 +375,8 @@ function ServerActivity({ serverId }: { serverId: string }) {
                   <td className="muted">{fmtTime(t.created_at)}</td>
                   <td className="muted">{fmtTime(t.finished_at)}</td>
                   <td>
-                    <button
-                      type="button"
-                      className="link"
-                      onClick={() => setOpen(open === t.id ? null : t.id)}
-                    >
-                      {open === t.id ? "Hide output" : "Output"}
+                    <button type="button" className="btn-sm" onClick={() => setOpen(t)}>
+                      View
                     </button>
                   </td>
                 </tr>
@@ -394,21 +385,39 @@ function ServerActivity({ serverId }: { serverId: string }) {
           </table>
         </div>
       )}
-      {open && (
-        <div className="panel">
-          <h2>Output</h2>
-          {detail.isLoading ? (
-            <p className="muted">Loading…</p>
-          ) : (
-            <pre className="details" style={{ maxHeight: 420, overflow: "auto" }}>
-              {detail.data?.output ||
-                (detail.data && ["pending", "sent", "running"].includes(detail.data.status)
-                  ? "Waiting for the agent…"
-                  : "No output.")}
-            </pre>
-          )}
-        </div>
-      )}
+      {open && <TaskOutputDialog task={open} onClose={() => setOpen(null)} />}
     </>
+  );
+}
+
+const TASK_ACTIVE = ["pending", "sent", "running"];
+
+/** A task's output in a dialog, like a job's on the Jobs page. Polls while the task runs. */
+function TaskOutputDialog({ task, onClose }: { task: api.CloudTask; onClose: () => void }) {
+  const detail = useQuery({
+    queryKey: ["cloud-task", task.id],
+    queryFn: () => api.getCloudTask(task.id),
+    refetchInterval: (q) => (q.state.data && !TASK_ACTIVE.includes(q.state.data.status) ? false : 3_000),
+  });
+  const t = detail.data ?? task;
+  return (
+    <Modal title={`${ACTION_LABEL[t.action]} · ${fmtTime(t.created_at)}`} onClose={onClose}>
+      <p>
+        <TaskStatusBadge status={t.status} />{" "}
+        {t.exit_code != null && <span className="muted">exit code {t.exit_code}</span>}
+      </p>
+      {detail.isLoading && <p>Loading output…</p>}
+      <ErrorText error={detail.error} />
+      {detail.data && (
+        <pre className="output-pre">
+          {detail.data.output || (TASK_ACTIVE.includes(detail.data.status) ? "Waiting for the agent…" : "(no output)")}
+        </pre>
+      )}
+      <div className="row-actions">
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
   );
 }
