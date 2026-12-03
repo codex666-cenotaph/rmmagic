@@ -191,6 +191,9 @@ func scriptProps() map[string]any {
 		"description": strProp("What the script does (optional)."),
 		"category": strProp("Category to group the script under, e.g. Diagnostics, Maintenance, Health checks, " +
 			"Docker (optional; reuse an existing category from list_scripts where it fits). Omitted on update keeps it."),
+		"tags": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+			"description": "Tags for filtering the script list, e.g. [\"windows\", \"cleanup\"]: lower-case a-z, 0-9, - or _ " +
+				"(optional; reuse existing tags from list_scripts where they fit). Omitted on update keeps them."},
 		"language": map[string]any{"type": "string", "enum": []string{"bash", "powershell", "python", "batch"},
 			"description": "Interpreter: bash, powershell, python or batch."},
 		"body": strProp("Full script source."),
@@ -228,6 +231,12 @@ func scriptToolBody(a map[string]any) ([]byte, error) {
 	}
 	if v, ok := a["category"].(string); ok {
 		body["category"] = v
+	}
+	if v, ok := a["tags"]; ok && v != nil {
+		if _, isArr := v.([]any); !isArr {
+			return nil, fmt.Errorf("tags must be an array")
+		}
+		body["tags"] = v
 	}
 	return json.Marshal(body)
 }

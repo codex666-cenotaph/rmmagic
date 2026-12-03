@@ -5554,3 +5554,68 @@ a.icon-btn:hover {
 .audit-for {
   font-size: 12.5px;
 }
+
+/* Scripts: tag editor (chips + free input in one box) and clickable tag
+   chips in the list that filter on that tag. */
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.field-hint {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.tag-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: text;
+}
+
+.tag-input:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.tag-input input {
+  flex: 1;
+  min-width: 120px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+.tag-input input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+button.tag-filter-chip {
+  min-height: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+button.tag-filter-chip:hover:not(:disabled),
+button.tag-filter-chip.on {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: transparent;
+}
+
+.tag-input input::-webkit-calendar-picker-indicator {
+  display: none !important;
+}

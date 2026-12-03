@@ -254,7 +254,7 @@ func (s *Server) handleDeviceStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"samples": samples})
 }
 
-const maxTagsPerDevice = 20
+const maxTags = 20
 
 // tagPattern keeps tags to a predictable, URL/label-safe shape so they
 // can be matched exactly by tag-scoped policies and shown in the UI.
@@ -279,8 +279,8 @@ func normalizeTags(in []string) ([]string, string) {
 		seen[t] = true
 		out = append(out, t)
 	}
-	if len(out) > maxTagsPerDevice {
-		return nil, "a device may carry at most 20 tags"
+	if len(out) > maxTags {
+		return nil, "at most 20 tags are allowed"
 	}
 	sort.Strings(out)
 	return out, ""

@@ -347,3 +347,37 @@ func testScriptCategory(t *testing.T, alpha *client) {
 		"name": "x", "category": strings.Repeat("c", 61), "language": "bash", "body": "true",
 	}, 400)
 }
+
+// testScriptTags: tags are normalized on create, kept when an update
+// omits them, replaced when sent, and invalid ones are refused.
+func testScriptTags(t *testing.T, alpha *client) {
+	t.Helper()
+	tagsOf := func(id string) string {
+		raw, _ := json.Marshal(alpha.get(t, "/api/v1/scripts/"+id, 200)["tags"])
+		return string(raw)
+	}
+	id := alpha.post(t, "/api/v1/scripts", obj{
+		"name": "Clean temp", "tags": []string{" Windows ", "cleanup", "windows"}, "language": "powershell", "body": "Remove-Item $env:TEMP\\* -Recurse",
+	}, 201)["id"].(string)
+	if got := tagsOf(id); got != `["cleanup","windows"]` {
+		t.Fatalf("tags on create = %s", got)
+	}
+	alpha.req(t, "PATCH", "/api/v1/scripts/"+id, obj{"name": "Clean temp", "language": "powershell", "body": "exit 0"}, 200)
+	if got := tagsOf(id); got != `["cleanup","windows"]` {
+		t.Fatalf("tags should be kept when omitted, got %s", got)
+	}
+	alpha.req(t, "PATCH", "/api/v1/scripts/"+id, obj{"name": "Clean temp", "tags": []string{"disk"}, "language": "powershell", "body": "exit 0"}, 200)
+	if got := tagsOf(id); got != `["disk"]` {
+		t.Fatalf("tags not replaced: %s", got)
+	}
+	alpha.req(t, "PATCH", "/api/v1/scripts/"+id, obj{"name": "Clean temp", "tags": []string{}, "language": "powershell", "body": "exit 0"}, 200)
+	if got := tagsOf(id); got != `[]` {
+		t.Fatalf("tags not cleared: %s", got)
+	}
+	alpha.post(t, "/api/v1/scripts", obj{"name": "x", "tags": []string{"no spaces!"}, "language": "bash", "body": "true"}, 400)
+	// A script created without tags lists them as an empty array.
+	plain := alpha.post(t, "/api/v1/scripts", obj{"name": "plain", "language": "bash", "body": "true"}, 201)["id"].(string)
+	if got := tagsOf(plain); got != `[]` {
+		t.Fatalf("untagged script tags = %s", got)
+	}
+}

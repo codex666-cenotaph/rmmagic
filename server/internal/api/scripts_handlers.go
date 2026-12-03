@@ -21,6 +21,7 @@ type scriptJSON struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Category    string          `json:"category"`
+	Tags        []string        `json:"tags"`
 	Language    string          `json:"language"`
 	Body        string          `json:"body"`
 	Parameters  json.RawMessage `json:"parameters"`
@@ -38,6 +39,10 @@ func toScriptJSON(s store.Script) scriptJSON {
 	if params == nil {
 		params = json.RawMessage("[]")
 	}
+	tags := s.Tags
+	if tags == nil {
+		tags = []string{}
+	}
 	var clearedAt *string
 	if s.AIClearedAt != nil {
 		t := s.AIClearedAt.UTC().Format("2006-01-02T15:04:05Z")
@@ -51,6 +56,7 @@ func toScriptJSON(s store.Script) scriptJSON {
 		Name:        s.Name,
 		Description: s.Description,
 		Category:    s.Category,
+		Tags:        tags,
 		Language:    s.Language,
 		Body:        s.Body,
 		Parameters:  params,
@@ -107,6 +113,8 @@ type scriptBody struct {
 	Description string `json:"description"`
 	// Category groups scripts in the dashboard; nil on update keeps it.
 	Category   *string         `json:"category"`
+	// Tags filter the script list; nil on update keeps them.
+	Tags       *[]string       `json:"tags"`
 	Language   string          `json:"language"`
 	Body       string          `json:"body"`
 	Parameters json.RawMessage `json:"parameters"`
@@ -122,6 +130,13 @@ func (b *scriptBody) validate() string {
 			return "category must be at most 60 characters"
 		}
 		b.Category = &c
+	}
+	if b.Tags != nil {
+		tags, msg := normalizeTags(*b.Tags)
+		if msg != "" {
+			return msg
+		}
+		b.Tags = &tags
 	}
 	if !validLanguages[b.Language] {
 		return "language must be bash, powershell, python, or batch"
@@ -139,6 +154,14 @@ func (b *scriptBody) validate() string {
 	return ""
 }
 
+// tags is the validated tag list, or nil when the request sent none.
+func (b *scriptBody) tags() []string {
+	if b.Tags == nil {
+		return nil
+	}
+	return *b.Tags
+}
+
 func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
@@ -154,7 +177,7 @@ func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
 		id, err = store.CreateScript(ctx, tx, p.TenantID, p.UserID,
-			req.Name, req.Description, strOrEmpty(req.Category), req.Language, req.Body, req.Parameters)
+			req.Name, req.Description, strOrEmpty(req.Category), req.tags(), req.Language, req.Body, req.Parameters)
 		if err != nil {
 			return err
 		}
@@ -184,7 +207,7 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		if err := store.UpdateScript(ctx, tx, id,
-			req.Name, req.Description, req.Category, req.Language, req.Body, req.Parameters); err != nil {
+			req.Name, req.Description, req.Category, req.tags(), req.Language, req.Body, req.Parameters); err != nil {
 			return err
 		}
 		return recordAudit(ctx, tx, "script.update", "script", id, map[string]any{"name": req.Name})

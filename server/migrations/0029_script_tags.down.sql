@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS scripts_tags_idx;
+ALTER TABLE scripts DROP COLUMN IF EXISTS tags;

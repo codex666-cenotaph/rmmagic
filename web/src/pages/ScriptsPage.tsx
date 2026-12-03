@@ -71,6 +71,7 @@ export function ScriptsPage() {
   const [reviewing, setReviewing] = useState<api.Script | null>(null);
   const [query, setQuery] = useState("");
   const [osFilter, setOsFilter] = useState<"all" | ScriptOS>("all");
+  const [tagFilter, setTagFilter] = useState("");
 
   const revokeMut = useMutation({
     mutationFn: (id: string) => api.setScriptAIClearance(id, false),
@@ -92,15 +93,22 @@ export function ScriptsPage() {
   const categories = Array.from(
     new Set(all.map((s) => s.category).filter((c): c is string => !!c)),
   ).sort((a, b) => a.localeCompare(b));
+  // Every tag in use, with how many scripts carry it, for the filter.
+  const tagCounts = new Map<string, number>();
+  for (const s of all) for (const t of s.tags ?? []) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+  const allTags = [...tagCounts.keys()].sort((a, b) => a.localeCompare(b));
   const q = query.trim().toLowerCase();
   const visible = all.filter(
     (s) =>
       (osFilter === "all" || scriptOS(s.language) === osFilter) &&
+      (!tagFilter || (s.tags ?? []).includes(tagFilter)) &&
       (!q ||
         s.name.toLowerCase().includes(q) ||
         s.description.toLowerCase().includes(q) ||
-        (s.category ?? "").toLowerCase().includes(q)),
+        (s.category ?? "").toLowerCase().includes(q) ||
+        (s.tags ?? []).some((t) => t.includes(q))),
   );
+  const filtered = !!(q || tagFilter || osFilter !== "all");
   const groups = groupScripts(visible);
 
   return (
@@ -124,7 +132,7 @@ export function ScriptsPage() {
             <input
               type="search"
               className="filter-input"
-              placeholder="Search name, description, category…"
+              placeholder="Search name, description, category, tag…"
               aria-label="Filter scripts"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -142,6 +150,35 @@ export function ScriptsPage() {
                 </button>
               ))}
             </div>
+            {(allTags.length > 0 || tagFilter) && (
+              <select
+                className="filter-select"
+                aria-label="Tag"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+              >
+                <option value="">All tags ({allTags.length})</option>
+                {tagFilter && !tagCounts.has(tagFilter) && <option value={tagFilter}>{tagFilter} (0)</option>}
+                {allTags.map((t) => (
+                  <option key={t} value={t}>
+                    {t} ({tagCounts.get(t)})
+                  </option>
+                ))}
+              </select>
+            )}
+            {filtered && (
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setQuery("");
+                  setTagFilter("");
+                  setOsFilter("all");
+                }}
+              >
+                Clear filters
+              </button>
+            )}
             <span className="muted toolbar-count">
               {visible.length === all.length ? `${all.length} scripts` : `${visible.length} of ${all.length}`}
             </span>
@@ -178,6 +215,22 @@ export function ScriptsPage() {
                             </span>
                           )}
                         </span>
+                        {(s.tags ?? []).length > 0 && (
+                          <span className="tag-row inline">
+                            {s.tags.map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                className={`badge badge-sm tag-filter-chip${tagFilter === t ? " on" : ""}`}
+                                title={tagFilter === t ? "Clear tag filter" : `Show only scripts tagged "${t}"`}
+                                aria-pressed={tagFilter === t}
+                                onClick={() => setTagFilter(tagFilter === t ? "" : t)}
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </span>
+                        )}
                       </td>
                       <td className="muted">{OS_LABELS[scriptOS(s.language)]}</td>
                       <td className="mono">{s.language}</td>
@@ -291,6 +344,7 @@ export function ScriptsPage() {
         <ScriptEditorDialog
           script={editing === "new" ? null : editing}
           categories={categories}
+          allTags={allTags}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -316,17 +370,21 @@ export function ScriptsPage() {
 function ScriptEditorDialog({
   script,
   categories,
+  allTags,
   onClose,
   onSaved,
 }: {
   script: api.Script | null;
   categories: string[];
+  allTags: string[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [name, setName] = useState(script?.name ?? "");
   const [description, setDescription] = useState(script?.description ?? "");
   const [category, setCategory] = useState(script?.category ?? "");
+  const [tags, setTags] = useState<string[]>(script?.tags ?? []);
+  const [tagInput, setTagInput] = useState("");
   const [language, setLanguage] = useState<api.ScriptLanguage>(script?.language ?? "bash");
   const [body, setBody] = useState(script?.body ?? "");
   // Parameter definitions are edited as JSON; a structured editor can
@@ -342,6 +400,8 @@ function ScriptEditorDialog({
         name: name.trim(),
         description,
         category: category.trim(),
+        // A tag still in the input box counts too.
+        tags: addTags(tags, tagInput),
         language,
         body,
         parameters,
@@ -391,6 +451,63 @@ function ScriptEditorDialog({
             ))}
           </datalist>
         </label>
+        <div className="field">
+          <span id="script-tags-label">Tags</span>
+          <div className="tag-input" onClick={(e) => (e.currentTarget.querySelector("input") as HTMLInputElement)?.focus()}>
+            {tags.map((t) => (
+              <span key={t} className="badge">
+                {t}
+                <button
+                  type="button"
+                  className="tag-remove"
+                  aria-label={`Remove tag ${t}`}
+                  onClick={() => setTags(tags.filter((x) => x !== t))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <input
+              aria-labelledby="script-tags-label"
+              value={tagInput}
+              list="script-tag-options"
+              maxLength={32}
+              placeholder={tags.length ? "" : "e.g. windows, cleanup, network"}
+              onChange={(e) => {
+                const v = e.target.value;
+                // Typing a comma or space finishes a tag; picking one
+                // from the suggestions adds it straight away.
+                if (/[,\s]/.test(v) || allTags.includes(v.trim().toLowerCase())) {
+                  setTags(addTags(tags, v));
+                  setTagInput("");
+                } else setTagInput(v);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && tagInput.trim()) {
+                  e.preventDefault();
+                  setTags(addTags(tags, tagInput));
+                  setTagInput("");
+                } else if (e.key === "Backspace" && !tagInput && tags.length) {
+                  setTags(tags.slice(0, -1));
+                }
+              }}
+              onBlur={() => {
+                if (tagInput.trim()) {
+                  setTags(addTags(tags, tagInput));
+                  setTagInput("");
+                }
+              }}
+            />
+          </div>
+          <datalist id="script-tag-options">
+            {allTags
+              .filter((t) => !tags.includes(t))
+              .map((t) => (
+                <option key={t} value={t} />
+              ))}
+          </datalist>
+          <span className="muted field-hint">Lower-case letters, digits, - and _. Press Enter or comma to add.</span>
+        </div>
         <label>
           Language
           <select
@@ -445,6 +562,17 @@ function ScriptEditorDialog({
       </form>
     </Modal>
   );
+}
+
+// addTags merges comma/space separated tags from text into list,
+// lower-cased and de-duplicated (the server validates the shape).
+function addTags(list: string[], text: string): string[] {
+  const out = [...list];
+  for (const raw of text.split(/[,\s]+/)) {
+    const t = raw.trim().toLowerCase();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
 }
 
 // AIClearanceDialog shows the full script for review before a person

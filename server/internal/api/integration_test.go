@@ -246,6 +246,7 @@ func TestAPIIntegration(t *testing.T) {
 	testScriptsFlow(t, ts.URL, alpha, beta, siteID)
 	testAssistantWritesFlow(t, srv, ts.URL, alpha, me)
 	testScriptCategory(t, alpha)
+	testScriptTags(t, alpha)
 	testAssistantHistoryFlow(t, srv, ts.URL, alpha, beta)
 	testAssistantSurvivesRefresh(t, srv, ts.URL, alpha)
 	testAssistantCustomPrompt(t, srv, alpha)

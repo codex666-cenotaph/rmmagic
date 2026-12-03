@@ -459,6 +459,8 @@ export interface Script {
   description: string;
   // Free-text group shown on the Scripts page ("" = uncategorized).
   category: string;
+  // Lower-case labels used to filter the Scripts page.
+  tags: string[];
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
@@ -571,6 +573,7 @@ export const createScript = (body: {
   name: string;
   description: string;
   category?: string;
+  tags?: string[];
   language: ScriptLanguage;
   body: string;
   parameters: ScriptParameterDef[];
@@ -582,6 +585,7 @@ export const updateScript = (
     name: string;
     description: string;
     category?: string;
+    tags?: string[];
     language: ScriptLanguage;
     body: string;
     parameters: ScriptParameterDef[];
