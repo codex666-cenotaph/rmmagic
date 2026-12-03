@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
-import { ErrorText, fmtRelative, fmtTime, Modal } from "../../components/ui";
+import { ErrorText, fmtRelative, fmtTime, Modal, Pagination, usePageSize } from "../../components/ui";
 import { EditIcon, EraserIcon, PulseIcon, TrashIcon } from "../../components/icons";
 import { MetricCard } from "../DeviceDetailPage";
 import { ServerFormModal } from "./CloudServersPage";
@@ -330,6 +330,8 @@ function ServerMetrics({ server, diskPct }: { server: api.CloudServer; diskPct: 
 function ServerLog({ serverId }: { serverId: string }) {
   const [includeHealth, setIncludeHealth] = useState(false);
   const [open, setOpen] = useState<api.CloudTask | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = usePageSize("cloud-server-log", 25);
   const tasks = useQuery({
     queryKey: ["cloud-server-tasks", serverId, includeHealth],
     queryFn: () => api.listCloudServerTasks(serverId, includeHealth),
@@ -338,11 +340,21 @@ function ServerLog({ serverId }: { serverId: string }) {
   if (tasks.isLoading) return <p>Loading log…</p>;
   if (tasks.error) return <ErrorText error={tasks.error} />;
   const list = tasks.data?.tasks ?? [];
+  const lastPage = Math.max(0, Math.ceil(list.length / pageSize) - 1);
+  const cur = Math.min(page, lastPage);
+  const rows = list.slice(cur * pageSize, (cur + 1) * pageSize);
   return (
     <>
       <div className="toolbar">
         <label className="check-label">
-          <input type="checkbox" checked={includeHealth} onChange={(e) => setIncludeHealth(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={includeHealth}
+            onChange={(e) => {
+              setIncludeHealth(e.target.checked);
+              setPage(0);
+            }}
+          />
           Show health sweeps
         </label>
         <span className="muted toolbar-count">Tasks run by this server's RMM agent</span>
@@ -366,7 +378,7 @@ function ServerLog({ serverId }: { serverId: string }) {
               </tr>
             </thead>
             <tbody>
-              {list.map((t) => (
+              {rows.map((t) => (
                 <tr key={t.id}>
                   <td>{ACTION_LABEL[t.action]}</td>
                   <td>
@@ -384,6 +396,19 @@ function ServerLog({ serverId }: { serverId: string }) {
             </tbody>
           </table>
         </div>
+      )}
+      {list.length > 0 && (
+        <Pagination
+          page={cur}
+          pageSize={pageSize}
+          total={list.length}
+          noun="tasks"
+          onPage={setPage}
+          onPageSize={(n) => {
+            setPageSize(n);
+            setPage(0);
+          }}
+        />
       )}
       {open && <TaskOutputDialog task={open} onClose={() => setOpen(null)} />}
     </>

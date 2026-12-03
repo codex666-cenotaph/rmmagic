@@ -31,7 +31,9 @@ export function DeviceLogTab({ deviceId }: { deviceId: string }) {
         </p>
       </div>
     );
-  const rows = list.slice(page * pageSize, (page + 1) * pageSize);
+  const lastPage = Math.max(0, Math.ceil(list.length / pageSize) - 1);
+  const cur = Math.min(page, lastPage);
+  const rows = list.slice(cur * pageSize, (cur + 1) * pageSize);
   return (
     <>
       <div className="card table-card">
@@ -73,7 +75,7 @@ export function DeviceLogTab({ deviceId }: { deviceId: string }) {
         </table>
       </div>
       <Pagination
-        page={page}
+        page={cur}
         pageSize={pageSize}
         total={list.length}
         noun="jobs"

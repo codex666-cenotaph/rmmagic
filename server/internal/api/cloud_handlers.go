@@ -897,7 +897,7 @@ func (s *Server) handleListCloudServerTasks(w http.ResponseWriter, r *http.Reque
 		if _, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudRead, id); err != nil {
 			return err
 		}
-		tasks, err := store.ListCloudTasks(ctx, tx, id, includeHealth, 50)
+		tasks, err := store.ListCloudTasks(ctx, tx, id, includeHealth, 200)
 		if err != nil {
 			return err
 		}

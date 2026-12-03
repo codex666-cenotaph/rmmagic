@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
-import { ErrorText, Modal, PageHeader, fmtRelative } from "../components/ui";
+import { ErrorText, Modal, PageHeader, Pagination, fmtRelative, usePageSize } from "../components/ui";
 
 const STATUS_CLASS: Record<api.JobStatus, string> = {
   pending: "",
@@ -37,12 +37,18 @@ export function JobsPage() {
     refetchInterval: 5_000,
   });
   const [outputJob, setOutputJob] = useState<api.Job | null>(null);
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = usePageSize("jobs", 50);
 
   if (jobs.isLoading) return <p>Loading jobs…</p>;
   if (jobs.error)
     return <p className="error">Failed to load jobs: {(jobs.error as Error).message}</p>;
 
   const list = jobs.data?.jobs ?? [];
+  // The list refreshes every 5s; stay on a page that still exists.
+  const lastPage = Math.max(0, Math.ceil(list.length / pageSize) - 1);
+  const cur = Math.min(page, lastPage);
+  const rows = list.slice(cur * pageSize, (cur + 1) * pageSize);
 
   return (
     <div>
@@ -61,7 +67,7 @@ export function JobsPage() {
           </tr>
         </thead>
         <tbody>
-          {list.map((j) => (
+          {rows.map((j) => (
             <tr key={j.id}>
               <td>{jobLabel(j)}</td>
               <td>{j.hostname}</td>
@@ -82,6 +88,22 @@ export function JobsPage() {
           ))}
         </tbody>
       </table>
+      {list.length > 0 && (
+        <Pagination
+          page={cur}
+          pageSize={pageSize}
+          total={list.length}
+          noun="jobs"
+          onPage={(p) => {
+            setPage(p);
+            window.scrollTo({ top: 0 });
+          }}
+          onPageSize={(n) => {
+            setPageSize(n);
+            setPage(0);
+          }}
+        />
+      )}
       {outputJob && <JobOutputDialog job={outputJob} onClose={() => setOutputJob(null)} />}
     </div>
   );
