@@ -5432,3 +5432,46 @@ table.scripts-table tr.group-row:hover {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Resizable output dialogs: drag the bottom-right corner, or maximize.
+   The output block fills whatever height the dialog gets. */
+.modal.modal-resizable {
+  width: 760px;
+  height: min(560px, calc(90vh - 16px));
+  min-width: min(360px, calc(100vw - 32px));
+  min-height: 260px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(90vh - 16px);
+  resize: both;
+  overflow: hidden;
+}
+.modal.modal-resizable.maximized {
+  position: fixed;
+  inset: 16px;
+  width: auto !important;
+  height: auto !important;
+  max-width: none;
+  max-height: none;
+  resize: none;
+  animation: none;
+}
+.modal-resizable .modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.modal-resizable .modal-body > * {
+  flex-shrink: 0;
+}
+.modal-resizable .modal-body > .output-pre {
+  flex: 1 1 auto;
+  min-height: 80px;
+  max-height: none;
+}

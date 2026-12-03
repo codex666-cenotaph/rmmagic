@@ -401,7 +401,7 @@ function TaskOutputDialog({ task, onClose }: { task: api.CloudTask; onClose: () 
   });
   const t = detail.data ?? task;
   return (
-    <Modal title={`${ACTION_LABEL[t.action]} · ${fmtTime(t.created_at)}`} onClose={onClose}>
+    <Modal title={`${ACTION_LABEL[t.action]} · ${fmtTime(t.created_at)}`} onClose={onClose} resizable>
       <p>
         <TaskStatusBadge status={t.status} />{" "}
         {t.exit_code != null && <span className="muted">exit code {t.exit_code}</span>}

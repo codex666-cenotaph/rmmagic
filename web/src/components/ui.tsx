@@ -73,26 +73,50 @@ export function Modal({
   title,
   onClose,
   children,
+  resizable = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** Output dialogs: drag the corner to resize, or maximize to fill the window. */
+  resizable?: boolean;
 }) {
+  const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  const cls = `modal${resizable ? " modal-resizable" : ""}${resizable && maximized ? " maximized" : ""}`;
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div className={cls} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
+          <div className="modal-head-actions">
+            {resizable && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setMaximized((m) => !m)}
+                aria-label={maximized ? "Restore size" : "Maximize"}
+                title={maximized ? "Restore size" : "Maximize"}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  {maximized ? (
+                    <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" />
+                  ) : (
+                    <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                  )}
+                </svg>
+              </button>
+            )}
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div className="modal-body">{children}</div>
       </div>

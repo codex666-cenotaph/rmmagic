@@ -94,7 +94,7 @@ function JobOutputDialog({ job, onClose }: { job: api.Job; onClose: () => void }
   });
 
   return (
-    <Modal title={`${jobLabel(job)} on ${job.hostname}`} onClose={onClose}>
+    <Modal title={`${jobLabel(job)} on ${job.hostname}`} onClose={onClose} resizable>
       <p>
         <JobStatusBadge status={job.status} />{" "}
         {output.data?.exit_code != null && (
@@ -104,16 +104,7 @@ function JobOutputDialog({ job, onClose }: { job: api.Job; onClose: () => void }
       {output.isLoading && <p>Loading output…</p>}
       <ErrorText error={output.error} />
       {output.data && (
-        <pre
-          style={{
-            maxHeight: 400,
-            overflow: "auto",
-            background: "#111",
-            color: "#eee",
-            padding: 12,
-            borderRadius: 4,
-          }}
-        >
+        <pre className="output-pre">
           {output.data.output || "(no output)"}
         </pre>
       )}
