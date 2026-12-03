@@ -600,6 +600,8 @@ label:has(> input[type="radio"]:first-child) {
   border-color: var(--border-soft);
   box-shadow: none;
   font-weight: 400;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .search-trigger:hover:not(:disabled) {
@@ -612,6 +614,7 @@ label:has(> input[type="radio"]:first-child) {
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-actions {
@@ -619,6 +622,49 @@ label:has(> input[type="radio"]:first-child) {
   align-items: center;
   gap: 6px;
   padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.app-tabs {
+  flex-shrink: 0;
+}
+
+/* Between desktop and the mobile layout the top bar gets crowded: drop
+   the extras step by step so the search box keeps a usable width and
+   never runs under the tabs or the buttons. */
+@media (max-width: 1280px) {
+  .who-email,
+  .user-trigger svg {
+    display: none;
+  }
+  .topbar-brand {
+    min-width: 0;
+  }
+  .tenant-name {
+    max-width: 140px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .search-trigger kbd,
+  .ask-ai-text,
+  .who-divider {
+    display: none;
+  }
+  .app-tabs a {
+    padding: 0 12px;
+  }
+}
+
+@media (max-width: 960px) {
+  .app-tabs .tab-label,
+  .topbar-brand .tenant-name,
+  .topbar-brand .tenant-status {
+    display: none;
+  }
+  .topbar-center {
+    padding: 0 8px;
+  }
 }
 
 .ask-ai {
