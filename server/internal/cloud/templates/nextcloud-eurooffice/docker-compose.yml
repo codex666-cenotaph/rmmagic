@@ -6,6 +6,8 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD_FILE: /run/secrets/db_root_password
       MARIADB_DATABASE: nextcloud
+      # After an image upgrade, run mariadb-upgrade on the existing data.
+      MARIADB_AUTO_UPGRADE: "1"
       MARIADB_USER: nextcloud
       MARIADB_PASSWORD_FILE: /run/secrets/db_password
     secrets: [db_password, db_root_password]

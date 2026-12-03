@@ -70,13 +70,41 @@ type TemplatePort struct {
 	HealthPath string `json:"health_path,omitempty"`
 }
 
-// TemplateSpec is the deployable part of a template.
+// TemplateSpec is the deployable part of a template. A tenant keeps the
+// spec of its last successful deploy (cloud_tenants.spec).
 type TemplateSpec struct {
-	Compose     string         `json:"compose"`
-	PostInstall string         `json:"post_install"`
+	Compose string `json:"compose"`
+	// Hooks: bash run as root in the tenant folder (all optional).
+	// PreStart runs after the images are pulled, before `up` (e.g. load a
+	// database dump a restore brought back); a failure aborts the deploy.
+	PreStart string `json:"pre_start"`
+	// PostInstall runs after `up` on every (re)deploy; a failure leaves
+	// the stack up with a warning.
+	PostInstall string `json:"post_install"`
+	// PreBackup runs before a snapshot of a running stack (e.g. dump the
+	// database into the tenant folder); PostBackup after it, always.
+	PreBackup  string `json:"pre_backup"`
+	PostBackup string `json:"post_backup"`
+	// BackupExcludes are folders left out of a running stack's snapshot
+	// (PreBackup made them consistent some other way, e.g. a dump). A
+	// restore recreates them empty.
+	BackupExcludes []string `json:"backup_excludes"`
+	// FreezeFirst are services a move stops before the rest of the stack.
+	FreezeFirst []string       `json:"freeze_first"`
 	Variables   []TemplateVar  `json:"variables"`
 	Ports       []TemplatePort `json:"ports"`
 	DataDirs    []string       `json:"data_dirs"`
+}
+
+// ImageKeys are the keys of the image variables, in template order.
+func (s TemplateSpec) ImageKeys() []string {
+	var out []string
+	for _, v := range s.Variables {
+		if v.Type == TypeImage {
+			out = append(out, v.Key)
+		}
+	}
+	return out
 }
 
 // Template is a library entry.
@@ -110,17 +138,22 @@ func (s TemplateSpec) PrimaryPort() (TemplatePort, bool) {
 // --- validation ---
 
 var (
+	ServiceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 	KeyRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,39}$`)
 	DataDirRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	HealthRe  = regexp.MustCompile(`^/[A-Za-z0-9._~/?&=%+-]*$`)
 )
 
 const (
-	maxComposeBytes     = 64 << 10
-	maxPostInstallBytes = 64 << 10
-	maxVars             = 50
-	maxPorts            = 20
-	maxDataDirs         = 30
+	// The deployed spec travels as one task parameter (an environment
+	// variable, at most 128 KiB on Linux once base64-encoded), so the
+	// compose file and hooks together stay well below that.
+	maxComposeBytes = 32 << 10
+	maxHookBytes    = 16 << 10
+	maxStackBytes   = 48 << 10
+	maxVars         = 50
+	maxPorts        = 20
+	maxDataDirs     = 30
 )
 
 // reservedKeys are set by the provision task itself, or would break the
@@ -168,18 +201,26 @@ func (t *Template) Validate() error {
 // Validate checks the deployable part of a template.
 func (s *TemplateSpec) Validate() error {
 	s.Compose = strings.ReplaceAll(s.Compose, "\r\n", "\n")
-	s.PostInstall = strings.ReplaceAll(s.PostInstall, "\r\n", "\n")
+	for _, h := range []*string{&s.PreStart, &s.PostInstall, &s.PreBackup, &s.PostBackup} {
+		*h = strings.ReplaceAll(*h, "\r\n", "\n")
+		if len(*h) > maxHookBytes {
+			return fmt.Errorf("hooks are limited to 16 KB each")
+		}
+		if strings.ContainsRune(*h, 0) {
+			return fmt.Errorf("hooks must be text")
+		}
+	}
 	if strings.TrimSpace(s.Compose) == "" {
 		return fmt.Errorf("the compose file is required")
 	}
 	if len(s.Compose) > maxComposeBytes {
-		return fmt.Errorf("the compose file is too large (max 64 KB)")
+		return fmt.Errorf("the compose file is too large (max 32 KB)")
+	}
+	if len(s.Compose)+len(s.PreStart)+len(s.PostInstall)+len(s.PreBackup)+len(s.PostBackup) > maxStackBytes {
+		return fmt.Errorf("the compose file and hooks together are limited to 48 KB")
 	}
 	if !strings.Contains(s.Compose, "services:") {
 		return fmt.Errorf("the compose file needs a services: section")
-	}
-	if len(s.PostInstall) > maxPostInstallBytes {
-		return fmt.Errorf("the post-install hook is too large (max 64 KB)")
 	}
 	if strings.ContainsRune(s.Compose+s.PostInstall, 0) {
 		return fmt.Errorf("compose file and hook must be text")
@@ -195,6 +236,29 @@ func (s *TemplateSpec) Validate() error {
 	}
 	if s.DataDirs == nil {
 		s.DataDirs = []string{}
+	}
+	if s.BackupExcludes == nil {
+		s.BackupExcludes = []string{}
+	}
+	if s.FreezeFirst == nil {
+		s.FreezeFirst = []string{}
+	}
+	if len(s.BackupExcludes) > maxDataDirs || len(s.FreezeFirst) > maxDataDirs {
+		return fmt.Errorf("too many backup excludes or freeze services")
+	}
+	for i, d := range s.BackupExcludes {
+		d = strings.Trim(strings.TrimSpace(d), "/")
+		if !DataDirRe.MatchString(d) || strings.Contains(d, "..") || d == "secrets" || strings.HasPrefix(d, "secrets/") {
+			return fmt.Errorf("backup exclude %q must be a relative folder (letters, digits, . _ - /)", d)
+		}
+		s.BackupExcludes[i] = d
+	}
+	for i, svc := range s.FreezeFirst {
+		svc = strings.TrimSpace(svc)
+		if !ServiceRe.MatchString(svc) {
+			return fmt.Errorf("freeze-first service %q must be a compose service name", svc)
+		}
+		s.FreezeFirst[i] = svc
 	}
 	seen := map[string]bool{}
 	checkKey := func(k string) error {
@@ -413,15 +477,23 @@ func BuiltinByKey(key string) (Builtin, bool) {
 }
 
 func cloneTemplate(t Template) Template {
-	t.Variables = append([]TemplateVar(nil), t.Variables...)
-	t.Ports = append([]TemplatePort(nil), t.Ports...)
-	t.DataDirs = append([]string(nil), t.DataDirs...)
+	t.TemplateSpec = t.TemplateSpec.clone()
 	return t
 }
 
+func (s TemplateSpec) clone() TemplateSpec {
+	s.Variables = append([]TemplateVar{}, s.Variables...)
+	s.Ports = append([]TemplatePort{}, s.Ports...)
+	s.DataDirs = append([]string{}, s.DataDirs...)
+	s.BackupExcludes = append([]string{}, s.BackupExcludes...)
+	s.FreezeFirst = append([]string{}, s.FreezeFirst...)
+	return s
+}
+
 // Each built-in is a folder under templates/: template.json (metadata,
-// ports, variables, data_dirs), docker-compose.yml and an optional
-// post-install.sh.
+// ports, variables, data_dirs, backup_excludes, freeze_first),
+// docker-compose.yml and optional hooks pre-start.sh, post-install.sh,
+// pre-backup.sh and post-backup.sh.
 func mustLoadBuiltins() []Builtin {
 	dirs, err := fs.ReadDir(templateFS, "templates")
 	if err != nil {
@@ -446,8 +518,13 @@ func mustLoadBuiltins() []Builtin {
 			panic(err)
 		}
 		t.Compose = string(compose)
-		if hook, err := templateFS.ReadFile(path.Join(dir, "post-install.sh")); err == nil {
-			t.PostInstall = string(hook)
+		for file, dst := range map[string]*string{
+			"pre-start.sh": &t.PreStart, "post-install.sh": &t.PostInstall,
+			"pre-backup.sh": &t.PreBackup, "post-backup.sh": &t.PostBackup,
+		} {
+			if hook, err := templateFS.ReadFile(path.Join(dir, file)); err == nil {
+				*dst = string(hook)
+			}
 		}
 		if err := t.Validate(); err != nil {
 			panic(fmt.Errorf("built-in template %s: %w", d.Name(), err))

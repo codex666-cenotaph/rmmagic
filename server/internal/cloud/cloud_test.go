@@ -1,12 +1,14 @@
 package cloud
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -257,6 +259,178 @@ exec env -i PATH="$PATH" "$@"
 	}
 }
 
+func TestBackupDue(t *testing.T) {
+	two := 2
+	daily := store.BackupPolicy{IntervalHours: 24, RunAtHour: &two}
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 30, h, m, 0, 0, time.UTC) }
+	ago := func(d time.Duration) *time.Time { v := at(2, 5).Add(-d); return &v }
+	if !BackupDue(daily, nil, at(2, 5)) {
+		t.Fatal("never backed up, in the window: due")
+	}
+	if BackupDue(daily, nil, at(3, 5)) {
+		t.Fatal("outside the run hour: not due")
+	}
+	if !BackupDue(daily, ago(23*time.Hour+50*time.Minute), at(2, 5)) {
+		t.Fatal("yesterday's run started a bit later: still due today")
+	}
+	if BackupDue(daily, ago(30*time.Minute), at(2, 5)) {
+		t.Fatal("ran this hour already: not due")
+	}
+	hourly := store.BackupPolicy{IntervalHours: 6}
+	if BackupDue(hourly, ago(5*time.Hour), at(2, 5)) || !BackupDue(hourly, ago(6*time.Hour), at(2, 5)) {
+		t.Fatal("6-hourly interval misjudged")
+	}
+}
+
+func TestDestinations(t *testing.T) {
+	c := DestConfig{Path: "/mnt/backups/", Host: "ignored"}
+	if msg := ValidateDest(DestLocal, &c); msg != "" || c.Path != "/mnt/backups" || c.Host != "" {
+		t.Fatalf("local: %q %+v", msg, c)
+	}
+	c = DestConfig{Host: "nas.example.test", User: "rmm", Path: "/srv/restic"}
+	if msg := ValidateDest(DestSFTP, &c); msg != "" || c.Port != 22 {
+		t.Fatalf("sftp: %q %+v", msg, c)
+	}
+	if got := repoFor(DestSFTP, c, "acme-1234abcd"); got != "sftp:rmm@nas.example.test:/srv/restic/acme-1234abcd" {
+		t.Fatalf("sftp repo = %q", got)
+	}
+	c = DestConfig{Bucket: "rmm-backups", Prefix: "/cloud/", Region: "eu-central-1"}
+	if msg := ValidateDest(DestS3, &c); msg != "" {
+		t.Fatalf("s3: %q", msg)
+	}
+	if got := repoFor(DestS3, c, "acme-1234abcd"); got != "s3:https://s3.amazonaws.com/rmm-backups/cloud/acme-1234abcd" {
+		t.Fatalf("s3 repo = %q", got)
+	}
+	for _, bad := range []struct {
+		kind string
+		c    DestConfig
+	}{
+		{DestLocal, DestConfig{Path: "/mnt/../etc"}},
+		{DestSFTP, DestConfig{Host: "h;rm", User: "rmm", Path: "/x"}},
+		{DestSFTP, DestConfig{Host: "h", User: "-oProxyCommand=x", Path: "/x"}},
+		{DestS3, DestConfig{Bucket: "B@d"}},
+		{DestS3, DestConfig{Bucket: "ok-bucket", Prefix: "a/../b"}},
+		{"ftp", DestConfig{}},
+	} {
+		c := bad.c
+		if ValidateDest(bad.kind, &c) == "" {
+			t.Errorf("accepted %s %+v", bad.kind, bad.c)
+		}
+	}
+}
+
+func TestSSHKeys(t *testing.T) {
+	priv, pub, err := NewSSHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(priv, "OPENSSH PRIVATE KEY") || !strings.HasPrefix(pub, "ssh-ed25519 ") {
+		t.Fatalf("key pair: %q / %q", priv[:40], pub)
+	}
+	derived, err := PublicKeyOf(priv)
+	if err != nil || derived != pub {
+		t.Fatalf("PublicKeyOf = %q, %v; want %q", derived, err, pub)
+	}
+	if _, err := PublicKeyOf("not a key"); err == nil {
+		t.Fatal("garbage accepted as a key")
+	}
+	if !validHostKey(pub) || validHostKey("ssh-rsa AAAA") || validHostKey(pub+" x") {
+		t.Fatal("validHostKey")
+	}
+}
+
+// Revoke only purges a folder this migration created (marker matches).
+func TestMigrateRevokeScript(t *testing.T) {
+	root := t.TempDir()
+	p := filepath.Join(root, "acme")
+	if err := os.MkdirAll(filepath.Join(p, "nextcloud-data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0b6e2f3a-1111-4222-8333-944445555666"
+	params := map[string]string{"NAME": "acme", "DATA_PATH": p, "MIGRATION_ID": id, "PURGE": "1"}
+	if err := os.WriteFile(filepath.Join(p, ".rmmagic-migration"), []byte("other-migration"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runScript(t, ActionMigrateRevoke, params)
+	if err != nil || !strings.Contains(out, "Leaving") {
+		t.Fatalf("foreign folder: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatal("a folder of another migration was removed")
+	}
+	if err := os.WriteFile(filepath.Join(p, ".rmmagic-migration"), []byte(id), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runScript(t, ActionMigrateRevoke, params)
+	if err != nil || !strings.Contains(out, "REVOKE_OK") {
+		t.Fatalf("revoke: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("partial copy not purged")
+	}
+	params["MIGRATION_ID"] = "../../etc"
+	if out, err := runScript(t, ActionMigrateRevoke, params); err == nil {
+		t.Fatalf("bad migration id accepted:\n%s", out)
+	}
+}
+
+// Transfer scripts refuse parameters that could become ssh options or
+// break out of the authorized_keys line.
+func TestMigrationScriptsRefuseBadInput(t *testing.T) {
+	out, err := runScript(t, ActionMigrateSync, map[string]string{"NAME": "acme", "DATA_PATH": "/srv/x/acme",
+		"MODE": "live", "TARGET_PATH": "/srv/b/acme", "TARGET_HOSTS": "10.0.0.5 -oProxyCommand=id", "TARGET_PORT": "22"})
+	if err == nil || !strings.Contains(out, "bad target host") {
+		t.Fatalf("option-like target host accepted:\n%s", out)
+	}
+	out, err = runScript(t, ActionMigratePrepare, map[string]string{"NAME": "acme", "DATA_PATH": "/srv/x/acme",
+		"MIGRATION_ID": "0b6e2f3a-1111-4222-8333-944445555666", "AUTH_KEY": "ssh-ed25519 AAAA\" evil"})
+	if err == nil || !strings.Contains(out, "bad transfer key") {
+		t.Fatalf("bad transfer key accepted:\n%s", out)
+	}
+}
+
+// Clean up removes orphan stacks and partial copies of ended migrations,
+// and keeps tenants, in-flight copies and anything that isn't ours.
+func TestCleanupScript(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string, files map[string]string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, c := range files {
+			if err := os.WriteFile(filepath.Join(root, name, f), []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const live, ended = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	mk("tenant", map[string]string{"docker-compose.yml": "x"})
+	mk("orphan", map[string]string{"docker-compose.yml": "x"})
+	mk("inflight", map[string]string{".rmmagic-migration": live, "docker-compose.yml": "x"})
+	mk("partial", map[string]string{".rmmagic-migration": ended})
+	mk("foreign", map[string]string{"data": "x"})
+	bin := t.TempDir() // fake docker
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	out, err := runScript(t, ActionCleanup, map[string]string{
+		"DATA_ROOT": root, "KEEP": "tenant", "ACTIVE_MIGRATIONS": live})
+	if err != nil {
+		t.Fatalf("cleanup: %v\n%s", err, out)
+	}
+	removed := allValues(ParseOutput(out), "removed")
+	if strings.Join(removed, ",") != "orphan,partial" {
+		t.Fatalf("removed %v\n%s", removed, out)
+	}
+	for _, keep := range []string{"tenant", "inflight", "foreign"} {
+		if _, err := os.Stat(filepath.Join(root, keep)); err != nil {
+			t.Fatalf("%s was removed", keep)
+		}
+	}
+}
+
 // builtinParams builds provision parameters for the built-in Nextcloud +
 // Euro-Office template, the way the server does.
 func builtinParams(t *testing.T, path string) map[string]string {
@@ -272,32 +446,11 @@ func builtinParams(t *testing.T, path string) map[string]string {
 	tenant := store.CloudTenant{Name: "acme", DataPath: path, AdminEmail: "a@b.nl", Variables: map[string]string{}}
 	srv := store.CloudServer{PublicHost: "cloud01.example.nl"}
 	params, err := ProvisionParams(tenant, srv, b.TemplateSpec,
-		map[string]int{"NC_PORT": 8100, "OO_PORT": 8200, "DB_PORT": 13306}, sec)
+		map[string]int{"NC_PORT": 8100, "OO_PORT": 8200, "DB_PORT": 13306}, sec, SpecImages(b.TemplateSpec))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return params
-}
-
-// fakeDocker puts a docker stub first in PATH that logs its arguments
-// and reports Nextcloud as installed.
-func fakeDocker(t *testing.T) string {
-	t.Helper()
-	bin := t.TempDir()
-	log := filepath.Join(t.TempDir(), "docker.log")
-	fake := `#!/bin/bash
-echo "$*" >> "` + log + `"
-case "$*" in
-  *"occ status --output=json"*) echo '{"installed":true}' ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	t.Setenv("CM_RW_PROBE", filepath.Join(t.TempDir(), "probe")) // not sandboxed
-	return log
 }
 
 // TestProvisionBuiltinTemplate deploys the built-in template against a
@@ -391,7 +544,7 @@ func TestProvisionCustomTemplate(t *testing.T) {
 		s.PostInstall = hook
 		path := filepath.Join(t.TempDir(), "web1")
 		tenant := store.CloudTenant{Name: "web1", DataPath: path, AdminEmail: "a@b.nl", Variables: map[string]string{}}
-		params, err := ProvisionParams(tenant, store.CloudServer{PublicHost: "h"}, s, map[string]int{"WEB_PORT": 9000}, Secrets{})
+		params, err := ProvisionParams(tenant, store.CloudServer{PublicHost: "h"}, s, map[string]int{"WEB_PORT": 9000}, Secrets{}, SpecImages(s))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -563,5 +716,263 @@ func TestOpenLegacySecrets(t *testing.T) {
 	b, _ := BuiltinByKey(BuiltinNextcloud)
 	if _, changed, err := FillSecrets(b.TemplateSpec, got); err != nil || changed {
 		t.Fatalf("legacy secrets should satisfy the built-in: changed=%v err=%v", changed, err)
+	}
+}
+
+// fakeDocker puts a docker stub first on PATH: every call is logged,
+// compose commands succeed, 'occ status' reports installed, images
+// resolve to a fixed digest. Returns the log file.
+func fakeDocker(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "docker.log")
+	stub := `#!/bin/sh
+echo "$*" >> "` + log + `"
+case "$*" in
+  "image inspect"*) echo "$4@sha256:` + strings.Repeat("ab", 32) + `"; exit 0 ;;
+  *"occ status"*) echo '{"installed":true}'; exit 0 ;;
+  "compose ps"*) [ -f .running ] && echo id; exit 0 ;;
+  "compose up"*|"compose start"*) touch .running; exit 0 ;;
+  "compose stop"*|"compose down"*) rm -f .running; exit 0 ;;
+  inspect*) echo healthy; exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("CM_RW_PROBE", filepath.Join(t.TempDir(), "probe")) // not sandboxed
+	return log
+}
+
+// TestManifestDiscoverRestore: a deploy writes the manifest and template
+// definition; the back-fill reads what is deployed; discovery finds the
+// stack with all its secrets; a restore deploys the manifest's images.
+func TestManifestDiscoverRestore(t *testing.T) {
+	fakeDocker(t)
+	root := t.TempDir()
+	p := filepath.Join(root, "acme")
+	params := builtinParams(t, p)
+	params["TENANT_ID"] = "0b6e2f3a-1111-4222-8333-944445555666"
+	params["DISPLAY_NAME"] = `Acme "Corp" \ Co`
+	params["TEMPLATE_SLUG"] = "nextcloud-eurooffice"
+	params["TEMPLATE_VERSION"] = "3"
+	params["VAR_DB_IMAGE"] = "mariadb:10.11@sha256:" + strings.Repeat("cd", 32)
+	out, err := runScript(t, ActionProvision, params)
+	if err != nil {
+		t.Fatalf("provision: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(p, "rmmagic-tenant.json"))
+	if err != nil {
+		t.Fatalf("no manifest: %v\n%s", err, out)
+	}
+	m, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatalf("manifest is not valid JSON: %v\n%s", err, raw)
+	}
+	ab, cd := "sha256:"+strings.Repeat("ab", 32), "sha256:"+strings.Repeat("cd", 32)
+	if m.Format != 2 || m.DisplayName != `Acme "Corp" \ Co` || m.TemplateSlug != "nextcloud-eurooffice" ||
+		m.TemplateVersion != 3 || m.Images["NC_IMAGE"].Ref != "nextcloud:28-apache" ||
+		*m.Images["NC_IMAGE"].Digest != ab || m.Images["DB_IMAGE"].Ref != "mariadb:10.11" ||
+		*m.Images["DB_IMAGE"].Digest != cd || m.Ports["NC_PORT"] != 8100 || m.Ports["DB_PORT"] != 13306 {
+		t.Fatalf("manifest = %+v\n%s", m, raw)
+	}
+	tplRaw, _ := os.ReadFile(filepath.Join(p, "rmmagic-template.json"))
+	if spec, ok := DecodeSpec(tplRaw); !ok || len(spec.Ports) != 3 || spec.PreBackup == "" {
+		t.Fatalf("template definition not stored with the stack: %s", tplRaw)
+	}
+	im := reportedImages(ParseOutput(out))
+	if im["DB_IMAGE"].Ref != "mariadb:10.11" || im["DB_IMAGE"].Digest == nil || *im["DB_IMAGE"].Digest != cd {
+		t.Fatalf("reported images = %+v", im)
+	}
+	env, _ := os.ReadFile(filepath.Join(p, ".env"))
+	if !strings.Contains(string(env), "DB_IMAGE='mariadb:10.11@sha256:") {
+		t.Fatalf(".env must deploy the pinned digest:\n%s", env)
+	}
+
+	// The back-fill reads what is deployed (.env), not its parameters.
+	_ = os.Remove(filepath.Join(p, "rmmagic-tenant.json"))
+	mp := map[string]string{}
+	for k, v := range params {
+		mp[k] = v
+	}
+	mp["VAR_NC_IMAGE"] = "nextcloud:99"
+	out, err = runScript(t, ActionManifest, mp)
+	if err != nil {
+		t.Fatalf("manifest: %v\n%s", err, out)
+	}
+	if im := reportedImages(ParseOutput(out)); im["NC_IMAGE"].Ref != "nextcloud:28-apache" {
+		t.Fatalf("back-fill must report the deployed image, got %+v", im["NC_IMAGE"])
+	}
+
+	// Discovery finds it with every secret; a stack without manifest is legacy.
+	if err := os.MkdirAll(filepath.Join(root, "old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "old", "docker-compose.yml"), []byte("x"), 0o644)
+	out, err = runScript(t, ActionDiscover, map[string]string{"DATA_ROOT": root})
+	if err != nil {
+		t.Fatalf("discover: %v\n%s", err, out)
+	}
+	kvs := ParseOutput(out)
+	if l := allValues(kvs, "stack_legacy"); len(l) != 1 || l[0] != "old" {
+		t.Fatalf("legacy = %v", l)
+	}
+	st := allValues(kvs, "stack")
+	if len(st) != 1 || !strings.HasPrefix(st[0], "acme|1|") || strings.HasSuffix(st[0], "|") {
+		t.Fatalf("stacks = %v\n%s", st, out)
+	}
+	got := Secrets{}
+	for _, line := range allValues(kvs, "stack_secret") {
+		f := strings.Split(line, "|")
+		b, _ := base64.StdEncoding.DecodeString(f[2])
+		got[f[1]] = string(b)
+	}
+	for _, k := range []string{"DB_PASSWORD", "DB_ROOT_PASSWORD", "ADMIN_PASSWORD", "JWT_SECRET"} {
+		if got[k] != params["SECRET_"+k] {
+			t.Errorf("discovered %s = %q", k, got[k])
+		}
+	}
+	if strings.Count(stripLines(out, "CM:stack_secret="), "stack_secret") != 0 {
+		t.Fatal("stripLines left the secrets in")
+	}
+
+	// A restore deploys what the restored manifest says, not the parameters.
+	params["USE_MANIFEST_IMAGES"] = "1"
+	params["VAR_NC_IMAGE"] = "nextcloud:29-apache"
+	out, err = runScript(t, ActionProvision, params)
+	if err != nil {
+		t.Fatalf("redeploy: %v\n%s", err, out)
+	}
+	env, _ = os.ReadFile(filepath.Join(p, ".env"))
+	if !strings.Contains(string(env), "NC_IMAGE='nextcloud:28-apache@"+ab+"'") {
+		t.Fatalf("restore must use the manifest's images:\n%s", env)
+	}
+}
+
+// Stacks deployed before templates have a format 1 manifest; they map
+// onto the built-in template.
+func TestParseManifestFormat1(t *testing.T) {
+	raw := []byte(`{"format": 1, "tenant_id": "0b6e2f3a-1111-4222-8333-944445555666", "name": "acme",
+	  "nextcloud_image": "nextcloud:28-apache", "nextcloud_digest": "sha256:` + strings.Repeat("ab", 32) + `",
+	  "onlyoffice_image": "oo:1", "onlyoffice_digest": "", "db_image": "mariadb:10.11", "db_digest": "",
+	  "nextcloud_port": 8100, "onlyoffice_port": 8200, "db_port": 13306, "max_users": 5}`)
+	m, err := ParseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.TemplateSlug != BuiltinNextcloud || m.Images["NC_IMAGE"].Digest == nil || m.Images["OO_IMAGE"].Ref != "oo:1" ||
+		m.Images["OO_IMAGE"].Digest != nil || m.Ports["OO_PORT"] != 8200 || m.MaxUsers != 5 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	// Their secrets on disk: nc_admin_password and the JWT in .env.
+	s := legacySecrets(Secrets{"DB_PASSWORD": "db", "DB_ROOT_PASSWORD": "dbroot", "NC_ADMIN_PASSWORD": "adm", "OO_JWT_SECRET": "jwt"})
+	b, _ := BuiltinByKey(BuiltinNextcloud)
+	if msg := missingSecrets(b.TemplateSpec, s); msg != "" || s["ADMIN_PASSWORD"] != "adm" || s["JWT_SECRET"] != "jwt" {
+		t.Fatalf("legacy stack secrets: %v (%s)", s, msg)
+	}
+}
+
+// TestBackupHooks: a running stack is made consistent by the template's
+// pre-backup hook and its excludes are left out; post-backup always runs.
+func TestBackupHooks(t *testing.T) {
+	bin := filepath.Dir(fakeDocker(t))
+	_ = bin
+	rbin := t.TempDir()
+	rlog := filepath.Join(t.TempDir(), "restic.log")
+	restic := `#!/bin/sh
+echo "$*" >> "` + rlog + `"
+case "$*" in
+  *"cat config"*) exit 0 ;;
+  *"backup --json"*) echo '{"message_type":"summary","data_added":10,"total_bytes_processed":20,"snapshot_id":"abc123"}'; exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(rbin, "restic"), []byte(restic), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", rbin+":"+os.Getenv("PATH"))
+	p := filepath.Join(t.TempDir(), "acme")
+	if err := os.MkdirAll(filepath.Join(p, "db-data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(p, "docker-compose.yml"), []byte("services: {}"), 0o600)
+	_ = os.WriteFile(filepath.Join(p, ".running"), nil, 0o644)
+	_ = os.WriteFile(filepath.Join(p, ".env"), []byte("APP_PORT='9000'\n"), 0o600)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	out, err := runScript(t, ActionBackup, map[string]string{
+		"NAME": "acme", "DATA_PATH": p, "HOST_TAG": "0b6e2f3a-1111-4222-8333-944445555666",
+		"BACKUP_KIND": "local", "BACKUP_REPO": filepath.Join(t.TempDir(), "repo"), "SECRET_RESTIC_PASSWORD": "pw",
+		"PRE_BACKUP_B64":  b64("echo pre on port $APP_PORT for $TENANT; echo dump > dump.sql\n"),
+		"POST_BACKUP_B64": b64("echo post; rm -f dump.sql\n"),
+		"BACKUP_EXCLUDES": "db-data",
+	})
+	if err != nil || !strings.Contains(out, "BACKUP_OK") {
+		t.Fatalf("backup: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "pre on port 9000 for acme") || !strings.Contains(out, "post") {
+		t.Fatalf("hooks did not run with the stack's environment:\n%s", out)
+	}
+	if v, _ := firstValue(ParseOutput(out), "consistency"); v != "dump" {
+		t.Fatalf("consistency = %q", v)
+	}
+	calls, _ := os.ReadFile(rlog)
+	if !strings.Contains(string(calls), "--exclude "+p+"/db-data") {
+		t.Fatalf("exclude missing: %s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(p, "dump.sql")); !os.IsNotExist(err) {
+		t.Fatal("post-backup hook did not run")
+	}
+	// A failing pre-backup fails the backup and still runs post-backup.
+	out, err = runScript(t, ActionBackup, map[string]string{
+		"NAME": "acme", "DATA_PATH": p, "HOST_TAG": "0b6e2f3a-1111-4222-8333-944445555666",
+		"BACKUP_KIND": "local", "BACKUP_REPO": filepath.Join(t.TempDir(), "repo"), "SECRET_RESTIC_PASSWORD": "pw",
+		"PRE_BACKUP_B64": b64("exit 4\n"), "POST_BACKUP_B64": b64("echo cleaned-up\n"),
+	})
+	if err == nil || !strings.Contains(out, "pre-backup hook failed") || !strings.Contains(out, "cleaned-up") {
+		t.Fatalf("failing pre-backup: %v\n%s", err, out)
+	}
+}
+
+func TestPinnedAndUpgradeRules(t *testing.T) {
+	d := "sha256:" + strings.Repeat("ef", 32)
+	if got := Pinned("nextcloud:28-apache", &d); got != "nextcloud:28-apache@"+d {
+		t.Fatalf("Pinned = %q", got)
+	}
+	bad := "md5:x"
+	if got := Pinned("nextcloud:28-apache", &bad); got != "nextcloud:28-apache" {
+		t.Fatalf("bad digest pinned: %q", got)
+	}
+	im := func(nc string) map[string]store.PinnedImage {
+		return map[string]store.PinnedImage{"NC_IMAGE": {Ref: nc}, "DB_IMAGE": {Ref: "mariadb:10.11"}}
+	}
+	if _, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:29-apache")); err != nil {
+		t.Fatalf("28 -> 29: %v", err)
+	}
+	if _, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:30-apache")); err == nil {
+		t.Fatal("28 -> 30 must be refused")
+	}
+	if _, err := CheckUpgrade(im("nextcloud:29.0.4-apache"), im("nextcloud:28")); err == nil {
+		t.Fatal("downgrade must be refused")
+	}
+	if _, err := CheckUpgrade(im("docker.io/library/nextcloud:27"), im("nextcloud:29")); err == nil {
+		t.Fatal("registry-qualified Nextcloud images are checked too")
+	}
+	if w, err := CheckUpgrade(im("nextcloud:28-apache"), im("nextcloud:latest")); err != nil || w == "" {
+		t.Fatalf("unversioned tag: warning %q, err %v", w, err)
+	}
+	// Other images may jump as they like.
+	other := func(r string) map[string]store.PinnedImage {
+		return map[string]store.PinnedImage{"APP_IMAGE": {Ref: r}}
+	}
+	if w, err := CheckUpgrade(other("nginx:1"), other("nginx:9")); err != nil || w != "" {
+		t.Fatalf("non-Nextcloud image: %q %v", w, err)
+	}
+	// A tenant's pinned images win over its spec's, missing ones fall back.
+	b, _ := BuiltinByKey(BuiltinNextcloud)
+	got := TenantImages(b.TemplateSpec, map[string]store.PinnedImage{"NC_IMAGE": {Ref: "nextcloud:29-apache", Digest: &d}})
+	if got["NC_IMAGE"].Ref != "nextcloud:29-apache" || got["DB_IMAGE"].Ref != "mariadb:10.11" || len(got) != 3 {
+		t.Fatalf("TenantImages = %+v", got)
 	}
 }

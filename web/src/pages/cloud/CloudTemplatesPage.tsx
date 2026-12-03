@@ -31,7 +31,12 @@ function blankTemplate(): api.CloudTemplateDef {
     volumes:
       - ./data:/data
 `,
+    pre_start: "",
     post_install: "",
+    pre_backup: "",
+    post_backup: "",
+    backup_excludes: [],
+    freeze_first: [],
     variables: [{ key: "APP_IMAGE", label: "Image", kind: "constant", type: "image", default: "nginx:1.27" }],
     ports: [{ key: "APP_PORT", label: "App", base: 8300, public: true, health_path: "/" }],
     data_dirs: ["data"],
@@ -44,7 +49,12 @@ function defOf(t: api.CloudTemplateDef): api.CloudTemplateDef {
     name: t.name,
     description: t.description,
     compose: t.compose,
-    post_install: t.post_install,
+    pre_start: t.pre_start ?? "",
+    post_install: t.post_install ?? "",
+    pre_backup: t.pre_backup ?? "",
+    post_backup: t.post_backup ?? "",
+    backup_excludes: [...(t.backup_excludes ?? [])],
+    freeze_first: [...(t.freeze_first ?? [])],
     variables: t.variables.map((v) => ({ ...v })),
     ports: t.ports.map((p) => ({ ...p })),
     data_dirs: [...t.data_dirs],
@@ -289,9 +299,9 @@ export function CloudTemplateEditPage() {
       />
       {tpl && tpl.tenant_count > 0 && (
         <p className="notice warn">
-          Saving creates version {tpl.version + 1}. Tenants keep running what they were deployed with; they
-          are marked for update and pick up the change when you redeploy them. New ports are allocated and new
-          generated secrets created on that redeploy.
+          Saving creates version {tpl.version + 1}. Tenants keep running what they were deployed with (a
+          redeploy, move or restore too); they are marked "upgrade available" and move to the new version when
+          you upgrade them from the tenant dialog. New ports are allocated and new generated secrets created then.
         </p>
       )}
       <form onSubmit={submit}>
@@ -391,7 +401,7 @@ export function CloudTemplateEditPage() {
               <h2>Variables</h2>
               <p>
                 Everything else the stack needs, as <code>${"{KEY}"}</code>. <b>Asked per tenant</b> values are
-                entered when provisioning; <b>constants</b> (e.g. images) apply to every tenant on redeploy;
+                entered when provisioning; <b>constants</b> (e.g. images) reach a tenant when it is upgraded to this version;
                 <b> generated secrets</b> are random per tenant. Secrets and passwords are written to{" "}
                 <code>secrets/&lt;key&gt;</code> for docker secrets, and to <code>.env</code> only when
                 "in .env" is ticked.
@@ -531,6 +541,56 @@ export function CloudTemplateEditPage() {
                 onChange={(e) => set("post_install", e.target.value)}
                 placeholder="# e.g. docker compose exec -T app ./configure --url http://$PUBLIC_HOST:$APP_PORT"
                 style={{ fontFamily: "monospace", fontSize: 12.5, width: "100%" }} />
+            </div>
+          </section>
+
+          <section className="settings-section">
+            <div className="settings-section-text">
+              <h2>Backups, restores &amp; moves</h2>
+              <p>
+                How the stack is snapshotted consistently. With the stack running, <b>pre-backup</b> runs first
+                (e.g. maintenance mode and a database dump into the tenant folder) and the <b>excluded
+                folders</b> (e.g. the raw database files) are left out; <b>post-backup</b> always runs after.
+                A restore recreates excluded folders empty and <b>pre-start</b> — run on every deploy before{" "}
+                <code>docker compose up</code> — can load the dump back. A move stops the <b>freeze-first</b>{" "}
+                services before the rest. Backup hooks see the stack's <code>.env</code>.
+              </p>
+            </div>
+            <div className="card settings-section-body">
+              <div className="form">
+                <label>
+                  Pre-start hook
+                  <textarea className="mono" rows={6} spellCheck={false} value={form.pre_start}
+                    onChange={(e) => set("pre_start", e.target.value)}
+                    placeholder="# e.g. load db-dump/ into a fresh database before the app starts"
+                    style={{ fontFamily: "monospace", fontSize: 12.5 }} />
+                </label>
+                <label>
+                  Pre-backup hook
+                  <textarea className="mono" rows={6} spellCheck={false} value={form.pre_backup}
+                    onChange={(e) => set("pre_backup", e.target.value)}
+                    placeholder="# e.g. docker compose exec -T db pg_dumpall -U postgres > db-dump/all.sql"
+                    style={{ fontFamily: "monospace", fontSize: 12.5 }} />
+                </label>
+                <label>
+                  Post-backup hook
+                  <textarea className="mono" rows={4} spellCheck={false} value={form.post_backup}
+                    onChange={(e) => set("post_backup", e.target.value)}
+                    placeholder="# e.g. rm -rf db-dump"
+                    style={{ fontFamily: "monospace", fontSize: 12.5 }} />
+                </label>
+                <label>
+                  Folders excluded from a running stack's snapshot
+                  <input className="mono" value={form.backup_excludes.join(" ")} placeholder="db-data"
+                    onChange={(e) => set("backup_excludes", e.target.value.split(/[\s,]+/).filter(Boolean))} />
+                  <span className="hint">Only with a pre-backup hook; without one, files are copied while running.</span>
+                </label>
+                <label>
+                  Services stopped first when a move freezes the stack
+                  <input className="mono" value={form.freeze_first.join(" ")} placeholder="app"
+                    onChange={(e) => set("freeze_first", e.target.value.split(/[\s,]+/).filter(Boolean))} />
+                </label>
+              </div>
             </div>
           </section>
 

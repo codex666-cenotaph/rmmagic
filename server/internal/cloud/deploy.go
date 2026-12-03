@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -21,7 +22,9 @@ import (
 // FromStore turns a stored template into its definition.
 func FromStore(st store.CloudTemplate) (Template, error) {
 	t := Template{Slug: st.Slug, Name: st.Name, Description: st.Description,
-		TemplateSpec: TemplateSpec{Compose: st.Compose, PostInstall: st.PostInstall, DataDirs: st.DataDirs}}
+		TemplateSpec: TemplateSpec{Compose: st.Compose, PreStart: st.PreStart, PostInstall: st.PostInstall,
+			PreBackup: st.PreBackup, PostBackup: st.PostBackup, BackupExcludes: st.BackupExcludes,
+			FreezeFirst: st.FreezeFirst, DataDirs: st.DataDirs}}
 	if err := json.Unmarshal(st.Variables, &t.Variables); err != nil {
 		return t, fmt.Errorf("template %s variables: %w", st.Slug, err)
 	}
@@ -34,9 +37,7 @@ func FromStore(st store.CloudTemplate) (Template, error) {
 	if t.Ports == nil {
 		t.Ports = []TemplatePort{}
 	}
-	if t.DataDirs == nil {
-		t.DataDirs = []string{}
-	}
+	t.TemplateSpec = t.TemplateSpec.clone()
 	return t, nil
 }
 
@@ -52,7 +53,9 @@ func ToStore(t Template, builtinKey *string) (store.CloudTemplateInput, error) {
 	}
 	return store.CloudTemplateInput{
 		Slug: t.Slug, Name: t.Name, Description: t.Description, BuiltinKey: builtinKey,
-		Compose: t.Compose, PostInstall: t.PostInstall, Variables: vars, Ports: ports, DataDirs: t.DataDirs,
+		Compose: t.Compose, PreStart: t.PreStart, PostInstall: t.PostInstall, PreBackup: t.PreBackup,
+		PostBackup: t.PostBackup, BackupExcludes: t.BackupExcludes, FreezeFirst: t.FreezeFirst,
+		Variables: vars, Ports: ports, DataDirs: t.DataDirs,
 	}, nil
 }
 
@@ -196,76 +199,164 @@ func (e DeployError) Error() string { return e.Msg }
 // ErrTemplateMissing is returned for a tenant without a template.
 var ErrTemplateMissing = DeployError{"the tenant has no environment template"}
 
-// PrepareProvision gets a tenant ready for a (re)deploy from its
-// template's current version: allocates ports the tenant doesn't have
-// yet, generates missing secrets, records the deployed version and
-// returns the provision task's parameters. Callers lock the tenant row.
-func PrepareProvision(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
-	t store.CloudTenant, cs store.CloudServer) (map[string]string, error) {
+// DecodeSpec reads a stored spec (a tenant's snapshot).
+func DecodeSpec(raw json.RawMessage) (TemplateSpec, bool) {
+	var s TemplateSpec
+	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &s) != nil || s.Compose == "" {
+		return s, false
+	}
+	return s.clone(), true
+}
+
+// TenantSpec is what a tenant deploys with: the spec of its last
+// successful deploy, or (none yet, or upgrade) its template's current
+// version. version is the template version that spec came from.
+func TenantSpec(ctx context.Context, tx pgx.Tx, t store.CloudTenant, upgrade bool) (spec TemplateSpec, version *int, err error) {
+	if !upgrade {
+		if s, ok := DecodeSpec(t.Spec); ok {
+			return s, t.TemplateVersion, nil
+		}
+	}
 	if t.TemplateID == nil {
-		return nil, ErrTemplateMissing
+		return spec, nil, ErrTemplateMissing
 	}
 	st, err := store.GetCloudTemplate(ctx, tx, *t.TemplateID)
 	if err != nil {
-		return nil, err
+		return spec, nil, err
 	}
 	tpl, err := FromStore(st)
 	if err != nil {
-		return nil, err
+		return spec, nil, err
 	}
-	if err := store.LockCloudServer(ctx, tx, cs.ID); err != nil {
-		return nil, err
+	v := st.Version
+	return tpl.TemplateSpec, &v, nil
+}
+
+// EffectiveSpec is TenantSpec without a database: the snapshot, else the
+// current spec of the tenant's template from a preloaded set.
+func EffectiveSpec(t store.CloudTenant, templates map[uuid.UUID]*TemplateSpec) *TemplateSpec {
+	if s, ok := DecodeSpec(t.Spec); ok {
+		return &s
 	}
-	reqs := make([]store.PortRequest, len(tpl.Ports))
-	for i, p := range tpl.Ports {
-		reqs[i] = store.PortRequest{Key: p.Key, Base: p.Base}
+	if t.TemplateID != nil {
+		return templates[*t.TemplateID]
 	}
-	ports, err := store.AllocateCloudPorts(ctx, tx, tenantID, cs.ID, t.ID, t.Ports, reqs)
+	return nil
+}
+
+// Deploy describes one deploy task to build.
+type Deploy struct {
+	Tenant store.CloudTenant // Name, DataPath, Ports as they should be on Server
+	Server store.CloudServer
+	// Upgrade deploys the template's current version and its images.
+	Upgrade bool
+}
+
+// DeployParams builds the parameters of a deploy task (provision,
+// upgrade, restore, a move's finalize): the stack from the tenant's spec,
+// its pinned images, ports and secrets. Generated secrets the spec gained
+// are created and sealed. warning is set when an upgrade can't be fully
+// checked.
+func DeployParams(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID, d Deploy) (params map[string]string, warning string, err error) {
+	t := d.Tenant
+	spec, version, err := TenantSpec(ctx, tx, t, d.Upgrade)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	images := TenantImages(spec, t.Images)
+	if d.Upgrade {
+		images = SpecImages(spec)
+		if warning, err = CheckUpgrade(t.Images, images); err != nil {
+			return nil, "", DeployError{err.Error()}
+		}
 	}
 	sec, err := OpenSecrets(box, tenantID, t.ID, t.SecretsSealed)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	sec, changed, err := FillSecrets(tpl.TemplateSpec, sec)
+	sec, changed, err := FillSecrets(spec, sec)
+	if err != nil {
+		return nil, "", err
+	}
+	if changed {
+		sealed, err := SealSecrets(box, tenantID, t.ID, sec)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := store.SetCloudTenantSecrets(ctx, tx, t.ID, sealed); err != nil {
+			return nil, "", err
+		}
+	}
+	params, err = ProvisionParams(t, d.Server, spec, t.Ports, sec, images)
+	if err != nil {
+		return nil, "", err
+	}
+	if version != nil {
+		params["TEMPLATE_VERSION"] = strconv.Itoa(*version)
+	}
+	return params, warning, nil
+}
+
+// PrepareProvision gets a tenant ready for a (re)deploy or upgrade on its
+// own server: allocates ports its spec needs that it doesn't have yet,
+// then builds the task parameters. Callers lock the tenant row.
+func PrepareProvision(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
+	t store.CloudTenant, cs store.CloudServer, upgrade bool) (map[string]string, string, error) {
+	spec, _, err := TenantSpec(ctx, tx, t, upgrade)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := store.LockCloudServer(ctx, tx, cs.ID); err != nil {
+		return nil, "", err
+	}
+	reqs := make([]store.PortRequest, len(spec.Ports))
+	for i, p := range spec.Ports {
+		reqs[i] = store.PortRequest{Key: p.Key, Base: p.Base}
+	}
+	if t.Ports, err = store.AllocateCloudPorts(ctx, tx, cs.ID, t.ID, t.Ports, reqs); err != nil {
+		return nil, "", err
+	}
+	return DeployParams(ctx, tx, box, tenantID, Deploy{Tenant: t, Server: cs, Upgrade: upgrade})
+}
+
+// ProvisionParams builds a deploy task's parameters. Ports, constants,
+// inputs and images travel as VAR_<KEY>; secrets as SECRET_<KEY>, which
+// are redacted from the jobs API and scrubbed once the task is applied.
+// SPEC_B64 is the definition deployed: written to the tenant folder, and
+// adopted as the tenant's spec when the deploy succeeds.
+func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSpec,
+	ports map[string]int, sec Secrets, images map[string]store.PinnedImage) (map[string]string, error) {
+	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return nil, err
 	}
-	var sealed []byte
-	if changed {
-		if sealed, err = SealSecrets(box, tenantID, t.ID, sec); err != nil {
-			return nil, err
-		}
-	}
-	if err := store.SetCloudTenantDeployed(ctx, tx, t.ID, st.Version, sealed); err != nil {
-		return nil, err
-	}
-	return ProvisionParams(t, cs, tpl.TemplateSpec, ports, sec)
-}
-
-// ProvisionParams builds the provision task's parameters. Ports,
-// constants and inputs travel as VAR_<KEY>; secrets as SECRET_<KEY>, which
-// are redacted from the jobs API and scrubbed once the task is applied.
-func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSpec,
-	ports map[string]int, sec Secrets) (map[string]string, error) {
 	p := map[string]string{
 		"NAME":        t.Name,
 		"DATA_PATH":   t.DataPath,
 		"PUBLIC_HOST": srv.PublicHost,
 		"ADMIN_EMAIL": t.AdminEmail,
 		"COMPOSE_B64": base64.StdEncoding.EncodeToString([]byte(spec.Compose)),
+		"SPEC_B64":    base64.StdEncoding.EncodeToString(specJSON),
 		"DATA_DIRS":   strings.Join(spec.DataDirs, " "),
+		"IMAGE_KEYS":  strings.Join(spec.ImageKeys(), " "),
+	}
+	for k, v := range ManifestParams(t) {
+		p[k] = v
+	}
+	if strings.TrimSpace(spec.PreStart) != "" {
+		p["PRE_START_B64"] = base64.StdEncoding.EncodeToString([]byte(spec.PreStart))
 	}
 	if strings.TrimSpace(spec.PostInstall) != "" {
 		p["POST_INSTALL_B64"] = base64.StdEncoding.EncodeToString([]byte(spec.PostInstall))
 	}
+	var portKeys, inputKeys []string
 	for _, port := range spec.Ports {
 		n, ok := ports[port.Key]
 		if !ok {
 			return nil, fmt.Errorf("no port allocated for %s", port.Key)
 		}
 		p["VAR_"+port.Key] = fmt.Sprint(n)
+		portKeys = append(portKeys, port.Key)
 	}
 	var envSecrets []string
 	for _, v := range spec.Variables {
@@ -274,7 +365,7 @@ func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSp
 			val := sec[v.Key]
 			if val == "" {
 				if v.Required {
-					return nil, fmt.Errorf("missing secret %s", v.Label)
+					return nil, DeployError{fmt.Sprintf("the template requires %s, which this tenant doesn't have", v.Label)}
 				}
 				continue
 			}
@@ -282,6 +373,12 @@ func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSp
 			if v.Env {
 				envSecrets = append(envSecrets, v.Key)
 			}
+		case v.Type == TypeImage:
+			im, ok := images[v.Key]
+			if !ok {
+				return nil, DeployError{fmt.Sprintf("no image set for %s", v.Label)}
+			}
+			p["VAR_"+v.Key] = Pinned(im.Ref, im.Digest)
 		case v.Kind == VarConstant:
 			p["VAR_"+v.Key] = v.Default
 		default: // input
@@ -293,11 +390,54 @@ func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSp
 				return nil, DeployError{fmt.Sprintf("the template requires %s, which this tenant doesn't have", v.Label)}
 			}
 			p["VAR_"+v.Key] = val
+			inputKeys = append(inputKeys, v.Key)
 		}
 	}
 	sort.Strings(envSecrets)
 	p["ENV_SECRETS"] = strings.Join(envSecrets, " ")
+	p["PORT_KEYS"] = strings.Join(portKeys, " ")
+	p["INPUT_KEYS"] = strings.Join(inputKeys, " ")
 	return p, nil
+}
+
+// deployedSpec reads the spec and template version a deploy task carried.
+func deployedSpec(params json.RawMessage) (json.RawMessage, *int, bool) {
+	var p struct {
+		Spec    string `json:"SPEC_B64"`
+		Version string `json:"TEMPLATE_VERSION"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.Spec == "" {
+		return nil, nil, false
+	}
+	raw, err := base64.StdEncoding.DecodeString(p.Spec)
+	if err != nil {
+		return nil, nil, false
+	}
+	if _, ok := DecodeSpec(raw); !ok {
+		return nil, nil, false
+	}
+	var v *int
+	if n, err := strconv.Atoi(p.Version); err == nil {
+		v = &n
+	}
+	return raw, v, true
+}
+
+// recordSpec adopts what a successful deploy ran as the tenant's spec.
+func recordSpec(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool) error {
+	if !ok || t.CloudTenantID == nil {
+		return nil
+	}
+	raw, version, has := deployedSpec(t.Parameters)
+	if !has {
+		return nil
+	}
+	if _, err := store.GetCloudTenant(ctx, tx, *t.CloudTenantID); errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return store.SetCloudTenantSpec(ctx, tx, *t.CloudTenantID, raw, version)
 }
 
 // --- presentation ---
@@ -355,4 +495,20 @@ func HealthChecks(id uuid.UUID, spec TemplateSpec, ports map[string]int) []strin
 		out = append(out, fmt.Sprintf("%s %s %d %s", id, p.Key, n, p.HealthPath))
 	}
 	return out
+}
+
+// TemplateSpecs loads every library template's current spec by ID.
+func TemplateSpecs(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]*TemplateSpec, error) {
+	list, err := store.ListCloudTemplates(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID]*TemplateSpec{}
+	for _, st := range list {
+		if t, err := FromStore(st); err == nil {
+			spec := t.TemplateSpec
+			out[st.ID] = &spec
+		}
+	}
+	return out, nil
 }

@@ -378,25 +378,28 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 | DELETE /cloud/servers/{id} | cloud.manage | 409 while tenant records remain; the device stays enrolled |
 | POST /cloud/servers/{id}/probe | cloud.manage | task: CPU/RAM/disk at the data root, OS, kernel, Docker |
 | POST /cloud/servers/{id}/browse | cloud.manage | `{path}` → task whose result is `{path, parent, exists, dirs}` |
-| POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record; result `{removed: [...]}` |
+| POST /cloud/servers/{id}/discover | cloud.manage | task: lists tenant stacks under the data root by their manifests; result `{data_root, stacks: [{folder, running, status, detail, manifest, existing_tenant_id?}], legacy: [folders without a manifest]}` (read through `GET /cloud/tasks/{id}`, re-classified on every read). Also queued when a server is added |
+| POST /cloud/servers/{id}/import | cloud.manage | `{task_id, folders: [..]}` (a discovery of this server, under a day old) → `{results: {folder: "imported"\|"reattached"\|reason}}` |
+| POST /cloud/servers/{id}/cleanup | cloud.manage | task: removes stacks under the data root with no live tenant record, partial copies of ended migrations, and revokes transfer keys of ended migrations (in-flight migrations are kept); result `{removed: [...], revoked: [...]}` |
 | GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
 | GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
 | GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
 | POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, server_id, template_id?, variables?, max_users?, storage_gb?}` → `201 {id, task_id}`; `variables` holds the template's input values by key; without `template_id` the built-in Nextcloud + Euro-Office template is used (and `admin_password` is accepted as shorthand for `variables.ADMIN_PASSWORD`). Allocates the template's ports (next free port on the server from each base) and queues provisioning |
 | GET /cloud/tenants/{id} | cloud.read | includes `provision_log` |
-| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|deprovision}`; 409 while another task for the tenant is in flight. `redeploy` uses the template's current version: new ports are allocated and new generated secrets created |
+| POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|upgrade\|deprovision}` → `202 {task_id, warning?}`; 409 while another task for the tenant is in flight. `redeploy` deploys what the tenant runs (its template version and pinned images); `upgrade` moves it to its template's current version (see *Pinned images*) |
 | DELETE /cloud/tenants/{id}?force= | cloud.manage | needs `deprovisioned` status unless `force=true` (leftovers: server cleanup) |
 | GET /cloud/tenants/{id}/health?hours= | cloud.read | `{checks: [...]}` (1–72h) |
 | GET /cloud/templates | cloud.read | `{templates: [...], builtins: [...]}`; seeds the built-in templates on first use |
 | POST /cloud/templates | cloud.manage (tenant-wide) | a template (below), or `{from_builtin, slug?, name?}` → `201 {id}` |
 | GET /cloud/templates/{id} | cloud.read | |
-| PUT /cloud/templates/{id} | cloud.manage (tenant-wide) | full template; bumps `version` (tenants show `template_outdated` until redeployed) |
+| PUT /cloud/templates/{id} | cloud.manage (tenant-wide) | full template; bumps `version` (its tenants show `template_outdated` until upgraded) |
 | DELETE /cloud/templates/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
 | GET /cloud/settings | cloud.read | `{settings, defaults}` |
-| PUT /cloud/settings | cloud.manage (tenant-wide) | `tenant_data_root`, `health_interval_s` |
+| PUT /cloud/settings | cloud.manage (tenant-wide) | `tenant_data_root`, `health_interval_s`, `migration_parallel`, `default_backup_policy_id` |
 
-A template is `{slug, name, description, compose, post_install, ports,
-variables, data_dirs}`:
+A template is `{slug, name, description, compose, ports, variables,
+data_dirs, pre_start, post_install, pre_backup, post_backup,
+backup_excludes, freeze_first}`:
 
 - `compose`: the `docker-compose.yml`, referencing `${KEY}` for every
   port and variable plus `${TENANT}`, `${PUBLIC_HOST}`, `${ADMIN_EMAIL}`.
@@ -408,23 +411,211 @@ variables, data_dirs}`:
   an image) or `generated` (random secret per tenant); `type` is `text`,
   `email`, `number`, `image` or `password` (inputs only). Secrets
   (generated and password inputs) are written to `secrets/<key>` for
-  Docker secrets, and to `.env` only with `env: true`.
+  Docker secrets, and to `.env` only with `env: true`. `image` variables
+  are pinned per tenant.
 - `data_dirs`: folders created in the tenant folder before start-up.
-- `post_install`: optional bash run as root in the tenant folder after
-  `docker compose up` on every (re)deploy, with every key and secret in
-  its environment; a non-zero exit leaves the tenant running with a
-  warning.
+- Hooks (bash, run as root in the tenant folder): `pre_start` after the
+  images are pulled, before `up` (a failure aborts the deploy; e.g. load a
+  restored database dump); `post_install` after `up` on every deploy (a
+  failure leaves the stack up with a warning); `pre_backup` / `post_backup`
+  around the snapshot of a running stack (e.g. maintenance mode + dump).
+  Deploy hooks get every key and secret in their environment, backup hooks
+  the stack's `.env`.
+- `backup_excludes`: folders left out of a running stack's snapshot
+  (`pre_backup` dumped them); a restore recreates them empty.
+- `freeze_first`: services a move stops before the rest of the stack.
+
+Compose file and hooks are limited to 48 KB together (they travel as a
+task parameter).
 
 Tenant statuses: `provisioning`/`starting`/`stopping`/`deprovisioning`
 while a task runs, then `running`/`stopped`/`deprovisioned`, or `error`
-with `last_error`. Tenant secrets are sealed with the master key and
-sent to the server only inside provision tasks (as `SECRET_*`
-parameters, redacted from the jobs API and scrubbed once applied); on
-the server they live in `<data_path>/secrets/` (mode 600). The worker
-queues one health task per server with running tenants every
-`health_interval_s` (each template port's `health_path` and container
-state, checked on the server itself) and keeps 72h of history; a check
-is `{time, healthy, checks: {KEY: {ok, ms}}, containers_status}`.
+with `last_error`. Tenant credentials (admin password, DB password,
+Euro-Office JWT secret) are sealed with the master key and sent to the
+server only inside provision tasks; on the server they live in
+`<data_path>/secrets/` (mode 600) and are consumed through Docker
+secrets. The worker queues one health task per server with running
+tenants every `health_interval_s` (each port's `health_path` in the
+template the tenant runs and container state, checked on the server
+itself) and keeps 72h of history; a check is `{time, healthy, checks:
+{KEY: {ok, ms}}, containers_status}`.
+
+`PUT /cloud/settings` also takes `migration_parallel` (1–10, default 2)
+and `default_backup_policy_id` (policy given to newly provisioned
+tenants, or null).
+
+### Pinned images and tenant manifests
+
+Every tenant keeps what it was provisioned (or last upgraded) with: the
+template definition of its last successful deploy (`template_version`)
+and its image variables, in its record as `images: {KEY: {ref, digest}}`.
+Redeploy, move, copy and restore keep them; editing the template never
+changes an existing tenant. After each deploy the agent reports the
+registry digest each reference resolved to, and later deploys pull
+`name@digest`, so a moving tag such as `:latest` recreates the same
+image. `upgrade` deploys the template's current version (its compose
+file, hooks and images by tag; new ports allocated, new generated
+secrets created) and adopts it and the new digests on success; a failed
+upgrade leaves the record on the old version (redeploy returns to it).
+Nextcloud images are refused when they skip a major version or go back
+one; the built-in template runs MariaDB with `MARIADB_AUTO_UPGRADE=1`.
+Back up first: a Nextcloud upgrade migrates its data on start.
+
+The same facts are written next to the tenant's data as
+`<data_path>/rmmagic-tenant.json` (format 2: tenant ID, name, display
+name, admin email, template slug and version, `image.<KEY>` /
+`digest.<KEY>`, `port.<KEY>`, `var.<KEY>` inputs, plan, backup policy; no
+secrets), with the template definition in `rmmagic-template.json`, by
+every deploy, and back-filled by the worker for older tenants
+(`manifest_at` in tenant JSON). It travels with moves, copies and
+backups — a restore deploys the images recorded with the restored data —
+and lets **discover/import** adopt a server's stacks again, e.g. after
+the host was decommissioned and added back:
+
+| Status | Meaning | Import does |
+|---|---|---|
+| `importable` | no record with that tenant ID | creates the record with the manifest's ID, name, ports, images and plan, the stored template definition (linked to the library template with that slug, or a new one) and the secrets read from the stack's `secrets/` |
+| `reattach` | the record sits on a server whose device is decommissioned | moves the record to this server (path, ports from the manifest, secrets from the stack) |
+| `known` | already this server's tenant | — |
+| `elsewhere` | the tenant runs on another active server: a stale copy | — (Clean up removes it) |
+| `conflict` | name or ports taken by another tenant | — |
+| `invalid` | unreadable manifest or missing secrets | — |
+
+A discovery prints each stack's secrets once; the server seals them with
+the master key when it applies the result and removes them from the
+stored job output in the same transaction. Stacks without a manifest are
+listed as `legacy` and can't be imported. Format 1 manifests (written
+before templates) import onto the built-in Nextcloud template.
+
+### Moving and copying tenants
+
+A **move** relocates a tenant to another cloud server (same record,
+credentials and backup history); a **copy** creates a new tenant on the
+target from a source tenant (standby, test, or a manual backup copy;
+same credentials, since the database carries them). Both run as a chain
+of cloud tasks so the tenant is offline only for the freeze, the final
+delta and the start on the target:
+
+| Stage | Server | Does |
+|---|---|---|
+| `prepare` | target | installs rsync/sshd if needed; authorizes a one-off ed25519 key for root with a forced command that only allows `rsync --server` receiving into the tenant's target folder; pre-pulls the images; for a move with a backup policy, checks the backup destination from the target |
+| `sync` | source | live rsync over SSH (host key pinned) while the tenant runs; repeated (up to 3 passes) while a pass takes over a minute |
+| `ready` | — | only with `auto_cutover: false`: waits for `POST …/cutover` (one more live pass runs first) |
+| `final` | source | freeze: stops the stack, copies the delta. A copy restarts the source right away; a failed delta restarts it too |
+| `finalize` | target | revokes the key, deploys the stack with the target's ports and public host (the provision script: trusted domains, Euro-Office URLs), starts it (or leaves it stopped: stopped tenants, copies without `start_copy`) |
+| `remove_source` | source | only with `remove_source: true` (move): deletes the old stack |
+
+A move switches the tenant record to the target (server, ports, path)
+when `finalize` succeeds. Failures take the recovery path: `rollback`
+(start the source again, if it was running) then `revoke` (drop the key,
+delete the partial copy — only a folder carrying this migration's
+marker). The source is never changed before the freeze, and a migration
+can be cancelled until then. The key's private half is sealed with the
+master key and dropped when the migration ends; task parameters holding
+it are scrubbed like other secrets.
+
+At most `migration_parallel` migrations run per server (source or
+target); more stay `queued`. Target ports are reserved from creation.
+The source needs to reach the target on SSH (`transfer_host`, default
+the target's `public_host`, port as reported by its sshd), and the
+target's sshd must allow root key logins (`PermitRootLogin` not `no`).
+
+The engine needs the master key to open the transfer key and tenant
+secrets. When the `gateway` and `worker` roles run as separate
+processes, give them `RMM_MASTER_KEY` as well: the gateway then starts
+each next step as soon as a result arrives, and the worker advances
+queued migrations and schedules backups (without it, neither happens).
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| POST /cloud/migrations | cloud.manage at both servers | `{tenant_ids: [..], target_server_id, mode: move\|copy, auto_cutover?: true, remove_source?: false, start_copy?: false, target_names?: {tenant_id: slug}, name_suffix?: "-copy", transfer_host?}` → `202 {migration_ids}`. Tenants must be `running` or `stopped`, with no other task, backup or migration in flight |
+| POST /cloud/migrations/preflight | cloud.manage at both servers | same body as above → `202 {migration_ids}` of `kind: preflight` migrations: a **pre-flight test** per tenant (see below); the tenants are not touched |
+| GET /cloud/migrations?tenant_id= | cloud.read | active ones plus those finished in the last 7 days (any age with `tenant_id`) |
+| GET /cloud/migrations/{id} | cloud.read | adds `log`; `downtime_seconds` from freeze to running on the target |
+| POST /cloud/migrations/{id}/cancel | cloud.manage | until the freeze; cleans up the target |
+| POST /cloud/migrations/{id}/cutover | cloud.manage | starts the cutover of a `ready` migration (earlier: turns on automatic cutover) |
+| POST /cloud/migrations/{id}/abort | cloud.manage | gives up on a **stuck** step (`stuck_reason` set: the server is decommissioned, its agent is offline, or the step ran past its timeout without reporting); 409 while the step progresses. The step's job is completed as failed (a late result is ignored) and the migration takes its recovery path; aborting a recovery step skips it with a warning, so repeated aborts always end the migration |
+
+**Pre-flight tests** run the real transfer path without the tenant's
+data: the target is prepared in test mode (sshd and the transfer key,
+tested with a login over its own sshd; the tenant's target folder;
+Docker; the backup destination — nothing is installed beyond
+rsync/sshd and no images are pulled), the source logs in with the key
+(trying the transfer host, then the target's addresses), measures the
+tenant and rsyncs a 16 MB test payload into a scratch folder
+(`rmmagic-preflight-<id>` next to the target folder), and the target
+verifies checksum and file ownership, checks free disk space against
+the tenant's size, then revokes the key and removes the scratch folder.
+Results are the migration's `checks`
+(`[{id, status: ok|warn|fail, label, detail}]`, e.g. `target_online`,
+`target_folder`, `sshd`, `key_login`, `ssh`, `size`, `copy` (with the
+measured rate), `estimate`, `integrity`, `disk`, `backup`, `copy_name`);
+the test `succeeded` when nothing failed. Tests need no migration slot,
+reserve no ports, may run beside a real migration and are left out of
+`GET /cloud/migrations` (read them by ID). Real moves and copies report
+the same checks from their prepare/sync steps.
+
+**Failed and stuck migrations.** A failed step needs nothing from you:
+the recovery path restarts a frozen source, removes the partial copy and
+revokes the key; the migration ends `failed` with its `error` and the
+tenant returns to its previous status (`error` if the source could not
+be restarted). A step whose server stops answering would otherwise wait
+until its job expires (a day; a week for clean-up steps) — that is when
+`stuck_reason` is set and `abort` is allowed. If a clean-up step had to
+be skipped, run **Clean up** on that server later
+(`POST /cloud/servers/{id}/cleanup`): besides orphaned stacks it removes
+partial copies (folders marked by a migration that has ended) and
+revokes transfer keys of ended migrations; folders and keys of
+migrations still in flight are kept. Ended migrations stay as history
+(tenant Moves tab; the list endpoint shows a week).
+
+While a move runs the tenant is `migrating` and lifecycle actions,
+deletes and policy changes return 409; a tenant being copied (either
+end) can't be changed either. Tenant JSON carries `migration_id` /
+`migration_stage` of an active migration.
+
+### Backups
+
+Backups are restic snapshots taken by the agent of the tenant's current
+server into a per-tenant repository (`<slug>-<id prefix>`) on a
+**destination**, on a **policy**. Both are tenant-wide configuration:
+`cloud.read` to view, tenant-wide `cloud.manage` to change. restic is
+installed on first use (distro package, else a pinned upstream build).
+
+A running stack is backed up with Nextcloud in maintenance mode and a
+MariaDB dump (`--single-transaction`; raw `db-data` is left out); a
+stopped stack as-is. Snapshots use the tenant ID as restic host, so a
+tenant's history and retention continue after a move. After each backup
+the policy's retention runs (`forget --prune`) and pruned snapshots are
+flagged. Restore swaps the snapshot in next to the stack, then redeploys
+it for its current server and loads the dump; on failure the previous
+folder is put back.
+
+**A move takes the tenant's policy along when the destination is
+reachable from the target** (checked during `prepare`, and recorded as
+reachability); otherwise the policy is detached and the migration
+carries a warning. Copies start without a policy.
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /cloud/backup/destinations | cloud.read | `{destinations: [{id, name, kind, config, location, has_ssh_key, has_s3_keys, policy_count, reachability: [{server_id, server_name, ok, error, checked_at}]}]}` |
+| POST /cloud/backup/destinations | cloud.manage (tenant-wide) | `{name, kind: local\|sftp\|s3, config, repo_password?, ssh_private_key?, s3_access_key?, s3_secret_key?}` → `201 {id, public_key}`. `local`: `config.path` (a folder on each server, e.g. an NFS mount); `sftp`: `host, port?, user, path` — without `ssh_private_key` a key pair is generated and its `public_key` returned for the SFTP server's authorized_keys; `s3`: `endpoint?, bucket, prefix?, region?` plus keys. Without `repo_password` one is generated |
+| PATCH /cloud/backup/destinations/{id} | cloud.manage (tenant-wide) | same body; empty secrets keep the stored ones; the repository password can't change |
+| DELETE /cloud/backup/destinations/{id} | cloud.manage (tenant-wide) | 409 while policies use it; stored backups are not touched |
+| POST /cloud/backup/destinations/{id}/test | cloud.manage at the server | `{server_id}` → task opening (creating) a check repository; records reachability |
+| POST /cloud/backup/destinations/{id}/reveal-password | cloud.manage (tenant-wide) | `{repo_password}`, audited — to read backups outside the RMM |
+| GET /cloud/backup/policies | cloud.read | `{policies: [...]}` with `tenant_count` |
+| POST /cloud/backup/policies | cloud.manage (tenant-wide) | `{name, destination_id, interval_hours: 1–720, run_at_hour?: 0–23 (UTC, intervals ≥ 24h), keep_last, keep_daily, keep_weekly, keep_monthly, enabled}` |
+| PATCH /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | same body |
+| DELETE /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
+| PUT /cloud/tenants/{id}/backup-policy | cloud.manage | `{policy_id}` (null = no backups) |
+| GET /cloud/tenants/{id}/backups | cloud.read | `{backups: [{kind: backup\|restore, trigger, status, snapshot_id, snapshot_time, added_bytes, total_bytes, pruned, error, server_name, destination_name, ...}]}` |
+| POST /cloud/tenants/{id}/backup | cloud.manage | backup now → `202 {task_id}` |
+| POST /cloud/tenants/{id}/restore | cloud.manage | `{backup_id}` (a succeeded, unpruned snapshot of this tenant) → `202 {task_id}`; the tenant is `restoring` meanwhile |
+
+The worker queues due backups (interval counted from the last attempt;
+with `run_at_hour`, only in that UTC hour) for `running`/`stopped`
+tenants whose server is online.
 
 ## AI assistant
 

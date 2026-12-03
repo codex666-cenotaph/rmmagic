@@ -31,6 +31,7 @@ import {
   TemplateIcon,
   SettingsIcon,
   TenantIcon,
+  MoveIcon,
   TokensIcon,
   UpdatesIcon,
   UsersIcon,
@@ -154,6 +155,7 @@ const CLOUD_NAV: NavGroup[] = [
       { to: "/cloud/servers", label: "Servers", icon: ServerIcon },
       { to: "/cloud/tenants", label: "Tenants", icon: TenantIcon },
       { to: "/cloud/templates", label: "Templates", icon: TemplateIcon },
+      { to: "/cloud/migrations", label: "Moves & copies", icon: MoveIcon },
     ],
   },
   {

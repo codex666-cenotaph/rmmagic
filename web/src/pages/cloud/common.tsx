@@ -14,6 +14,8 @@ const TENANT_BADGE: Record<api.CloudTenantStatus, string> = {
   deprovisioning: "badge-warn",
   deprovisioned: "",
   error: "badge-crit",
+  migrating: "badge-warn",
+  restoring: "badge-warn",
 };
 
 export const TENANT_BUSY: api.CloudTenantStatus[] = [
@@ -22,6 +24,8 @@ export const TENANT_BUSY: api.CloudTenantStatus[] = [
   "starting",
   "stopping",
   "deprovisioning",
+  "migrating",
+  "restoring",
 ];
 
 /** Tenant lifecycle status; a busy tenant whose task hasn't reached the
@@ -30,6 +34,24 @@ export function TenantStatusBadge({ tenant }: { tenant: api.CloudTenant }) {
   const queued =
     TENANT_BUSY.includes(tenant.status) &&
     (tenant.active_task_status === "pending" || tenant.active_task_status === "sent");
+  if (tenant.status === "migrating" || tenant.migration_stage) {
+    const stage = tenant.migration_stage;
+    const label =
+      stage === "final" || stage === "finalize"
+        ? "cutting over"
+        : stage === "ready"
+          ? "ready for cutover"
+          : stage === "queued"
+            ? "queued"
+            : stage === "rollback" || stage === "revoke"
+              ? "cleaning up"
+              : "copying";
+    return (
+      <span className="badge badge-warn" title="Being moved or copied to another server">
+        {tenant.status === "migrating" ? "migrating" : tenant.status} · {label}
+      </span>
+    );
+  }
   return (
     <span
       className={`badge ${TENANT_BADGE[tenant.status] ?? ""}`}
@@ -163,6 +185,19 @@ export const ACTION_LABEL: Record<api.CloudTaskAction, string> = {
   start: "Start tenant",
   stop: "Stop tenant",
   deprovision: "Remove tenant",
+  migrate_prepare: "Migration: prepare target",
+  migrate_sync: "Migration: live copy",
+  migrate_final: "Migration: freeze + final copy",
+  migrate_finalize: "Migration: start on target",
+  migrate_rollback: "Migration: restart source",
+  migrate_revoke: "Migration: clean up target",
+  migrate_remove_source: "Migration: remove old stack",
+  backup: "Backup",
+  backup_check: "Check backup destination",
+  restore: "Restore backup",
+  upgrade: "Upgrade images",
+  manifest: "Write manifest",
+  discover: "Find stacks on disk",
 };
 
 export function TaskStatusBadge({ status }: { status: api.JobStatus }) {

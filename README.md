@@ -108,6 +108,34 @@ through that server's RMM agent. No SSH keys or inbound access needed.
 3. Tenants → **Provision tenant**, pick a template. Docker and the
    compose plugin are installed on first use.
 
+**Moving / copying tenants:** on the Tenants page, select one or more
+tenants and use **Move / copy**, then pick the target server; progress,
+errors and results are under **Moves & copies** in the CloudManager menu. Tenants are
+copied with rsync over SSH while they keep running, frozen briefly for
+the final delta, and started on the target, so the downtime is the
+freeze plus the restart. Copies create new tenants (standby/test). A
+move can wait for a manual cutover, can delete the old stack, and keeps
+the tenant's backup policy when the target can reach its destination.
+The target's sshd must accept root key logins from the source (a
+one-off key, restricted to rsync into the tenant's folder). **Run
+pre-flight test** in the same dialog checks all of it first — both
+agents online, target folder free, sshd and the key, SSH from the source,
+a 16 MB test copy (throughput and a copy-time estimate), integrity, disk
+space and the backup destination — without touching the tenants.
+
+**Images and manifests:** each tenant keeps the images it was created
+with (pinned by digest) until you **Upgrade** it in the tenant dialog;
+changing Cloud Settings never changes a running tenant. A manifest
+(`rmmagic-tenant.json`) next to each tenant's data records what it is and
+runs, so **Find stacks on disk** on a server page can import its stacks
+again — e.g. after a host is decommissioned and added back.
+
+**Backups:** Cloud Settings → *Backup destinations* (folder/NFS mount,
+SFTP or S3) and *Backup policies* (schedule + retention); assign a
+policy in the tenant dialog's Backups tab or as the default for new
+tenants. Backups are encrypted restic snapshots taken by each server's
+agent; restore is in the same tab.
+
 See `docs/API.md` (CloudManager) for the API and security model.
 
 ### Agents installed before the sandbox fix (Linux)

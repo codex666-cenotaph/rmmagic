@@ -27,8 +27,12 @@ const (
 //     tenant never stays "provisioning" forever;
 //   - queue a health sweep per server that hosts running tenants, at the
 //     tenant's configured interval, through the server's agent;
+//   - advance migrations with no task in flight (queued ones waiting for
+//     a slot, and any whose follow-up the gateway couldn't start);
+//   - queue backups that are due under each tenant's policy;
 //   - prune old health history.
 func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
+	var created []cloud.Task
 	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		if err := cloud.EnsureBuiltinTemplates(ctx, tx, tenantID); err != nil {
 			return fmt.Errorf("seed templates: %w", err)
@@ -38,9 +42,11 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 			return err
 		}
 		for _, c := range cmds {
-			if err := cloud.ApplyResult(ctx, tx, tenantID, c); err != nil {
+			more, err := cloud.ApplyResult(ctx, tx, w.Box, tenantID, c)
+			if err != nil {
 				return fmt.Errorf("apply %s: %w", c, err)
 			}
+			created = append(created, more...)
 		}
 		return nil
 	})
@@ -48,7 +54,46 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		return err
 	}
 
-	var created []cloud.Task
+	if w.Box != nil {
+		err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+			ids, err := store.ListIdleCloudMigrations(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				// One migration that can't advance must not hold up the rest.
+				sp, err := tx.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				more, err := cloud.AdvanceMigration(ctx, sp, w.Box, tenantID, id)
+				if err != nil {
+					_ = sp.Rollback(ctx)
+					w.Log.Error("cloud migration not advanced", "migration_id", id, "error", err)
+					continue
+				}
+				if err := sp.Commit(ctx); err != nil {
+					return err
+				}
+				created = append(created, more...)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		more, err := w.backfillManifests(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		created = append(created, more...)
+		more, err = w.scheduleCloudBackups(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		created = append(created, more...)
+	}
+
 	err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		set, err := store.GetCloudSettings(ctx, tx)
 		if err != nil {
@@ -59,15 +104,9 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 			return err
 		}
 		interval := time.Duration(set.HealthIntervalS) * time.Second
-		templates := map[uuid.UUID]cloud.Template{}
-		stored, err := store.ListCloudTemplates(ctx, tx)
+		templates, err := cloud.TemplateSpecs(ctx, tx)
 		if err != nil {
 			return err
-		}
-		for _, st := range stored {
-			if t, err := cloud.FromStore(st); err == nil {
-				templates[st.ID] = t
-			}
 		}
 		for _, cs := range servers {
 			if cs.DeviceStatus != "active" || cs.DeviceOS != "linux" {
@@ -89,10 +128,9 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 					continue
 				}
 				stacks = append(stacks, fmt.Sprintf("%s %s", t.ID, t.DataPath))
-				if t.TemplateID != nil {
-					if tpl, ok := templates[*t.TemplateID]; ok {
-						checks = append(checks, cloud.HealthChecks(t.ID, tpl.TemplateSpec, t.Ports)...)
-					}
+				// The ports of what the tenant actually runs.
+				if spec := cloud.EffectiveSpec(t, templates); spec != nil {
+					checks = append(checks, cloud.HealthChecks(t.ID, *spec, t.Ports)...)
 				}
 			}
 			if len(stacks) == 0 {
@@ -136,4 +174,89 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		}
 	}
 	return nil
+}
+
+// scheduleCloudBackups queues a backup task for every tenant whose policy
+// says one is due, on the tenant's current server. Tenants in the middle
+// of a migration or another task, or whose server is offline, wait.
+func (w *Worker) scheduleCloudBackups(ctx context.Context, tenantID uuid.UUID) ([]cloud.Task, error) {
+	var created []cloud.Task
+	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		due, err := store.ListBackupSchedules(ctx, tx)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		for _, d := range due {
+			if d.Running || (d.Status != "running" && d.Status != "stopped") {
+				continue
+			}
+			if !cloud.BackupDue(d.Policy, d.LastStarted, now) {
+				continue
+			}
+			cs, err := store.GetCloudServer(ctx, tx, d.ServerID)
+			if err != nil {
+				return err
+			}
+			if cs.DeviceStatus != "active" || cs.DeviceLastSeen == nil || time.Since(*cs.DeviceLastSeen) > cloudOnlineWindow {
+				continue
+			}
+			// A savepoint per tenant: one that can't be queued must not
+			// abort the others.
+			sp, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			t, err := cloud.StartBackup(ctx, sp, w.Box, tenantID, d.CloudTenantID, nil, "schedule")
+			if err != nil {
+				_ = sp.Rollback(ctx)
+				w.Log.Warn("cloud backup not queued", "cloud_tenant_id", d.CloudTenantID, "error", err)
+				continue
+			}
+			if err := sp.Commit(ctx); err != nil {
+				return err
+			}
+			created = append(created, t)
+		}
+		return nil
+	})
+	return created, err
+}
+
+// backfillManifests has the agent write a manifest for tenants deployed
+// before manifests existed (and reports what images they really run).
+func (w *Worker) backfillManifests(ctx context.Context, tenantID uuid.UUID) ([]cloud.Task, error) {
+	var created []cloud.Task
+	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		ids, err := store.TenantsNeedingManifest(ctx, tx, 20)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			t, err := store.GetCloudTenant(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			cs, err := store.GetCloudServer(ctx, tx, t.ServerID)
+			if err != nil {
+				return err
+			}
+			if cs.DeviceStatus != "active" || cs.DeviceLastSeen == nil || time.Since(*cs.DeviceLastSeen) > cloudOnlineWindow {
+				continue
+			}
+			params, err := cloud.ManifestTaskParams(ctx, tx, t)
+			if err != nil {
+				w.Log.Warn("cloud manifest not queued", "cloud_tenant_id", id, "error", err)
+				continue
+			}
+			task, err := cloud.CreateTask(ctx, tx, tenantID, cs, &t.ID, cloud.ActionManifest, params, nil, 0)
+			if err != nil {
+				w.Log.Warn("cloud manifest not queued", "cloud_tenant_id", id, "error", err)
+				continue
+			}
+			created = append(created, task)
+		}
+		return nil
+	})
+	return created, err
 }

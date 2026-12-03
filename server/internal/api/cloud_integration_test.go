@@ -45,6 +45,8 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Like the real agent: deploy tasks carry the template (2 MiB limit).
+	ws.SetReadLimit(2 << 20)
 	defer ws.Close(websocket.StatusNormalClosure, "")
 	ch := wsRead(t, ctx, ws)
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
@@ -133,6 +135,12 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)
 		return s["cpu_cores"] == float64(8)
 	})
+	// A new server also gets a discovery of the stacks already on its disk.
+	cmd, spec = nextCommand("discover")
+	if !strings.Contains(spec.Body, "DISCOVER_OK") || spec.Parameters["DATA_ROOT"] != "/srv/cloud" {
+		t.Fatalf("second task after create must be a discovery: %v", spec.Parameters)
+	}
+	reply(cmd, true, "CM:stack_legacy=old-stack\nDISCOVER_OK\n")
 	srvJSON := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)
 	if srvJSON["ram_gb"] != float64(32) || srvJSON["os_info"] != "Ubuntu 24.04 LTS" || srvJSON["status"] != "online" {
 		t.Fatalf("server facts not applied: %v", srvJSON)
@@ -327,16 +335,18 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		len(p["SECRET_API_TOKEN"]) != 16 || p["DATA_DIRS"] != "html" || p["VAR_NC_PORT"] != "" {
 		t.Fatalf("custom template params: %v", p)
 	}
-	reply(cmd, true, "PROVISIONED_OK\nconfigured Hello\nCM:post_install=ok\nPOST_INSTALL_OK\n")
+	reply(cmd, true, "PROVISIONED_OK\nCM:img=WEB_IMAGE|nginx:1.27|sha256:"+strings.Repeat("ab", 32)+"\nconfigured Hello\nCM:post_install=ok\nPOST_INSTALL_OK\n")
 	waitFor("site running", func() bool { return tenantStatus(webTenantID) == "running" })
 	sd := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)
 	if sd["url"] != "http://cloud.example.test:8102" || sd["variables"].(map[string]any)["SITE_TITLE"] != "Hello" {
 		t.Fatalf("site detail: %v", sd)
 	}
-	// Editing a template bumps its version: its tenants are outdated
-	// until redeployed, and a redeploy picks up new ports and secrets.
+	// Editing a template bumps its version: its tenants are outdated.
+	// A redeploy keeps what the tenant runs; an upgrade moves it to the
+	// new version (new ports allocated, secrets kept).
 	webTpl["ports"] = []obj{{"key": "WEB_PORT", "label": "Website", "base": 8100, "public": true},
 		{"key": "ADMIN_PORT", "label": "Admin", "base": 8100}}
+	webTpl["variables"].([]obj)[0]["default"] = "nginx:1.28"
 	upd := alpha.req(t, "PUT", "/api/v1/cloud/templates/"+webID, webTpl, 200)
 	if upd["version"] != float64(2) {
 		t.Fatalf("update: %v", upd)
@@ -346,15 +356,31 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	}
 	alpha.post(t, "/api/v1/cloud/tenants/"+webTenantID+"/action", obj{"action": "redeploy"}, 202)
 	cmd, spec = nextCommand("redeploy custom template")
-	if spec.Parameters["VAR_WEB_PORT"] != "8102" || spec.Parameters["VAR_ADMIN_PORT"] != "8103" ||
-		spec.Parameters["SECRET_API_TOKEN"] != p["SECRET_API_TOKEN"] {
-		t.Fatalf("redeploy params: %v", spec.Parameters)
+	if spec.Parameters["VAR_WEB_PORT"] != "8102" || spec.Parameters["VAR_ADMIN_PORT"] != "" ||
+		spec.Parameters["VAR_WEB_IMAGE"] != "nginx:1.27@sha256:"+strings.Repeat("ab", 32) ||
+		spec.Parameters["TEMPLATE_VERSION"] != "1" {
+		t.Fatalf("a redeploy must keep the tenant's spec and pinned image: %v", spec.Parameters)
 	}
 	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
 	waitFor("site redeployed", func() bool {
 		d := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)
-		return d["status"] == "running" && d["template_outdated"] == false
+		return d["status"] == "running" && d["template_outdated"] == true
 	})
+	alpha.post(t, "/api/v1/cloud/tenants/"+webTenantID+"/action", obj{"action": "upgrade"}, 202)
+	cmd, spec = nextCommand("upgrade custom template")
+	if spec.Parameters["VAR_WEB_PORT"] != "8102" || spec.Parameters["VAR_ADMIN_PORT"] != "8103" ||
+		spec.Parameters["VAR_WEB_IMAGE"] != "nginx:1.28" || spec.Parameters["TEMPLATE_VERSION"] != "2" ||
+		spec.Parameters["SECRET_API_TOKEN"] != p["SECRET_API_TOKEN"] {
+		t.Fatalf("upgrade params: %v", spec.Parameters)
+	}
+	reply(cmd, true, "PROVISIONED_OK\nCM:img=WEB_IMAGE|nginx:1.28|sha256:"+strings.Repeat("cd", 32)+"\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("site upgraded", func() bool {
+		d := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)
+		return d["status"] == "running" && d["template_outdated"] == false && len(d["ports"].([]any)) == 2
+	})
+	if im := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)["images"].(map[string]any)["WEB_IMAGE"].(map[string]any); im["ref"] != "nginx:1.28" || im["digest"] != "sha256:"+strings.Repeat("cd", 32) {
+		t.Fatalf("upgraded image not recorded: %v", im)
+	}
 	// In-use templates can't be deleted; the RMM tenant boundary holds.
 	alpha.req(t, "DELETE", "/api/v1/cloud/templates/"+webID, nil, 409)
 	beta.get(t, "/api/v1/cloud/templates/"+webID, 404)

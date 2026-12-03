@@ -16,24 +16,30 @@ import (
 // CloudTemplate is a library entry. Variables and Ports are the JSON
 // arrays the cloud package defines (cloud.TemplateVar / TemplatePort).
 type CloudTemplate struct {
-	ID          uuid.UUID
-	Slug        string
-	Name        string
-	Description string
-	BuiltinKey  *string
-	Compose     string
-	PostInstall string
-	Variables   json.RawMessage
-	Ports       json.RawMessage
-	DataDirs    []string
-	Version     int
-	TenantCount int
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID             uuid.UUID
+	Slug           string
+	Name           string
+	Description    string
+	BuiltinKey     *string
+	Compose        string
+	PreStart       string
+	PostInstall    string
+	PreBackup      string
+	PostBackup     string
+	BackupExcludes []string
+	FreezeFirst    []string
+	Variables      json.RawMessage
+	Ports          json.RawMessage
+	DataDirs       []string
+	Version        int
+	TenantCount    int
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 const cloudTemplateSelect = `
-	SELECT ct.id, ct.slug, ct.name, ct.description, ct.builtin_key, ct.compose, ct.post_install,
+	SELECT ct.id, ct.slug, ct.name, ct.description, ct.builtin_key, ct.compose,
+	       ct.pre_start, ct.post_install, ct.pre_backup, ct.post_backup, ct.backup_excludes, ct.freeze_first,
 	       ct.variables, ct.ports, ct.data_dirs, ct.version,
 	       (SELECT count(*) FROM cloud_tenants t WHERE t.template_id = ct.id),
 	       ct.created_at, ct.updated_at
@@ -41,7 +47,8 @@ const cloudTemplateSelect = `
 
 func scanCloudTemplate(row pgx.Row) (CloudTemplate, error) {
 	var t CloudTemplate
-	err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Description, &t.BuiltinKey, &t.Compose, &t.PostInstall,
+	err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Description, &t.BuiltinKey, &t.Compose,
+		&t.PreStart, &t.PostInstall, &t.PreBackup, &t.PostBackup, &t.BackupExcludes, &t.FreezeFirst,
 		&t.Variables, &t.Ports, &t.DataDirs, &t.Version, &t.TenantCount, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
@@ -78,27 +85,44 @@ func GetCloudTemplateByBuiltin(ctx context.Context, tx pgx.Tx, key string) (Clou
 
 // CloudTemplateInput is a template's editable content.
 type CloudTemplateInput struct {
-	Slug        string
-	Name        string
-	Description string
-	BuiltinKey  *string
-	Compose     string
-	PostInstall string
-	Variables   json.RawMessage
-	Ports       json.RawMessage
-	DataDirs    []string
+	Slug           string
+	Name           string
+	Description    string
+	BuiltinKey     *string
+	Compose        string
+	PreStart       string
+	PostInstall    string
+	PreBackup      string
+	PostBackup     string
+	BackupExcludes []string
+	FreezeFirst    []string
+	Variables      json.RawMessage
+	Ports          json.RawMessage
+	DataDirs       []string
 }
 
-func CreateCloudTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CloudTemplateInput) (uuid.UUID, error) {
+func (in *CloudTemplateInput) normalize() {
 	if in.DataDirs == nil {
 		in.DataDirs = []string{}
 	}
+	if in.BackupExcludes == nil {
+		in.BackupExcludes = []string{}
+	}
+	if in.FreezeFirst == nil {
+		in.FreezeFirst = []string{}
+	}
+}
+
+func CreateCloudTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CloudTemplateInput) (uuid.UUID, error) {
+	in.normalize()
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
-		INSERT INTO cloud_templates (tenant_id, slug, name, description, builtin_key, compose, post_install,
+		INSERT INTO cloud_templates (tenant_id, slug, name, description, builtin_key, compose,
+		                             pre_start, post_install, pre_backup, post_backup, backup_excludes, freeze_first,
 		                             variables, ports, data_dirs)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-		tenantID, in.Slug, in.Name, in.Description, in.BuiltinKey, in.Compose, in.PostInstall,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+		tenantID, in.Slug, in.Name, in.Description, in.BuiltinKey, in.Compose,
+		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
 		in.Variables, in.Ports, in.DataDirs).Scan(&id)
 	return id, err
 }
@@ -106,14 +130,15 @@ func CreateCloudTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in 
 // UpdateCloudTemplate replaces a template's content and bumps its version.
 // The built-in origin is kept (it enables "reset to built-in").
 func UpdateCloudTemplate(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudTemplateInput) error {
-	if in.DataDirs == nil {
-		in.DataDirs = []string{}
-	}
+	in.normalize()
 	tag, err := tx.Exec(ctx, `
-		UPDATE cloud_templates SET slug=$2, name=$3, description=$4, compose=$5, post_install=$6,
-		       variables=$7, ports=$8, data_dirs=$9, version = version + 1, updated_at = now()
+		UPDATE cloud_templates SET slug=$2, name=$3, description=$4, compose=$5,
+		       pre_start=$6, post_install=$7, pre_backup=$8, post_backup=$9, backup_excludes=$10, freeze_first=$11,
+		       variables=$12, ports=$13, data_dirs=$14, version = version + 1, updated_at = now()
 		WHERE id = $1`,
-		id, in.Slug, in.Name, in.Description, in.Compose, in.PostInstall, in.Variables, in.Ports, in.DataDirs)
+		id, in.Slug, in.Name, in.Description, in.Compose,
+		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
+		in.Variables, in.Ports, in.DataDirs)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -206,9 +231,14 @@ func LegacyCloudPortBases(ctx context.Context, tx pgx.Tx) (map[string]int, error
 
 // --- tenant ports ---
 
-// UsedCloudPorts returns every port allocated on a server.
+// UsedCloudPorts returns every port taken on a server: allocated to a
+// tenant, or reserved there by a move/copy still in flight.
 func UsedCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) (map[int]bool, error) {
-	rows, err := tx.Query(ctx, `SELECT port FROM cloud_tenant_ports WHERE server_id = $1`, serverID)
+	rows, err := tx.Query(ctx, `
+		SELECT port FROM cloud_tenant_ports WHERE server_id = $1
+		UNION
+		SELECT (e.value)::int FROM cloud_migrations m, jsonb_each_text(m.target_ports) e
+		WHERE m.target_server_id = $1 AND m.status IN ('queued','running') AND m.kind <> 'preflight'`, serverID)
 	if err != nil {
 		return nil, err
 	}
@@ -227,12 +257,10 @@ func UsedCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) (map[int
 // ErrNoFreePort is returned when a server has no free port above a base.
 var ErrNoFreePort = errors.New("no free port")
 
-// AllocateCloudPorts gives the tenant a port for every key it doesn't
-// have yet: the lowest free port on the server at or above the key's
-// base. Callers hold the server lock (LockCloudServer); the UNIQUE
-// (server_id, port) constraint is the backstop. Returns the tenant's
-// full key → port map.
-func AllocateCloudPorts(ctx context.Context, tx pgx.Tx, tenantID, serverID, cloudTenantID uuid.UUID,
+// PickCloudPorts chooses a port for every requested key not in have: the
+// lowest free port on the server at or above the key's base. Nothing is
+// stored. Callers hold the server lock (LockCloudServer).
+func PickCloudPorts(ctx context.Context, tx pgx.Tx, serverID uuid.UUID,
 	have map[string]int, want []PortRequest) (map[string]int, error) {
 	out := map[string]int{}
 	for k, v := range have {
@@ -248,6 +276,9 @@ func AllocateCloudPorts(ctx context.Context, tx pgx.Tx, tenantID, serverID, clou
 			if used, err = UsedCloudPorts(ctx, tx, serverID); err != nil {
 				return nil, err
 			}
+			for _, v := range have {
+				used[v] = true
+			}
 		}
 		port := w.Base
 		for used[port] {
@@ -256,31 +287,55 @@ func AllocateCloudPorts(ctx context.Context, tx pgx.Tx, tenantID, serverID, clou
 		if port > 65535 {
 			return nil, fmt.Errorf("%w for %s at or above %d", ErrNoFreePort, w.Key, w.Base)
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO cloud_tenant_ports (cloud_tenant_id, tenant_id, server_id, key, port)
-			VALUES ($1,$2,$3,$4,$5)`, cloudTenantID, tenantID, serverID, w.Key, port); err != nil {
-			return nil, err
-		}
 		used[port] = true
 		out[w.Key] = port
 	}
 	return out, nil
 }
 
+// AllocateCloudPorts gives the tenant a port for every key it doesn't
+// have yet (see PickCloudPorts) and stores them. The UNIQUE (server_id,
+// port) constraint is the backstop. Returns the tenant's full key → port
+// map.
+func AllocateCloudPorts(ctx context.Context, tx pgx.Tx, serverID, cloudTenantID uuid.UUID,
+	have map[string]int, want []PortRequest) (map[string]int, error) {
+	out, err := PickCloudPorts(ctx, tx, serverID, have, want)
+	if err != nil {
+		return nil, err
+	}
+	for k, port := range out {
+		if _, had := have[k]; had {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO cloud_tenant_ports (cloud_tenant_id, tenant_id, server_id, key, port)
+			SELECT $1, tenant_id, $2, $3, $4 FROM cloud_tenants WHERE id = $1`,
+			cloudTenantID, serverID, k, port); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// SetCloudTenantPorts replaces a tenant's ports (a move, copy or import
+// brings its own).
+func SetCloudTenantPorts(ctx context.Context, tx pgx.Tx, cloudTenantID, serverID uuid.UUID, ports map[string]int) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM cloud_tenant_ports WHERE cloud_tenant_id = $1`, cloudTenantID); err != nil {
+		return err
+	}
+	for k, port := range ports {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO cloud_tenant_ports (cloud_tenant_id, tenant_id, server_id, key, port)
+			SELECT $1, tenant_id, $2, $3, $4 FROM cloud_tenants WHERE id = $1`,
+			cloudTenantID, serverID, k, port); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // PortRequest asks for a port of a key at or above a base.
 type PortRequest struct {
 	Key  string
 	Base int
-}
-
-// --- tenant template fields ---
-
-// SetCloudTenantDeployed records the template version a deploy used and
-// (when given) the re-sealed secrets.
-func SetCloudTenantDeployed(ctx context.Context, tx pgx.Tx, id uuid.UUID, version int, sealed []byte) error {
-	_, err := tx.Exec(ctx, `
-		UPDATE cloud_tenants SET template_version = $2,
-		       secrets_sealed = COALESCE($3, secrets_sealed), updated_at = now()
-		WHERE id = $1`, id, version, sealed)
-	return err
 }

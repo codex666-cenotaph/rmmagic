@@ -8,6 +8,7 @@ import { ErrorText, fmtRelative, fmtTime } from "../../components/ui";
 import { MetricCard } from "../DeviceDetailPage";
 import { ServerFormModal } from "./CloudServersPage";
 import { TenantTable } from "./CloudTenantsPage";
+import { FindStacksButton, StacksOnDisk, useStacksOnDisk } from "./CloudImport";
 import {
   ACTION_LABEL,
   dockerLabel,
@@ -59,6 +60,7 @@ export function CloudServerDetailPage() {
       invalidate();
     },
   });
+  const stacks = useStacksOnDisk(server.data);
   const del = useMutation({
     mutationFn: () => api.deleteCloudServer(id),
     onSuccess: () => {
@@ -108,6 +110,7 @@ export function CloudServerDetailPage() {
             <button type="button" onClick={() => setEditing(true)}>
               Edit
             </button>
+            <FindStacksButton server={s} st={stacks} />
             <button
               type="button"
               disabled={!usable || cleanup.isPending}
@@ -140,6 +143,7 @@ export function CloudServerDetailPage() {
       {s.last_error && <p className="error">Last probe failed: {s.last_error}</p>}
       <ErrorText error={probe.error || cleanup.error || del.error} />
       {cleanupTask && <CleanupResult taskId={cleanupTask} onClose={() => setCleanupTask(null)} />}
+      <StacksOnDisk server={s} st={stacks} />
 
       <div className="stat-grid">
         <StatCard label="CPU" value={s.cpu_cores ? `${s.cpu_cores} cores` : "—"} sub="probed" />
@@ -193,7 +197,13 @@ export function CloudServerDetailPage() {
 
 function CleanupResult({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const task = useCloudTask(taskId);
-  const res = task.data?.result as { ok: boolean; removed: string[]; error: string | null } | null;
+  const res = task.data?.result as {
+    ok: boolean;
+    removed: string[];
+    revoked?: string[];
+    error: string | null;
+  } | null;
+  const revoked = res?.revoked ?? [];
   return (
     <div className="panel" style={{ display: "flex", gap: 12, alignItems: "center" }}>
       <div style={{ flex: 1 }}>
@@ -203,7 +213,9 @@ function CleanupResult({ taskId, onClose }: { taskId: string; onClose: () => voi
             Cleanup finished:{" "}
             {res.removed.length
               ? `removed ${res.removed.join(", ")}`
-              : "no orphaned stacks found"}
+              : "no orphaned stacks or partial copies found"}
+            {revoked.length > 0 &&
+              `; revoked ${revoked.length} leftover migration transfer key${revoked.length > 1 ? "s" : ""}`}
             .
           </span>
         )}

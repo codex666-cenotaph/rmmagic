@@ -223,6 +223,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/probe", Perm: auth.PermCloudManage, Handler: s.handleCloudServerProbe},
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/cleanup", Perm: auth.PermCloudManage, Handler: s.handleCloudServerCleanup},
 		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/browse", Perm: auth.PermCloudManage, Handler: s.handleCloudServerBrowse},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/discover", Perm: auth.PermCloudManage, Handler: s.handleCloudServerDiscover},
+		{Method: "POST", Pattern: "/api/v1/cloud/servers/{id}/import", Perm: auth.PermCloudManage, Handler: s.handleCloudServerImport},
 		{Method: "GET", Pattern: "/api/v1/cloud/servers/{id}/tasks", Perm: auth.PermCloudRead, Handler: s.handleListCloudServerTasks},
 		{Method: "GET", Pattern: "/api/v1/cloud/tasks/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudTask},
 		{Method: "GET", Pattern: "/api/v1/cloud/tenants", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenants},
@@ -238,6 +240,29 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Pattern: "/api/v1/cloud/templates/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTemplate},
 		{Method: "GET", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudRead, Handler: s.handleGetCloudSettings},
 		{Method: "PUT", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudSettings},
+		// Moving / copying tenants between servers.
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudMigrations},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/preflight", Perm: auth.PermCloudManage, Handler: s.handlePreflightCloudMigrations},
+		{Method: "GET", Pattern: "/api/v1/cloud/migrations", Perm: auth.PermCloudRead, Handler: s.handleListCloudMigrations},
+		{Method: "GET", Pattern: "/api/v1/cloud/migrations/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudMigration},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/cancel", Perm: auth.PermCloudManage, Handler: s.handleCancelCloudMigration},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/cutover", Perm: auth.PermCloudManage, Handler: s.handleCutoverCloudMigration},
+		{Method: "POST", Pattern: "/api/v1/cloud/migrations/{id}/abort", Perm: auth.PermCloudManage, Handler: s.handleAbortCloudMigration},
+		// Backups: destinations and policies (Cloud Settings), per-tenant runs.
+		{Method: "GET", Pattern: "/api/v1/cloud/backup/destinations", Perm: auth.PermCloudRead, Handler: s.handleListBackupDestinations},
+		{Method: "POST", Pattern: "/api/v1/cloud/backup/destinations", Perm: auth.PermCloudManage, Handler: s.handleCreateBackupDestination},
+		{Method: "PATCH", Pattern: "/api/v1/cloud/backup/destinations/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateBackupDestination},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/backup/destinations/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteBackupDestination},
+		{Method: "POST", Pattern: "/api/v1/cloud/backup/destinations/{id}/test", Perm: auth.PermCloudManage, Handler: s.handleTestBackupDestination},
+		{Method: "POST", Pattern: "/api/v1/cloud/backup/destinations/{id}/reveal-password", Perm: auth.PermCloudManage, Handler: s.handleBackupDestinationSecret},
+		{Method: "GET", Pattern: "/api/v1/cloud/backup/policies", Perm: auth.PermCloudRead, Handler: s.handleListBackupPolicies},
+		{Method: "POST", Pattern: "/api/v1/cloud/backup/policies", Perm: auth.PermCloudManage, Handler: s.handleCreateBackupPolicy},
+		{Method: "PATCH", Pattern: "/api/v1/cloud/backup/policies/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateBackupPolicy},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/backup/policies/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteBackupPolicy},
+		{Method: "PUT", Pattern: "/api/v1/cloud/tenants/{id}/backup-policy", Perm: auth.PermCloudManage, Handler: s.handleSetCloudTenantBackupPolicy},
+		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/backups", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenantBackups},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backup", Perm: auth.PermCloudManage, Handler: s.handleRunCloudTenantBackup},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/restore", Perm: auth.PermCloudManage, Handler: s.handleRestoreCloudTenant},
 
 		// Agent-facing: no user session; each handler authenticates the
 		// device itself (enrollment token / Ed25519 request signature).

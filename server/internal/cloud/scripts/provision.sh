@@ -1,44 +1,55 @@
 # provision: deploy a tenant from its environment template. Installs
 # Docker if needed, writes the template's compose stack, .env and secret
-# files, starts it, then runs the template's post-install hook.
-# Idempotent: re-running it is a redeploy with the same secrets.
+# files, starts it, records the manifest, then runs the post-install hook.
+# Idempotent: re-running it is a redeploy with the same secrets. Also the
+# second half of a restore (after restore.sh) and a move's finalize.
 #
 # Inputs (all RMM_PARAM_*, nothing spliced into this script):
 #   NAME, DATA_PATH, PUBLIC_HOST, ADMIN_EMAIL
 #   COMPOSE_B64       the template's docker-compose.yml, base64
-#   POST_INSTALL_B64  the template's post-install hook (bash), base64; optional
+#   PRE_START_B64     hook run before `up` (optional)
+#   POST_INSTALL_B64  hook run after `up` (optional)
+#   SPEC_B64          the template definition, kept as rmmagic-template.json
 #   DATA_DIRS         space-separated folders to create in the tenant folder
-#   VAR_<KEY>         ports, constants and inputs (written to .env)
+#   VAR_<KEY>         ports, constants, inputs, images (written to .env)
 #   SECRET_<KEY>      secrets (written to secrets/<key>, never to the compose file)
 #   ENV_SECRETS       space-separated secret keys also written to .env
+#   IMAGE_KEYS        image variables (recorded in the manifest, digests reported)
+#   USE_MANIFEST_IMAGES=1  deploy the images the (restored) manifest records
+#   MIGRATION_ID, STOP_AFTER  move/copy finalize
 NAME=$(param NAME)
 P=$(param DATA_PATH)
 safe_tenant_path "$P" "$NAME"
 step() { echo "==> $*"; }
 
+# Migration finalize: the one-off transfer key is revoked first, whatever
+# happens next.
+if [ -n "$(param MIGRATION_ID)" ]; then
+	revoke_migration_key "$(param MIGRATION_ID)"
+fi
+# finish runs on every successful exit: drop the migration marker and,
+# when asked (a stopped tenant was moved, or a copy that shouldn't run),
+# leave the stack stopped.
+finish() {
+	rm -f "$P/.rmmagic-migration"
+	if [ -n "${RESTORE_OLD:-}" ]; then
+		rm -rf -- "$RESTORE_OLD"
+		RESTORE_DONE=1
+	fi
+	if [ "$(param STOP_AFTER)" = 1 ]; then
+		step "Stopping the stack (it was not running before)"
+		(cd "$P" && docker compose stop 2>&1) || true
+		cm stopped 1
+	fi
+}
+
 step "Checking Docker"
-if ! command -v docker >/dev/null 2>&1; then
-	step "Installing docker.io"
-	apt-get update -qq || die "apt-get update failed"
-	apt-get install -y -qq docker.io curl || die "docker install failed"
-	systemctl enable --now docker || die "could not start docker"
-fi
-command -v curl >/dev/null 2>&1 || apt-get install -y -qq curl || true
-if ! docker compose version >/dev/null 2>&1; then
-	# docker-compose-plugin is only in Docker's own repo, so install the
-	# pinned standalone plugin binary.
-	step "Installing docker compose plugin"
-	COMPOSE_VER=v2.27.1
-	mkdir -p /usr/local/lib/docker/cli-plugins
-	curl -fsSL "https://github.com/docker/compose/releases/download/$COMPOSE_VER/docker-compose-linux-$(uname -m)" \
-		-o /usr/local/lib/docker/cli-plugins/docker-compose || die "compose download failed"
-	chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-fi
+ensure_docker
 
 step "Writing stack to $P"
 # Data dirs keep normal permissions: the containers' entrypoints chown
-# them to their service users. Only secrets, .env, the compose file and
-# the hook are root-only.
+# them to their service users. Only secrets, .env and the compose file
+# are root-only.
 mkdir -p "$P"
 chmod 755 "$P"
 for d in $(param DATA_DIRS); do
@@ -56,6 +67,18 @@ for v in $(compgen -A variable RMM_PARAM_SECRET_ || true); do
 	printf '%s' "${!v}" >"$P/secrets/${key,,}"
 done
 chmod 600 "$P"/secrets/* 2>/dev/null || true
+
+# Images: the tenant's pinned ones (name@digest once known). A restore
+# deploys what the restored manifest says the data ran on, so older data
+# never starts on newer images than it was saved with.
+for key in $(param IMAGE_KEYS); do
+	MF_IMG[$key]=$(param "VAR_$key")
+	if [ "$(param USE_MANIFEST_IMAGES)" = 1 ] && [ -f "$P/$MANIFEST_FILE" ] && v=$(manifest_image "$P/$MANIFEST_FILE" "$key"); then
+		MF_IMG[$key]=$v
+		export "RMM_PARAM_VAR_$key=$v"
+		echo "Using the image recorded with the restored data for $key: $v"
+	fi
+done
 
 # .env values are single-quoted: compose takes them literally (no $
 # interpolation). The server refuses values containing quotes or newlines.
@@ -78,12 +101,6 @@ chmod 600 "$P/.env"
 	param COMPOSE_B64 | base64 -d || die "invalid compose file"
 } >"$P/docker-compose.yml"
 chmod 600 "$P/docker-compose.yml"
-HOOK="$P/.cm-post-install.sh"
-rm -f "$HOOK"
-if [ -n "$(param POST_INSTALL_B64)" ]; then
-	param POST_INSTALL_B64 | base64 -d >"$HOOK" || die "invalid post-install hook"
-	chmod 700 "$HOOK"
-fi
 umask 022
 
 cd "$P"
@@ -91,34 +108,24 @@ step "Pulling images"
 docker compose pull --quiet 2>&1 || die "image pull failed"
 # Bring down any previous stack first so a redeploy releases its ports.
 docker compose down --remove-orphans >/dev/null 2>&1 || true
+HOOK_SECRETS=1
+run_hook "$P" pre-start "$(param PRE_START_B64)" || die "the template's pre-start hook failed"
 step "Starting services"
 docker compose up -d 2>&1 || die "docker compose up failed"
 echo "PROVISIONED_OK"
+write_manifest "$P"
 
-if [ ! -f "$HOOK" ]; then
+if [ -z "$(param POST_INSTALL_B64)" ]; then
 	cm post_install none
+	finish
 	echo "POST_INSTALL_OK"
 	exit 0
 fi
-
-step "Running post-install hook"
-# The hook sees the same values as the stack: tenant facts, ports,
-# variables and secrets. Its output can't forge result lines.
-(
-	export TENANT="$NAME" DATA_PATH="$P" PUBLIC_HOST ADMIN_EMAIL
-	PUBLIC_HOST=$(param PUBLIC_HOST)
-	ADMIN_EMAIL=$(param ADMIN_EMAIL)
-	for v in $(compgen -A variable RMM_PARAM_VAR_ || true); do export "${v#RMM_PARAM_VAR_}=${!v}"; done
-	for v in $(compgen -A variable RMM_PARAM_SECRET_ || true); do export "${v#RMM_PARAM_SECRET_}=${!v}"; done
-	for v in $(compgen -A variable RMM_PARAM_ || true); do unset "$v"; done
-	exec bash "$HOOK"
-) 2>&1 | sed -u 's/^CM:/CM_:/'
-rc=${PIPESTATUS[0]}
-rm -f "$HOOK"
-if [ "$rc" = 0 ]; then
+if run_hook "$P" post-install "$(param POST_INSTALL_B64)"; then
 	cm post_install ok
 else
-	echo "WARNING: post-install hook exited with status $rc"
+	echo "WARNING: the post-install hook failed"
 	cm post_install failed
 fi
+finish
 echo "POST_INSTALL_OK"

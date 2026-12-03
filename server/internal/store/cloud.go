@@ -13,18 +13,24 @@ import (
 // --- settings ---
 
 // CloudSettings are the per-tenant CloudManager defaults. Images and port
-// bases live in environment templates (see cloud_templates).
+// bases live in environment templates (see cloud_templates); the old
+// settings columns only seed the built-in template.
 type CloudSettings struct {
-	TenantDataRoot  string     `json:"tenant_data_root"`
-	HealthIntervalS int        `json:"health_interval_s"`
-	UpdatedAt       *time.Time `json:"updated_at,omitempty"`
+	TenantDataRoot  string `json:"tenant_data_root"`
+	HealthIntervalS int    `json:"health_interval_s"`
+	// Backup policy given to newly provisioned tenants (nil = none).
+	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
+	// How many migrations may run at once per server.
+	MigrationParallel int        `json:"migration_parallel"`
+	UpdatedAt         *time.Time `json:"updated_at,omitempty"`
 }
 
 // DefaultCloudSettings mirrors the column defaults in 0015_cloudmanager.
 func DefaultCloudSettings() CloudSettings {
 	return CloudSettings{
-		TenantDataRoot:  "/opt/cloudmanager/tenants",
-		HealthIntervalS: 300,
+		TenantDataRoot:    "/opt/cloudmanager/tenants",
+		HealthIntervalS:   300,
+		MigrationParallel: 2,
 	}
 }
 
@@ -34,8 +40,9 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 	s := DefaultCloudSettings()
 	var updated time.Time
 	err := tx.QueryRow(ctx, `
-		SELECT tenant_data_root, health_interval_s, updated_at FROM cloud_settings`).
-		Scan(&s.TenantDataRoot, &s.HealthIntervalS, &updated)
+		SELECT tenant_data_root, health_interval_s, default_backup_policy_id, migration_parallel, updated_at
+		FROM cloud_settings`).
+		Scan(&s.TenantDataRoot, &s.HealthIntervalS, &s.DefaultBackupPolicyID, &s.MigrationParallel, &updated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DefaultCloudSettings(), nil
 	}
@@ -48,13 +55,16 @@ func GetCloudSettings(ctx context.Context, tx pgx.Tx) (CloudSettings, error) {
 
 func SaveCloudSettings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, s CloudSettings) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO cloud_settings (tenant_id, tenant_data_root, health_interval_s)
-		VALUES ($1,$2,$3)
+		INSERT INTO cloud_settings (tenant_id, tenant_data_root, health_interval_s,
+		                            default_backup_policy_id, migration_parallel)
+		VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			tenant_data_root = EXCLUDED.tenant_data_root,
 			health_interval_s = EXCLUDED.health_interval_s,
+			default_backup_policy_id = EXCLUDED.default_backup_policy_id,
+			migration_parallel = EXCLUDED.migration_parallel,
 			updated_at = now()`,
-		tenantID, s.TenantDataRoot, s.HealthIntervalS)
+		tenantID, s.TenantDataRoot, s.HealthIntervalS, s.DefaultBackupPolicyID, s.MigrationParallel)
 	return err
 }
 
@@ -243,27 +253,42 @@ type CloudTenant struct {
 	// before the template library, until the built-in is attached).
 	TemplateID   *uuid.UUID
 	TemplateName *string
-	// Version last deployed vs. the template's current version.
+	TemplateSlug *string
+	// Version of the last successful deploy vs. the template's current.
 	TemplateVersion        *int
 	TemplateCurrentVersion *int
+	// Spec is the template definition (cloud.TemplateSpec JSON) of the
+	// last successful deploy; nil until there was one.
+	Spec json.RawMessage
 	// Non-secret input values.
 	Variables map[string]string
 	// Allocated ports, key → port.
-	Ports          map[string]int
+	Ports map[string]int
+	// Pinned images by variable key; digests once a deploy reported them.
+	Images         map[string]PinnedImage
 	ActiveJobID    *uuid.UUID
 	ActiveJobState *string // status of the active job, if any
+	BackupPolicyID *uuid.UUID
+	ManifestAt     *time.Time
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+// PinnedImage is an image reference a tenant runs and, once known, the
+// registry digest it resolved to on its server.
+type PinnedImage struct {
+	Ref    string  `json:"ref"`
+	Digest *string `json:"digest,omitempty"`
 }
 
 const cloudTenantSelect = `
 	SELECT t.id, t.server_id, cs.name, t.name, t.display_name, t.admin_email,
 	       t.secrets_sealed, t.data_path,
 	       t.status, t.provision_log, t.last_error, t.max_users, t.storage_gb,
-	       t.template_id, tpl.name, t.template_version, tpl.version, t.variables,
+	       t.template_id, tpl.name, tpl.slug, t.template_version, tpl.version, t.spec, t.variables, t.images,
 	       COALESCE((SELECT jsonb_object_agg(p.key, p.port) FROM cloud_tenant_ports p
 	                 WHERE p.cloud_tenant_id = t.id), '{}'::jsonb),
-	       t.active_job_id, j.status, t.created_at, t.updated_at
+	       t.active_job_id, j.status, t.backup_policy_id, t.manifest_at, t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
 	LEFT JOIN cloud_templates tpl ON tpl.id = t.template_id
@@ -274,9 +299,9 @@ func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.Name, &t.DisplayName, &t.AdminEmail,
 		&t.SecretsSealed, &t.DataPath,
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
-		&t.TemplateID, &t.TemplateName, &t.TemplateVersion, &t.TemplateCurrentVersion, &t.Variables,
-		&t.Ports,
-		&t.ActiveJobID, &t.ActiveJobState, &t.CreatedAt, &t.UpdatedAt)
+		&t.TemplateID, &t.TemplateName, &t.TemplateSlug, &t.TemplateVersion, &t.TemplateCurrentVersion,
+		&t.Spec, &t.Variables, &t.Images, &t.Ports,
+		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID, &t.ManifestAt, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -285,6 +310,9 @@ func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	}
 	if t.Ports == nil {
 		t.Ports = map[string]int{}
+	}
+	if t.Images == nil {
+		t.Images = map[string]PinnedImage{}
 	}
 	return t, err
 }
@@ -325,29 +353,51 @@ func GetCloudTenantForUpdate(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Clou
 }
 
 type NewCloudTenant struct {
-	ID            uuid.UUID
-	ServerID      uuid.UUID
-	TemplateID    uuid.UUID
-	Name          string
-	DisplayName   string
-	AdminEmail    string
-	Variables     map[string]string
-	SecretsSealed []byte
-	DataPath      string
-	MaxUsers      int
-	StorageGB     int
+	ID          uuid.UUID
+	ServerID    uuid.UUID
+	TemplateID  *uuid.UUID
+	Name        string
+	DisplayName string
+	AdminEmail  string
+	Variables   map[string]string
+	// Spec / TemplateVersion: a copy or import starts from what its source
+	// ran; nil for a new tenant (its template's current version deploys).
+	Spec            json.RawMessage
+	TemplateVersion *int
+	Images          map[string]PinnedImage
+	SecretsSealed   []byte
+	DataPath        string
+	MaxUsers        int
+	StorageGB       int
+	BackupPolicyID  *uuid.UUID
+	// Status to create the record in ("" = pending).
+	Status string
 }
 
+// CreateCloudTenant inserts a tenant; its ports are set separately
+// (AllocateCloudPorts / SetCloudTenantPorts).
 func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t NewCloudTenant) error {
+	if t.Status == "" {
+		t.Status = "pending"
+	}
 	if t.Variables == nil {
 		t.Variables = map[string]string{}
 	}
+	if t.Images == nil {
+		t.Images = map[string]PinnedImage{}
+	}
+	var spec any
+	if len(t.Spec) > 0 {
+		spec = t.Spec
+	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO cloud_tenants (id, tenant_id, server_id, template_id, name, display_name, admin_email,
-		                           variables, secrets_sealed, data_path, max_users, storage_gb)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-		t.ID, tenantID, t.ServerID, t.TemplateID, t.Name, t.DisplayName, t.AdminEmail,
-		t.Variables, t.SecretsSealed, t.DataPath, t.MaxUsers, t.StorageGB)
+		INSERT INTO cloud_tenants (id, tenant_id, server_id, template_id, template_version, spec, name,
+		                           display_name, admin_email, variables, images, secrets_sealed, data_path,
+		                           max_users, storage_gb, backup_policy_id, status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		t.ID, tenantID, t.ServerID, t.TemplateID, t.TemplateVersion, spec, t.Name,
+		t.DisplayName, t.AdminEmail, t.Variables, t.Images, t.SecretsSealed, t.DataPath,
+		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status)
 	return err
 }
 
@@ -637,4 +687,69 @@ func LatestCloudTenantHealth(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]Clou
 func PruneCloudTenantHealth(ctx context.Context, tx pgx.Tx, cutoff time.Time) (int64, error) {
 	tag, err := tx.Exec(ctx, `DELETE FROM cloud_tenant_health WHERE checked_at < $1`, cutoff)
 	return tag.RowsAffected(), err
+}
+
+// SetCloudTenantImages records the images a tenant runs (by variable
+// key): the references and, when known, the digests they resolved to.
+func SetCloudTenantImages(ctx context.Context, tx pgx.Tx, id uuid.UUID, im map[string]PinnedImage) error {
+	if im == nil {
+		im = map[string]PinnedImage{}
+	}
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET images = $2, updated_at = now() WHERE id = $1`, id, im)
+	return err
+}
+
+// SetCloudTenantSpec records what a successful deploy ran: the template
+// definition and the template version it came from.
+func SetCloudTenantSpec(ctx context.Context, tx pgx.Tx, id uuid.UUID, spec json.RawMessage, version *int) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_tenants SET spec = $2, template_version = COALESCE($3, template_version), updated_at = now()
+		WHERE id = $1`, id, spec, version)
+	return err
+}
+
+// MarkCloudTenantManifest records that the tenant's manifest was written.
+func MarkCloudTenantManifest(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET manifest_at = now() WHERE id = $1`, id)
+	return err
+}
+
+// ReplaceJobOutput overwrites a job's stored output (used to drop secrets
+// a task printed once they have been sealed).
+func ReplaceJobOutput(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, output string) error {
+	_, err := tx.Exec(ctx, `UPDATE job_outputs SET output = $2 WHERE job_id = $1`, jobID, output)
+	return err
+}
+
+// SetCloudTenantSecrets replaces a tenant's sealed secrets (import).
+func SetCloudTenantSecrets(ctx context.Context, tx pgx.Tx, id uuid.UUID, sealed []byte) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET secrets_sealed = $2, updated_at = now() WHERE id = $1`, id, sealed)
+	return err
+}
+
+// TenantsNeedingManifest lists running/stopped tenants whose manifest was
+// never written, with no task in flight and no manifest attempt in the
+// last hour.
+func TenantsNeedingManifest(ctx context.Context, tx pgx.Tx, limit int) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT t.id FROM cloud_tenants t
+		LEFT JOIN jobs j ON j.id = t.active_job_id
+		WHERE t.manifest_at IS NULL AND t.status IN ('running', 'stopped')
+		  AND (t.active_job_id IS NULL OR j.status NOT IN ('pending', 'sent', 'running'))
+		  AND NOT EXISTS (SELECT 1 FROM cloud_tasks ct WHERE ct.cloud_tenant_id = t.id
+		                  AND ct.action = 'manifest' AND ct.created_at > now() - interval '1 hour')
+		ORDER BY t.created_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

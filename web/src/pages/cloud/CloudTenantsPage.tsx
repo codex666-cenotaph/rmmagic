@@ -1,12 +1,14 @@
 import { FormEvent, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { StatCard } from "../../components/charts";
 import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "../../components/ui";
 import { MetricCard } from "../DeviceDetailPage";
 import { primaryCheck, TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
+import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
+import { MIGRATION_ACTIVE, MoveTenantsModal } from "./CloudMigrations";
 
 function useTenantActions() {
   const qc = useQueryClient();
@@ -67,9 +69,7 @@ function TenantActions({ t, onOpen }: { t: api.CloudTenant; onOpen?: () => void 
               "redeploy",
               t.status === "deprovisioned"
                 ? `Provision ${t.display_name} again on ${t.server_name}?`
-                : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials${
-                    t.template_outdated ? `, using the latest version of ${t.template_name}` : ""
-                  }.`,
+                : `Redeploy ${t.display_name}? Containers are recreated with the same data and credentials.`,
             )
           }
         >
@@ -117,29 +117,57 @@ function TenantActions({ t, onOpen }: { t: api.CloudTenant; onOpen?: () => void 
 export function TenantTable({
   tenants,
   showServer = true,
+  selected,
+  onSelect,
 }: {
   tenants: api.CloudTenant[];
   showServer?: boolean;
+  /** With selection: a checkbox column (for Move / copy). */
+  selected?: Set<string>;
+  onSelect?: (ids: string[], on: boolean) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const selectable = !!selected && !!onSelect;
+  const allOn = selectable && tenants.length > 0 && tenants.every((t) => selected!.has(t.id));
   return (
     <>
       <div className="card table-card">
         <table className="data">
           <thead>
             <tr>
+              {selectable && (
+                <th style={{ width: 36 }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Select all tenants"
+                    checked={allOn}
+                    onChange={(e) => onSelect!(tenants.map((t) => t.id), e.target.checked)}
+                  />
+                </th>
+              )}
               <th>Tenant</th>
               {showServer && <th>Server</th>}
               <th>Environment</th>
               <th>Status</th>
               <th>Health</th>
+              <th>Backup</th>
               <th>Updated</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
             {tenants.map((t) => (
-              <tr key={t.id}>
+              <tr key={t.id} className={selected?.has(t.id) ? "row-selected" : undefined}>
+                {selectable && (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${t.display_name}`}
+                      checked={selected!.has(t.id)}
+                      onChange={(e) => onSelect!([t.id], e.target.checked)}
+                    />
+                  </td>
+                )}
                 <td>
                   <button type="button" className="link" onClick={() => setOpen(t.id)}>
                     {t.display_name}
@@ -157,7 +185,7 @@ export function TenantTable({
                   <div>
                     {t.template_name ?? <span className="muted">no template</span>}
                     {t.template_outdated && (
-                      <span className="badge badge-warn" style={{ marginLeft: 6 }} title="The template changed since this tenant was deployed. Redeploy to apply.">
+                      <span className="badge badge-warn" style={{ marginLeft: 6 }} title="The template changed since this tenant was deployed. Upgrade it (tenant dialog) to apply.">
                         update
                       </span>
                     )}
@@ -193,6 +221,13 @@ export function TenantTable({
                 </td>
                 <td>
                   <TenantHealthBadge tenant={t} />
+                </td>
+                <td>
+                  {t.backup_policy_id || t.last_backup ? (
+                    <BackupBadge b={t.last_backup} />
+                  ) : (
+                    <span className="muted">none</span>
+                  )}
                 </td>
                 <td className="muted">{fmtRelative(t.updated_at)}</td>
                 <td>
@@ -422,7 +457,15 @@ function slugify(s: string): string {
     .slice(0, 41);
 }
 
-type TenantTab = "overview" | "log" | "health";
+type TenantTab = "overview" | "log" | "health" | "backups" | "moves";
+
+const TAB_LABEL: Record<TenantTab, string> = {
+  overview: "Overview",
+  log: "Provisioning log",
+  health: "Health",
+  backups: "Backups",
+  moves: "Moves",
+};
 
 function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
   const [tab, setTab] = useState<TenantTab>("overview");
@@ -440,7 +483,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
       {t && (
         <>
           <div className="tabs" role="tablist" style={{ marginTop: 0 }}>
-            {(["overview", "log", "health"] as TenantTab[]).map((x) => (
+            {(["overview", "log", "health", "backups", "moves"] as TenantTab[]).map((x) => (
               <button
                 key={x}
                 type="button"
@@ -449,7 +492,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                 className={tab === x ? "tab active" : "tab"}
                 onClick={() => setTab(x)}
               >
-                {x === "log" ? "Provisioning log" : x.charAt(0).toUpperCase() + x.slice(1)}
+                {TAB_LABEL[x]}
               </button>
             ))}
           </div>
@@ -476,7 +519,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                       {t.template_version != null && <span className="muted"> · v{t.template_version}</span>}
                       {t.template_outdated && (
                         <span className="badge badge-warn" style={{ marginLeft: 6 }}>
-                          template changed — redeploy to apply
+                          template changed — upgrade to apply
                         </span>
                       )}
                     </td>
@@ -527,6 +570,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                       </td>
                     </tr>
                   )}
+                  <TenantImagesRow t={t} />
                   <tr>
                     <th>Plan</th>
                     <td>
@@ -554,9 +598,88 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
             </pre>
           )}
           {tab === "health" && <TenantHealth tenant={t} />}
+          {tab === "backups" && <TenantBackups tenant={t} />}
+          {tab === "moves" && <TenantMigrations tenant={t} />}
         </>
       )}
     </Modal>
+  );
+}
+
+const shortDigest = (d: string | null | undefined) => (d ? d.replace("sha256:", "").slice(0, 12) : null);
+
+/** The tenant's pinned images, and an upgrade to its template's current
+ * version when the template changed since its last deploy. */
+function TenantImagesRow({ t }: { t: api.CloudTenant }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const upgrade = useMutation({
+    mutationFn: () => api.cloudTenantAction(t.id, "upgrade"),
+    onSuccess: (r) => {
+      if (r.warning) alert(`Upgrade started. Note: ${r.warning}.`);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["cloud-tenants"] });
+    },
+  });
+  const images = Object.entries(t.images ?? {});
+  const busy = TENANT_BUSY.includes(t.status) || upgrade.isPending;
+  return (
+    <tr>
+      <th>Images</th>
+      <td>
+        <div style={{ display: "grid", gap: 2 }}>
+          {images.length === 0 && <span className="muted">—</span>}
+          {images.map(([key, im]) => (
+            <div key={key} className="mono" style={{ fontSize: 12.5 }} title={key}>
+              {im.ref}
+              {im.digest ? (
+                <span className="muted" title={im.digest}>
+                  {" "}
+                  @{shortDigest(im.digest)}
+                </span>
+              ) : (
+                <span className="muted"> (digest recorded on the next deploy)</span>
+              )}
+            </div>
+          ))}
+        </div>
+        {t.template_outdated && t.status !== "deprovisioned" && (
+          <div style={{ marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="badge badge-warn">upgrade available</span>
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {t.template_name} v{t.template_version} → v{t.template_current_version}
+            </span>
+            {can("cloud.manage") && (
+              <button
+                type="button"
+                className="btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    confirm(
+                      `Upgrade ${t.display_name} to version ${t.template_current_version} of ${t.template_name}? ` +
+                        `The stack is redeployed from the template as it is now (its images, compose file and hooks); ` +
+                        `data stays. ` +
+                        `${t.backup_policy_id ? "Consider a backup first (Backups tab)." : "This tenant has no backups: consider one first."}`,
+                    )
+                  )
+                    upgrade.mutate();
+                }}
+              >
+                Upgrade
+              </button>
+            )}
+          </div>
+        )}
+        {t.manifest_at == null && (
+          <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            No manifest on the server yet (written automatically).
+          </div>
+        )}
+        <ErrorText error={upgrade.error} />
+      </td>
+    </tr>
   );
 }
 
@@ -652,6 +775,20 @@ export function CloudTenantsPage() {
       q.state.data?.tenants.some((t) => TENANT_BUSY.includes(t.status)) ? 3_000 : 15_000,
   });
   const servers = useQuery({ queryKey: ["cloud-servers"], queryFn: api.listCloudServers });
+  const migrations = useQuery({
+    queryKey: ["cloud-migrations"],
+    queryFn: () => api.listCloudMigrations(),
+    refetchInterval: (q) => (q.state.data?.migrations.some(MIGRATION_ACTIVE) ? 2_500 : 20_000),
+  });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const navigate = useNavigate();
+  const onSelect = (ids: string[], on: boolean) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+      return next;
+    });
 
   const list = useMemo(() => tenants.data?.tenants ?? [], [tenants.data]);
   const filtered = useMemo(() => {
@@ -676,6 +813,9 @@ export function CloudTenantsPage() {
   const errors = list.filter((t) => t.status === "error").length;
   const serverList = servers.data?.servers ?? [];
 
+  // Moves in flight get a one-line pointer; the list is its own page.
+  const activeMigrations = (migrations.data?.migrations ?? []).filter(MIGRATION_ACTIVE);
+  const selectedTenants = list.filter((t) => selected.has(t.id));
   const openProvision = () => setParams({ provision: "1" }, { replace: true });
   const clearParams = () => setParams({}, { replace: true });
 
@@ -686,9 +826,19 @@ export function CloudTenantsPage() {
         description="Customer environments, each deployed from a template in the library, provisioned through each server's RMM agent."
         actions={
           canManage && (
-            <button type="button" className="primary" onClick={openProvision} disabled={serverList.length === 0}>
-              Provision tenant
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setMoving(true)}
+                disabled={selectedTenants.length === 0 || serverList.length < 1}
+                title={selectedTenants.length === 0 ? "Select one or more tenants in the table first" : undefined}
+              >
+                Move / copy{selectedTenants.length > 0 ? ` (${selectedTenants.length})` : "…"}
+              </button>
+              <button type="button" className="primary" onClick={openProvision} disabled={serverList.length === 0}>
+                Provision tenant
+              </button>
+            </>
           )
         }
       />
@@ -737,7 +887,7 @@ export function CloudTenantsPage() {
             />
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status">
               <option value="">All statuses</option>
-              {["running", "stopped", "provisioning", "error", "deprovisioned"].map((s) => (
+              {["running", "stopped", "provisioning", "migrating", "restoring", "error", "deprovisioned"].map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -747,7 +897,35 @@ export function CloudTenantsPage() {
               {filtered.length === list.length ? `${list.length} tenants` : `${filtered.length} of ${list.length}`}
             </span>
           </div>
-          <TenantTable tenants={filtered} />
+          {activeMigrations.length > 0 && (
+            <div className="bulk-bar" role="status">
+              <span>
+                <strong>{activeMigrations.length}</strong> move{activeMigrations.length > 1 ? "s" : ""} / cop
+                {activeMigrations.length > 1 ? "ies" : "y"} in progress
+              </span>
+              <Link to="/cloud/migrations" className="btn btn-sm">
+                View progress
+              </Link>
+            </div>
+          )}
+          {canManage && selectedTenants.length > 0 && (
+            <div className="bulk-bar" role="region" aria-label="Selection">
+              <span>
+                <strong>{selectedTenants.length}</strong> selected
+              </span>
+              <button type="button" className="btn-sm primary" onClick={() => setMoving(true)}>
+                Move / copy to another server…
+              </button>
+              <button type="button" className="btn-sm" onClick={() => setSelected(new Set())}>
+                Clear
+              </button>
+            </div>
+          )}
+          <TenantTable
+            tenants={filtered}
+            selected={canManage ? selected : undefined}
+            onSelect={canManage ? onSelect : undefined}
+          />
         </>
       )}
 
@@ -764,6 +942,18 @@ export function CloudTenantsPage() {
         />
       )}
       {focus && <TenantModal id={focus} onClose={clearParams} />}
+      {moving && selectedTenants.length > 0 && (
+        <MoveTenantsModal
+          tenants={selectedTenants}
+          servers={serverList}
+          onClose={() => setMoving(false)}
+          onDone={() => {
+            setMoving(false);
+            setSelected(new Set());
+            navigate("/cloud/migrations");
+          }}
+        />
+      )}
     </div>
   );
 }

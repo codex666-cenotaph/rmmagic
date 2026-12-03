@@ -1429,7 +1429,9 @@ export type CloudTenantStatus =
   | "stopped"
   | "deprovisioning"
   | "deprovisioned"
-  | "error";
+  | "error"
+  | "migrating"
+  | "restoring";
 
 export interface CloudHealthCheck {
   time: string;
@@ -1457,8 +1459,10 @@ export interface CloudTenant {
   admin_email: string;
   template_id: string | null;
   template_name: string | null;
-  /** Template version last deployed. */
+  /** Template version of the last successful deploy. */
   template_version: number | null;
+  /** The template's current version (an upgrade moves the tenant to it). */
+  template_current_version: number | null;
   /** The template changed since the last deploy (redeploy to apply). */
   template_outdated: boolean;
   /** Non-secret input values. */
@@ -1475,6 +1479,13 @@ export interface CloudTenant {
   active_task_id: string | null;
   active_task_status: JobStatus | null;
   health: CloudHealthCheck | null;
+  backup_policy_id: string | null;
+  /** Pinned images (what redeploy/move/restore use) and their digests. */
+  images: TenantImages;
+  manifest_at: string | null;
+  last_backup: CloudBackup | null;
+  migration_id: string | null;
+  migration_stage: CloudMigrationStage | null;
   created_at: string;
   updated_at: string;
 }
@@ -1510,7 +1521,16 @@ export interface CloudTemplateDef {
   name: string;
   description: string;
   compose: string;
+  /** Hooks (bash, run in the tenant folder): before `up`, after `up`,
+   * before / after a snapshot of a running stack. */
+  pre_start: string;
   post_install: string;
+  pre_backup: string;
+  post_backup: string;
+  /** Folders left out of a running stack's snapshot (dumped by pre_backup). */
+  backup_excludes: string[];
+  /** Services a move stops before the rest of the stack. */
+  freeze_first: string[];
   variables: CloudTemplateVar[];
   ports: CloudTemplatePort[];
   data_dirs: string[];
@@ -1537,7 +1557,20 @@ export type CloudTaskAction =
   | "provision"
   | "start"
   | "stop"
-  | "deprovision";
+  | "deprovision"
+  | "migrate_prepare"
+  | "migrate_sync"
+  | "migrate_final"
+  | "migrate_finalize"
+  | "migrate_rollback"
+  | "migrate_revoke"
+  | "migrate_remove_source"
+  | "backup"
+  | "backup_check"
+  | "restore"
+  | "upgrade"
+  | "manifest"
+  | "discover";
 
 export interface CloudTask {
   id: string;
@@ -1558,6 +1591,8 @@ export interface CloudTask {
 export interface CloudSettings {
   tenant_data_root: string;
   health_interval_s: number;
+  default_backup_policy_id: string | null;
+  migration_parallel: number;
   updated_at?: string;
 }
 
@@ -1636,9 +1671,9 @@ export const createCloudTenant = (body: {
   max_users: number;
   storage_gb: number;
 }) => request<{ id: string; task_id: string }>("POST", "/cloud/tenants", body);
-export type CloudTenantAction = "start" | "stop" | "redeploy" | "deprovision";
+export type CloudTenantAction = "start" | "stop" | "redeploy" | "upgrade" | "deprovision";
 export const cloudTenantAction = (id: string, action: CloudTenantAction) =>
-  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/action`, { action });
+  request<{ task_id: string; warning?: string }>("POST", `/cloud/tenants/${id}/action`, { action });
 export const deleteCloudTenant = (id: string, force = false) =>
   request<{ ok: true }>("DELETE", `/cloud/tenants/${id}${force ? "?force=true" : ""}`);
 export const getCloudTenantHealth = (id: string, hours = 6) =>
@@ -1673,3 +1708,267 @@ export const getRemoteAccess = () =>
   request<RemoteAccessSettings>("GET", "/settings/remote-access");
 export const updateRemoteAccess = (screenconnect_url: string) =>
   request<{ ok: true }>("PUT", "/settings/remote-access", { screenconnect_url });
+
+// ---- CloudManager: migration (move / copy) ----
+
+export type CloudMigrationStage =
+  | "queued"
+  | "prepare"
+  | "sync"
+  | "ready"
+  | "final"
+  | "finalize"
+  | "rollback"
+  | "revoke"
+  | "remove_source"
+  | "done";
+
+export interface MigrationCheck {
+  id: string;
+  status: "ok" | "warn" | "fail";
+  label: string;
+  detail: string;
+}
+
+export interface CloudMigration {
+  id: string;
+  kind: "move" | "copy" | "preflight";
+  cloud_tenant_id: string | null;
+  target_tenant_id: string | null;
+  tenant_name: string;
+  target_name: string;
+  source_server_id: string;
+  source_server_name: string;
+  target_server_id: string;
+  target_server_name: string;
+  target_path: string;
+  /** Ports reserved on the target, by template port key. */
+  target_ports: Record<string, number>;
+  transfer_host: string;
+  auto_cutover: boolean;
+  remove_source: boolean;
+  start_target: boolean;
+  backup_policy_id: string | null;
+  backup_reachable: boolean | null;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  stage: CloudMigrationStage;
+  failed_stage: string | null;
+  live_passes: number;
+  last_pass_seconds: number | null;
+  transferred_bytes: number;
+  cancel_requested: boolean;
+  frozen_at: string | null;
+  unfrozen_at: string | null;
+  downtime_seconds: number | null;
+  error: string | null;
+  warnings: string[];
+  log?: string;
+  active_task_id: string | null;
+  active_task_status: JobStatus | null;
+  checks: MigrationCheck[];
+  /** Why the current step may be aborted; "" while it progresses. */
+  stuck_reason: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface CreateMigrationBody {
+  tenant_ids: string[];
+  target_server_id: string;
+  mode: "move" | "copy";
+  auto_cutover?: boolean;
+  remove_source?: boolean;
+  start_copy?: boolean;
+  target_names?: Record<string, string>;
+  name_suffix?: string;
+  transfer_host?: string;
+}
+
+export const createCloudMigrations = (body: CreateMigrationBody) =>
+  request<{ migration_ids: string[] }>("POST", "/cloud/migrations", body);
+/** Test the transfer path (prepare, SSH, test copy, verify, clean up)
+ * for the same request without touching the tenants. */
+export const preflightCloudMigrations = (body: CreateMigrationBody) =>
+  request<{ migration_ids: string[] }>("POST", "/cloud/migrations/preflight", body);
+export const listCloudMigrations = (tenantId?: string) =>
+  request<{ migrations: CloudMigration[] }>(
+    "GET",
+    `/cloud/migrations${tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ""}`,
+  );
+export const getCloudMigration = (id: string) =>
+  request<CloudMigration>("GET", `/cloud/migrations/${id}`);
+export const cancelCloudMigration = (id: string) =>
+  request<{ ok: true }>("POST", `/cloud/migrations/${id}/cancel`, {});
+export const abortCloudMigration = (id: string) =>
+  request<{ ok: true }>("POST", `/cloud/migrations/${id}/abort`, {});
+export const cutoverCloudMigration = (id: string) =>
+  request<{ ok: true }>("POST", `/cloud/migrations/${id}/cutover`, {});
+
+// ---- CloudManager: backups ----
+
+export type BackupDestinationKind = "local" | "sftp" | "s3";
+
+export interface BackupDestinationConfig {
+  path?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  endpoint?: string;
+  bucket?: string;
+  prefix?: string;
+  region?: string;
+  public_key?: string;
+}
+
+export interface BackupReachability {
+  destination_id: string;
+  server_id: string;
+  server_name: string;
+  ok: boolean;
+  error: string | null;
+  checked_at: string;
+}
+
+export interface BackupDestination {
+  id: string;
+  name: string;
+  kind: BackupDestinationKind;
+  config: BackupDestinationConfig;
+  location: string;
+  has_ssh_key: boolean;
+  has_s3_keys: boolean;
+  policy_count: number;
+  reachability: BackupReachability[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackupDestinationBody {
+  name: string;
+  kind: BackupDestinationKind;
+  config: BackupDestinationConfig;
+  repo_password?: string;
+  ssh_private_key?: string;
+  s3_access_key?: string;
+  s3_secret_key?: string;
+}
+
+export interface BackupPolicy {
+  id: string;
+  name: string;
+  destination_id: string;
+  destination_name: string;
+  interval_hours: number;
+  run_at_hour: number | null;
+  keep_last: number;
+  keep_daily: number;
+  keep_weekly: number;
+  keep_monthly: number;
+  enabled: boolean;
+  tenant_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BackupPolicyBody = Omit<
+  BackupPolicy,
+  "id" | "destination_name" | "tenant_count" | "created_at" | "updated_at"
+>;
+
+export interface CloudBackup {
+  id: string;
+  cloud_tenant_id: string | null;
+  tenant_name: string;
+  policy_id: string | null;
+  destination_id: string | null;
+  destination_name: string | null;
+  server_id: string | null;
+  server_name: string | null;
+  task_id: string | null;
+  kind: "backup" | "restore";
+  trigger: "schedule" | "manual";
+  status: "running" | "succeeded" | "failed";
+  snapshot_id: string | null;
+  snapshot_time: string | null;
+  source_snapshot: string | null;
+  added_bytes: number | null;
+  total_bytes: number | null;
+  pruned: boolean;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export const listBackupDestinations = () =>
+  request<{ destinations: BackupDestination[] }>("GET", "/cloud/backup/destinations");
+export const createBackupDestination = (body: BackupDestinationBody) =>
+  request<{ id: string; public_key: string }>("POST", "/cloud/backup/destinations", body);
+export const updateBackupDestination = (id: string, body: BackupDestinationBody) =>
+  request<{ ok: true }>("PATCH", `/cloud/backup/destinations/${id}`, body);
+export const deleteBackupDestination = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/backup/destinations/${id}`);
+export const testBackupDestination = (id: string, serverId: string) =>
+  request<{ task_id: string }>("POST", `/cloud/backup/destinations/${id}/test`, { server_id: serverId });
+export const revealBackupPassword = (id: string) =>
+  request<{ repo_password: string }>("POST", `/cloud/backup/destinations/${id}/reveal-password`, {});
+export const listBackupPolicies = () =>
+  request<{ policies: BackupPolicy[] }>("GET", "/cloud/backup/policies");
+export const createBackupPolicy = (body: BackupPolicyBody) =>
+  request<{ id: string }>("POST", "/cloud/backup/policies", body);
+export const updateBackupPolicy = (id: string, body: BackupPolicyBody) =>
+  request<{ id: string }>("PATCH", `/cloud/backup/policies/${id}`, body);
+export const deleteBackupPolicy = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/backup/policies/${id}`);
+export const setCloudTenantBackupPolicy = (id: string, policyId: string | null) =>
+  request<{ ok: true }>("PUT", `/cloud/tenants/${id}/backup-policy`, { policy_id: policyId });
+export const listCloudTenantBackups = (id: string) =>
+  request<{ backups: CloudBackup[] }>("GET", `/cloud/tenants/${id}/backups`);
+export const runCloudTenantBackup = (id: string) =>
+  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backup`, {});
+export const restoreCloudTenant = (id: string, backupId: string) =>
+  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/restore`, { backup_id: backupId });
+
+// ---- CloudManager: pinned images, discovery / import ----
+
+/** A tenant's pinned images by template image variable (e.g. NC_IMAGE). */
+export type TenantImages = Record<string, { ref: string; digest?: string | null }>;
+
+export type DiscoveredStatus = "known" | "reattach" | "elsewhere" | "importable" | "conflict" | "invalid";
+
+export interface DiscoveredStack {
+  folder: string;
+  running: boolean;
+  status: DiscoveredStatus;
+  detail: string;
+  existing_tenant_id?: string;
+  manifest: {
+    format: number;
+    tenant_id: string;
+    name: string;
+    display_name: string;
+    admin_email: string;
+    /** Template the stack was deployed from (format 1: the built-in Nextcloud one). */
+    template_slug?: string;
+    template_version?: number;
+    images: TenantImages;
+    ports: Record<string, number>;
+    updated_at: string;
+  };
+}
+
+export interface DiscoverResult {
+  ok: boolean;
+  error: string | null;
+  data_root: string;
+  stacks: DiscoveredStack[];
+  legacy: string[];
+}
+
+export const discoverCloudServer = (id: string) =>
+  request<{ task_id: string }>("POST", `/cloud/servers/${id}/discover`, {});
+export const importCloudStacks = (id: string, taskId: string, folders: string[]) =>
+  request<{ results: Record<string, string> }>("POST", `/cloud/servers/${id}/import`, {
+    task_id: taskId,
+    folders,
+  });

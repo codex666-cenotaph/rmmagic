@@ -7,10 +7,12 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -125,21 +127,26 @@ const maxLogBytes = 64 << 10
 // jobs that are not cloud tasks, not yet finished, or already applied, so
 // it is safe to call from both the gateway result path and the worker's
 // sweep, and on duplicate deliveries.
-func ApplyResult(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, commandID string) error {
+//
+// A migration step's result advances its migration right away when box
+// (the master key) is available; the follow-up tasks are returned for the
+// caller to deliver once the transaction commits. Without box the worker
+// picks the migration up on its next tick.
+func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID, commandID string) ([]Task, error) {
 	t, err := store.GetCloudTaskByCommand(ctx, tx, commandID)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if t.AppliedAt != nil {
-		return nil
+		return nil, nil
 	}
 	switch t.Status {
 	case "succeeded", "failed", "timed_out", "expired":
 	default:
-		return nil
+		return nil, nil
 	}
 	out := ""
 	if t.Output != nil {
@@ -149,6 +156,7 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, commandID s
 	kvs := ParseOutput(out)
 
 	var result any
+	var migID *uuid.UUID
 	switch t.Action {
 	case ActionProbe:
 		result, err = applyProbe(ctx, tx, t, ok, kvs, out)
@@ -158,18 +166,64 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, commandID s
 		err = applyHealth(ctx, tx, tenantID, t, ok, kvs)
 	case ActionCleanup:
 		result = map[string]any{"ok": ok, "removed": allValues(kvs, "removed"),
-			"error": errIf(!ok, t.Status, out)}
-	case ActionProvision, ActionStart, ActionStop, ActionDeprovision:
+			"revoked": allValues(kvs, "revoked"), "error": errIf(!ok, t.Status, out)}
+	case ActionProvision, ActionUpgrade, ActionStart, ActionStop, ActionDeprovision:
 		err = applyLifecycle(ctx, tx, t, ok, kvs, out)
+	case ActionManifest:
+		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
+	case ActionDiscover:
+		result, err = applyDiscover(ctx, tx, box, tenantID, t, ok, kvs, out)
+	case ActionBackup:
+		result, err = applyBackup(ctx, tx, t, ok, kvs, out)
+	case ActionRestore:
+		result, err = applyBackup(ctx, tx, t, ok, kvs, out)
+		if err == nil {
+			err = applyLifecycle(ctx, tx, t, ok, kvs, out)
+		}
+	case ActionBackupCheck:
+		result, err = applyBackupCheck(ctx, tx, tenantID, t, ok, kvs, out)
+	default:
+		if isMigrationAction(t.Action) {
+			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)
+		}
 	}
 	if err != nil {
-		return err
+		return nil, err
+	}
+	switch t.Action {
+	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionManifest:
+		if err := recordImages(ctx, tx, t, ok, kvs); err != nil {
+			return nil, err
+		}
+		// A successful deploy's template definition becomes the tenant's.
+		if t.Action != ActionManifest {
+			if err := recordSpec(ctx, tx, t, ok); err != nil {
+				return nil, err
+			}
+		}
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return store.MarkCloudTaskApplied(ctx, tx, t.JobID, raw)
+	if err := store.MarkCloudTaskApplied(ctx, tx, t.JobID, raw); err != nil {
+		return nil, err
+	}
+	if migID == nil || box == nil {
+		return nil, nil
+	}
+	// Advancing is best effort here: in a savepoint, so a failure can never
+	// undo the job's completion. The worker retries idle migrations.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := AdvanceMigration(ctx, sp, box, tenantID, *migID)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return nil, nil
+	}
+	return tasks, sp.Commit(ctx)
 }
 
 func errIf(cond bool, status, out string) any {
@@ -342,8 +396,11 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 	var status string
 	var lastErr *string
 	switch t.Action {
-	case ActionProvision:
+	case ActionProvision, ActionUpgrade:
 		status = "running"
+		if v, _ := firstValue(kvs, "stopped"); v == "1" {
+			status = "stopped"
+		}
 		if pi, _ := firstValue(kvs, "post_install"); ok && pi == "failed" {
 			msg := "stack is up, but the template's post-install hook failed — see the provisioning log"
 			lastErr = &msg
@@ -352,6 +409,15 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 		status = "running"
 	case ActionStop:
 		status = "stopped"
+	case ActionRestore:
+		status = "running"
+		if v, _ := firstValue(kvs, "stopped"); v == "1" {
+			status = "stopped"
+		}
+		if pi, _ := firstValue(kvs, "post_install"); ok && pi == "failed" {
+			msg := "restored, but the template's post-install hook failed — see the provisioning log"
+			lastErr = &msg
+		}
 	case ActionDeprovision:
 		status = "deprovisioned"
 	}
@@ -361,7 +427,7 @@ func applyLifecycle(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 		lastErr = &msg
 	}
 	var log *string
-	if t.Action == ActionProvision || t.Action == ActionDeprovision || !ok {
+	if t.Action == ActionProvision || t.Action == ActionUpgrade || t.Action == ActionDeprovision || t.Action == ActionRestore || !ok {
 		l := tail(stripResultLines(out), maxLogBytes)
 		if l == "" {
 			l = errorSummary(t.Status, out)
@@ -381,4 +447,98 @@ func stripResultLines(out string) string {
 		b.WriteByte('\n')
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// applyBackup records a backup or restore run.
+func applyBackup(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, kvs []KV, out string) (any, error) {
+	b, err := store.GetCloudBackupByJob(ctx, tx, t.JobID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := store.CloudBackupResult{OK: ok}
+	if !ok {
+		msg := errorSummary(t.Status, out)
+		if why, has := firstValue(kvs, "restic_error"); has && why != "" {
+			msg += " (" + why + ")"
+		}
+		r.Error = &msg
+	}
+	var remaining []string
+	snapTimes := map[string]time.Time{}
+	for _, line := range allValues(kvs, "snap") {
+		id, ts, _ := strings.Cut(line, "|")
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		remaining = append(remaining, id)
+		if tm, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(ts)); err == nil {
+			snapTimes[id] = tm
+		}
+	}
+	if t.Action == ActionBackup {
+		if v, has := firstValue(kvs, "snapshot"); has && strings.TrimSpace(v) != "" {
+			v = strings.TrimSpace(v)
+			r.SnapshotID = &v
+			if tm, found := snapTimes[v]; found {
+				r.SnapshotTime = &tm
+			} else {
+				now := time.Now()
+				r.SnapshotTime = &now
+			}
+		}
+		r.AddedBytes = int64Ptr(firstValue(kvs, "added_bytes"))
+		r.TotalBytes = int64Ptr(firstValue(kvs, "total_bytes"))
+	}
+	if err := store.FinishCloudBackup(ctx, tx, b.ID, r); err != nil {
+		return nil, err
+	}
+	// Retention ran: anything not listed any more was pruned. Only when
+	// the listing came back (a failed listing must not wipe history).
+	if ok && len(remaining) > 0 && b.CloudTenantID != nil && b.DestinationID != nil {
+		if err := store.MarkPrunedSnapshots(ctx, tx, *b.CloudTenantID, *b.DestinationID, remaining); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"ok": ok, "snapshot_id": r.SnapshotID, "error": r.Error}, nil
+}
+
+// applyBackupCheck records whether a server reaches a destination.
+func applyBackupCheck(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.CloudTask, ok bool, kvs []KV, out string) (any, error) {
+	var p struct {
+		Dest string `json:"BACKUP_DEST_ID"`
+	}
+	_ = json.Unmarshal(t.Parameters, &p)
+	reach, _ := firstValue(kvs, "reachable")
+	good := ok && reach == "1"
+	var msg *string
+	if !good {
+		v, _ := firstValue(kvs, "restic_error")
+		if v == "" {
+			v = errorSummary(t.Status, out)
+		}
+		msg = &v
+	}
+	if destID, err := uuid.Parse(p.Dest); err == nil {
+		if _, err := store.GetBackupDestination(ctx, tx, destID); err == nil {
+			if err := store.UpsertBackupReachability(ctx, tx, tenantID, destID, t.ServerID, good, msg); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return map[string]any{"ok": good, "error": msg}, nil
+}
+
+func int64Ptr(s string, ok bool) *int64 {
+	if !ok {
+		return nil
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &n
 }

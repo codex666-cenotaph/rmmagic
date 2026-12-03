@@ -12,7 +12,23 @@ UPDATE cloud_tenant_health SET
     db_running           = COALESCE(containers->>'db' = 'running', false);
 ALTER TABLE cloud_tenant_health DROP COLUMN checks, DROP COLUMN healthy;
 
--- Tenants of other templates can't be represented by the old schema.
+-- Tenants and migrations of other templates can't be represented by the
+-- old schema.
+DELETE FROM cloud_migrations WHERE NOT (target_ports ? 'NC_PORT' AND target_ports ? 'OO_PORT' AND target_ports ? 'DB_PORT');
+ALTER TABLE cloud_migrations
+    ADD COLUMN target_nextcloud_port  int,
+    ADD COLUMN target_onlyoffice_port int,
+    ADD COLUMN target_db_port         int;
+UPDATE cloud_migrations SET
+    target_nextcloud_port  = (target_ports->>'NC_PORT')::int,
+    target_onlyoffice_port = (target_ports->>'OO_PORT')::int,
+    target_db_port         = (target_ports->>'DB_PORT')::int;
+ALTER TABLE cloud_migrations
+    ALTER COLUMN target_nextcloud_port SET NOT NULL,
+    ALTER COLUMN target_onlyoffice_port SET NOT NULL,
+    ALTER COLUMN target_db_port SET NOT NULL,
+    DROP COLUMN target_ports;
+
 DELETE FROM cloud_tenants t WHERE NOT EXISTS (
     SELECT 1 FROM cloud_tenant_ports p WHERE p.cloud_tenant_id = t.id AND p.key = 'NC_PORT');
 ALTER TABLE cloud_tenants
@@ -32,6 +48,26 @@ ALTER TABLE cloud_tenants
     ADD CONSTRAINT cloud_tenants_server_id_db_port_key UNIQUE (server_id, db_port);
 DROP TABLE cloud_tenant_ports;
 
-ALTER TABLE cloud_tenants DROP COLUMN template_id, DROP COLUMN template_version, DROP COLUMN variables;
+ALTER TABLE cloud_tenants
+    ADD COLUMN nextcloud_image   text,
+    ADD COLUMN onlyoffice_image  text,
+    ADD COLUMN db_image          text,
+    ADD COLUMN nextcloud_digest  text,
+    ADD COLUMN onlyoffice_digest text,
+    ADD COLUMN db_digest         text;
+UPDATE cloud_tenants SET
+    nextcloud_image   = COALESCE(images->'NC_IMAGE'->>'ref', 'nextcloud:28-apache'),
+    onlyoffice_image  = COALESCE(images->'OO_IMAGE'->>'ref', 'ghcr.io/euro-office/documentserver:latest'),
+    db_image          = COALESCE(images->'DB_IMAGE'->>'ref', 'mariadb:10.11'),
+    nextcloud_digest  = images->'NC_IMAGE'->>'digest',
+    onlyoffice_digest = images->'OO_IMAGE'->>'digest',
+    db_digest         = images->'DB_IMAGE'->>'digest';
+ALTER TABLE cloud_tenants
+    ALTER COLUMN nextcloud_image SET NOT NULL,
+    ALTER COLUMN onlyoffice_image SET NOT NULL,
+    ALTER COLUMN db_image SET NOT NULL;
+
+ALTER TABLE cloud_tenants DROP COLUMN template_id, DROP COLUMN template_version, DROP COLUMN spec,
+    DROP COLUMN variables, DROP COLUMN images;
 DROP TABLE cloud_template_seeds;
 DROP TABLE cloud_templates;
