@@ -1818,6 +1818,19 @@ export const getRemoteAccess = () =>
 export const updateRemoteAccess = (screenconnect_url: string) =>
   request<{ ok: true }>("PUT", "/settings/remote-access", { screenconnect_url });
 
+// Log retention: how long finished job history (RMM jobs and CloudManager
+// tasks, with output) is kept. 0 = keep everything.
+export interface LogRetentionSettings {
+  job_log_days: number;
+  min_days: number;
+  max_days: number;
+}
+
+export const getLogRetention = () =>
+  request<LogRetentionSettings>("GET", "/settings/log-retention");
+export const updateLogRetention = (job_log_days: number) =>
+  request<LogRetentionSettings>("PUT", "/settings/log-retention", { job_log_days });
+
 // ---- CloudManager: migration (move / copy) ----
 
 export type CloudMigrationStage =

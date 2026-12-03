@@ -251,6 +251,7 @@ func TestAPIIntegration(t *testing.T) {
 	testRemoteAccessFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
+	testLogRetentionFlow(t, alpha, beta, appStore, priv)
 }
 
 // testPolicyJSONShape guards the wire contract of the policy endpoints: the

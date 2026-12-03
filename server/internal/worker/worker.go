@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,11 @@ import (
 const (
 	defaultInterval   = 30 * time.Second
 	dueScheduleClaims = 100 // per tenant per tick
+
+	// Log retention: how often a tenant's old job history is pruned, and
+	// how many jobs one pass deletes at most (later passes catch up).
+	pruneEvery = 10 * time.Minute
+	pruneBatch = 5000
 )
 
 type Worker struct {
@@ -42,6 +48,10 @@ type Worker struct {
 	Notify *notify.Notifier
 	// Box unseals webhook signing secrets.
 	Box *secrets.Box
+
+	// lastPrune: per tenant, when log retention last ran (uuid.UUID ->
+	// time.Time). Pruning runs at most every pruneEvery, not every tick.
+	lastPrune sync.Map
 }
 
 func New(st *store.Store, log *slog.Logger, gw *gateway.Gateway) *Worker {
@@ -140,6 +150,11 @@ func (w *Worker) tickTenant(ctx context.Context, tenantID uuid.UUID) {
 		w.Log.Error("worker: cloud reconciliation failed", "tenant_id", tenantID, "error", err)
 	}
 
+	// Delete job history older than the tenant's log retention.
+	if err := w.pruneLogs(ctx, tenantID, time.Now()); err != nil {
+		w.Log.Error("worker: log retention failed", "tenant_id", tenantID, "error", err)
+	}
+
 	// Evaluate monitoring policies and fan out alert notifications.
 	if err := w.evaluateAlerts(ctx, tenantID); err != nil {
 		w.Log.Error("worker: alert evaluation failed", "tenant_id", tenantID, "error", err)
@@ -223,4 +238,25 @@ func mustJSONRaw(v map[string]any) json.RawMessage {
 		return json.RawMessage(`{}`)
 	}
 	return b
+}
+
+// pruneLogs applies the tenant's log retention: finished jobs (and their
+// output and CloudManager task records) older than the configured number
+// of days are deleted. Runs at most every pruneEvery per tenant.
+func (w *Worker) pruneLogs(ctx context.Context, tenantID uuid.UUID, now time.Time) error {
+	if last, ok := w.lastPrune.Load(tenantID); ok && now.Sub(last.(time.Time)) < pruneEvery {
+		return nil
+	}
+	w.lastPrune.Store(tenantID, now)
+	return w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		days, err := store.GetJobLogDays(ctx, tx)
+		if err != nil || days == 0 {
+			return err
+		}
+		n, err := store.PruneJobs(ctx, tx, now.AddDate(0, 0, -days), pruneBatch)
+		if err == nil && n > 0 {
+			w.Log.Info("pruned job history", "tenant_id", tenantID, "count", n, "retention_days", days)
+		}
+		return err
+	})
 }

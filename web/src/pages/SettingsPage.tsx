@@ -7,12 +7,13 @@ import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
-type SettingsTab = "account" | "assistant" | "remote" | "codesign";
+type SettingsTab = "account" | "assistant" | "remote" | "logs" | "codesign";
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   account: "Account",
   assistant: "AI assistant",
   remote: "Remote access",
+  logs: "Logs",
   codesign: "Code signing",
 };
 
@@ -22,7 +23,7 @@ export function SettingsPage() {
 
   // Only offer the tabs this user can use.
   const tabs: SettingsTab[] = ["account"];
-  if (can("tenant.manage")) tabs.push("assistant", "remote");
+  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs");
   if (can("devices.read")) tabs.push("codesign");
 
   // The open tab lives in the URL (?tab=) so a refresh or a shared link
@@ -75,6 +76,7 @@ export function SettingsPage() {
         )}
         {tab === "assistant" && <AssistantSection />}
         {tab === "remote" && <RemoteAccessSection />}
+        {tab === "logs" && <LogRetentionSection />}
         {tab === "codesign" && (
           <SettingsSection
             title="Code signing"
@@ -187,6 +189,106 @@ function RemoteAccessSection() {
                 Reset to default
               </button>
             )}
+            {saved && !saveMut.isPending && <span className="badge on">saved</span>}
+          </div>
+          <ErrorText error={saveMut.error} />
+        </form>
+      )}
+    </SettingsSection>
+  );
+}
+
+// Retention choices in days; 0 keeps everything.
+const RETENTION_CHOICES = [0, 7, 14, 30, 60, 90, 180, 365, 730];
+
+function retentionLabel(days: number): string {
+  if (days === 0) return "Keep forever";
+  if (days % 365 === 0) return days === 365 ? "1 year" : `${days / 365} years`;
+  return `${days} days`;
+}
+
+function LogRetentionSection() {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["log-retention"],
+    queryFn: api.getLogRetention,
+  });
+  const [days, setDays] = useState(0);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (data) setDays(data.job_log_days);
+  }, [data]);
+
+  const saveMut = useMutation({
+    mutationFn: (value: number) => api.updateLogRetention(value),
+    onSuccess: (r) => {
+      setSaved(true);
+      qc.setQueryData(["log-retention"], r);
+    },
+  });
+
+  function onSave(e: FormEvent) {
+    e.preventDefault();
+    setSaved(false);
+    const current = data?.job_log_days ?? 0;
+    // Shortening (or switching on) retention deletes history: confirm.
+    const shrinks = days !== 0 && (current === 0 || days < current);
+    if (
+      shrinks &&
+      !confirm(
+        `Job logs older than ${retentionLabel(days).toLowerCase()} will be permanently deleted within about 10 minutes. Continue?`,
+      )
+    )
+      return;
+    saveMut.mutate(days);
+  }
+
+  // A value set through the API that isn't one of the choices still shows.
+  const choices = data && !RETENTION_CHOICES.includes(data.job_log_days)
+    ? [...RETENTION_CHOICES, data.job_log_days].sort((a, b) => (a || Infinity) - (b || Infinity))
+    : RETENTION_CHOICES;
+
+  return (
+    <SettingsSection
+      title="Log retention"
+      description={
+        <>
+          How long the history of finished jobs is kept: script runs, package
+          installs, agent updates and CloudManager tasks, with their output.
+          Older entries are deleted automatically. Queued and running jobs are
+          never deleted.
+        </>
+      }
+    >
+      {isLoading ? (
+        <p className="muted">Loading…</p>
+      ) : error ? (
+        <ErrorText error={error} />
+      ) : (
+        <form className="form" onSubmit={onSave}>
+          <label>
+            Keep job logs for
+            <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+              {choices.map((d) => (
+                <option key={d} value={d}>
+                  {retentionLabel(d)}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              {days === 0
+                ? "Nothing is deleted. History keeps growing with every job."
+                : `Jobs that finished more than ${retentionLabel(days).toLowerCase()} ago are deleted, checked every 10 minutes.`}
+            </span>
+          </label>
+          <div className="form-actions">
+            <button
+              type="submit"
+              className="primary"
+              disabled={saveMut.isPending || days === (data?.job_log_days ?? 0)}
+            >
+              {saveMut.isPending ? "Saving…" : "Save changes"}
+            </button>
             {saved && !saveMut.isPending && <span className="badge on">saved</span>}
           </div>
           <ErrorText error={saveMut.error} />
