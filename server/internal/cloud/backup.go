@@ -35,15 +35,22 @@ const (
 
 // DestConfig is a destination's non-secret location.
 type DestConfig struct {
-	Path      string `json:"path,omitempty"`     // local, sftp
-	Host      string `json:"host,omitempty"`     // sftp
-	Port      int    `json:"port,omitempty"`     // sftp
-	User      string `json:"user,omitempty"`     // sftp
-	Endpoint  string `json:"endpoint,omitempty"` // s3, e.g. https://s3.eu-central-1.amazonaws.com
-	Bucket    string `json:"bucket,omitempty"`   // s3
-	Prefix    string `json:"prefix,omitempty"`   // s3
-	Region    string `json:"region,omitempty"`   // s3
-	PublicKey string `json:"public_key,omitempty"`
+	Path     string `json:"path,omitempty"`     // local, sftp
+	Host     string `json:"host,omitempty"`     // sftp
+	Port     int    `json:"port,omitempty"`     // sftp
+	User     string `json:"user,omitempty"`     // sftp
+	Endpoint string `json:"endpoint,omitempty"` // s3, e.g. https://s3.eu-central-1.amazonaws.com
+	Bucket   string `json:"bucket,omitempty"`   // s3
+	Prefix   string `json:"prefix,omitempty"`   // s3
+	Region   string `json:"region,omitempty"`   // s3
+	// s3: "sts" sends servers only temporary keys (STS AssumeRole, minted
+	// by the RMM server when a task is sent); "" or "static" sends the
+	// stored access key itself.
+	Credentials  string `json:"credentials,omitempty"`
+	STSEndpoint  string `json:"sts_endpoint,omitempty"`  // "" = derived from Endpoint
+	RoleARN      string `json:"role_arn,omitempty"`      // required by AWS
+	SessionHours int    `json:"session_hours,omitempty"` // 1-12, default 1
+	PublicKey    string `json:"public_key,omitempty"`
 }
 
 // DestSecrets are sealed at rest and sent to agents only as SECRET_*
@@ -87,6 +94,7 @@ var (
 	prefixRe   = regexp.MustCompile(`^[A-Za-z0-9._/-]{0,200}$`)
 	regionRe   = regexp.MustCompile(`^[a-z0-9-]{0,40}$`)
 	keyCharsRe = regexp.MustCompile(`^[A-Za-z0-9+/=]{16,200}$`)
+	roleARNRe  = regexp.MustCompile(`^arn:[A-Za-z0-9-]+:iam::[0-9]{0,12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$`)
 )
 
 // ValidateDest normalizes and checks a destination; returns a message.
@@ -137,7 +145,33 @@ func ValidateDest(kind string, c *DestConfig) string {
 		if !regionRe.MatchString(c.Region) {
 			return "region must look like eu-central-1"
 		}
-		*c = DestConfig{Endpoint: c.Endpoint, Bucket: c.Bucket, Prefix: c.Prefix, Region: c.Region}
+		out := DestConfig{Endpoint: c.Endpoint, Bucket: c.Bucket, Prefix: c.Prefix, Region: c.Region}
+		switch strings.TrimSpace(c.Credentials) {
+		case "", CredsStatic:
+		case CredsSTS:
+			out.Credentials = CredsSTS
+			out.STSEndpoint = strings.TrimRight(strings.TrimSpace(c.STSEndpoint), "/")
+			if out.STSEndpoint != "" && !endpointRe.MatchString(out.STSEndpoint) {
+				return "STS endpoint must be a URL like https://sts.eu-central-1.amazonaws.com"
+			}
+			out.RoleARN = strings.TrimSpace(c.RoleARN)
+			if out.RoleARN != "" && !roleARNRe.MatchString(out.RoleARN) {
+				return "role ARN must look like arn:aws:iam::123456789012:role/rmmagic-backup"
+			}
+			if out.RoleARN == "" && isAWS(out.STSURL()) {
+				return "AWS needs a role ARN to issue temporary keys"
+			}
+			out.SessionHours = c.SessionHours
+			if out.SessionHours == 0 {
+				out.SessionHours = 1
+			}
+			if out.SessionHours < 1 || out.SessionHours > 12 {
+				return "temporary keys can be valid for 1 to 12 hours"
+			}
+		default:
+			return "credentials must be static or sts"
+		}
+		*c = out
 	default:
 		return "kind must be local, sftp or s3"
 	}
@@ -202,8 +236,14 @@ func DestParams(d store.BackupDestination, sec DestSecrets, repoName string) (ma
 		p["SECRET_BACKUP_SSH_KEY"] = sec.SSHKey
 	case DestS3:
 		p["BACKUP_S3_REGION"] = c.Region
-		p["SECRET_AWS_ACCESS_KEY_ID"] = sec.S3AccessKey
-		p["SECRET_AWS_SECRET_ACCESS_KEY"] = sec.S3SecretKey
+		if c.Credentials == CredsSTS {
+			// Minted when the task is sent (InjectSendSecrets), never stored.
+			p[STSParam] = "1"
+			p["BACKUP_REPO_NAME"] = repoName
+		} else {
+			p["SECRET_AWS_ACCESS_KEY_ID"] = sec.S3AccessKey
+			p["SECRET_AWS_SECRET_ACCESS_KEY"] = sec.S3SecretKey
+		}
 	}
 	return p, nil
 }

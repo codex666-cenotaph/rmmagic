@@ -4,6 +4,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -184,6 +186,12 @@ func (g *Gateway) drainPendingJobs(ctx context.Context, ac *agentConn, tenantID,
 		return
 	}
 	for _, pj := range pending {
+		params, err := g.sendParams(ctx, tenantID, pj.Parameters, pj.TimeoutS)
+		if err != nil {
+			g.failUnsendable(ctx, tenantID, pj.CommandID, err)
+			continue
+		}
+		pj.Parameters = params
 		kind, spec, err := commandForPendingJob(pj)
 		if err != nil {
 			g.Log.Error("build spec failed", "job_id", pj.JobID, "error", err)
@@ -360,7 +368,17 @@ func commandForPendingJob(pj store.PendingJob) (rmmpb.CommandKind, []byte, error
 // DispatchJob sends a job (script or package) to a connected device.
 // Returns true if the device was online and the frame was sent.
 func (g *Gateway) DispatchJob(ctx context.Context, tenantID, deviceID, jobID uuid.UUID, commandID string) bool {
+	// Offline: the job waits and goes out with drainPendingJobs (send-time
+	// secrets are minted only for a frame that is actually sent).
+	if g.Registry != nil && !g.Registry.Connected(deviceID) {
+		return false
+	}
 	kind, spec, timeoutS, expiresAt, err := g.jobSpecForCommand(ctx, tenantID, commandID)
+	var se sendSecretsError
+	if errors.As(err, &se) {
+		g.failUnsendable(ctx, tenantID, commandID, se.err)
+		return false
+	}
 	if err != nil {
 		g.Log.Error("dispatch job spec failed", "job_id", jobID, "error", err)
 		return false
@@ -398,10 +416,63 @@ func (g *Gateway) jobSpecForCommand(ctx context.Context, tenantID uuid.UUID, com
 			spec = []byte(pkgSpec)
 			return nil
 		}
+		if params, err = injectSendSecrets(ctx, tx, g.Box, tenantID, params, timeoutS); err != nil {
+			return sendSecretsError{err}
+		}
 		spec, err = buildScriptSpec(lang, body, params)
 		return err
 	})
 	return kind, spec, timeoutS, expiresAt, err
+}
+
+// sendSecretsError: a job's send-time secrets could not be had.
+type sendSecretsError struct{ err error }
+
+func (e sendSecretsError) Error() string { return e.err.Error() }
+
+// injectSendSecrets adds secrets that exist only in the frame sent to the
+// agent (temporary S3 keys for a backup task) to a job's parameters.
+func injectSendSecrets(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
+	raw json.RawMessage, timeoutS int) (json.RawMessage, error) {
+	if !bytes.Contains(raw, []byte(cloud.STSParam)) {
+		return raw, nil
+	}
+	var p map[string]string
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	p, err := cloud.InjectSendSecrets(ctx, tx, box, tenantID, p, timeoutS)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(p)
+}
+
+// sendParams is injectSendSecrets in its own transaction.
+func (g *Gateway) sendParams(ctx context.Context, tenantID uuid.UUID, raw json.RawMessage, timeoutS int) (json.RawMessage, error) {
+	if !bytes.Contains(raw, []byte(cloud.STSParam)) {
+		return raw, nil
+	}
+	var out json.RawMessage
+	err := g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		var err error
+		out, err = injectSendSecrets(ctx, tx, g.Box, tenantID, raw, timeoutS)
+		return err
+	})
+	return out, err
+}
+
+// failUnsendable fails a job that can't be sent (its send-time secrets
+// could not be had) as if the agent had reported it, so its task is
+// applied (a backup is recorded as failed, with the reason).
+func (g *Gateway) failUnsendable(ctx context.Context, tenantID uuid.UUID, commandID string, err error) {
+	g.Log.Warn("job not sent", "command_id", commandID, "error", err)
+	now := timestamppb.Now()
+	g.handleCommandResult(ctx, tenantID, &rmmpb.CommandResult{
+		CommandId: commandID, Status: rmmpb.CommandStatus_COMMAND_STATUS_FAILED, ExitCode: 1,
+		Output:    []byte("ERROR: " + strings.Join(strings.Fields(err.Error()), " ") + "\n"),
+		StartedAt: now, FinishedAt: now,
+	})
 }
 
 // OfferUpdate sends an UpdateOffer for a release to a connected device.

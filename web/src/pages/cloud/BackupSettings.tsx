@@ -31,6 +31,22 @@ function useInvalidateBackups() {
   };
 }
 
+/** Where temporary keys are requested when no STS endpoint is set (as the server derives it). */
+function stsDefault(c: api.BackupDestinationConfig): string {
+  const ep = (c.endpoint || "https://s3.amazonaws.com").replace(/\/+$/, "");
+  let host = "";
+  try {
+    host = new URL(ep).hostname;
+  } catch {
+    return ep;
+  }
+  if (host === "amazonaws.com" || host.endsWith(".amazonaws.com")) {
+    const r = c.region || "us-east-1";
+    return r === "us-east-1" ? "https://sts.amazonaws.com" : `https://sts.${r}.amazonaws.com`;
+  }
+  return ep;
+}
+
 export function BackupDestinationsSection() {
   const canManage = useCanManageBackups();
   const { destinations } = useBackupConfig();
@@ -58,6 +74,14 @@ export function BackupDestinationsSection() {
             <div style={{ minWidth: 0 }}>
               <div>
                 <strong>{d.name}</strong> <span className="badge">{d.kind}</span>{" "}
+                {d.kind === "s3" && d.config.credentials === "sts" && (
+                  <span
+                    className="badge badge-ok"
+                    title={`Servers get keys valid for ${d.config.session_hours ?? 1} h from ${d.sts_url}, only for the repository a task uses`}
+                  >
+                    temporary keys
+                  </span>
+                )}{" "}
                 <span className="muted">
                   {d.policy_count} polic{d.policy_count === 1 ? "y" : "ies"}
                 </span>
@@ -177,7 +201,7 @@ function DestinationModal({ dest, onClose }: { dest: api.BackupDestination | nul
 
   return (
     <Modal title={dest ? `Edit ${dest.name}` : "Add backup destination"} onClose={onClose}>
-      <form className="form" onSubmit={submit}>
+      <form className="form dest-form" onSubmit={submit}>
         <label>
           Name
           <input required autoFocus value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
@@ -207,7 +231,7 @@ function DestinationModal({ dest, onClose }: { dest: api.BackupDestination | nul
         )}
         {form.kind === "sftp" && (
           <>
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr)", gap: 12 }}>
               <label>
                 Host
                 <input className="mono" required value={cfg.host ?? ""} onChange={(e) => setCfg("host", e.target.value)} />
@@ -255,7 +279,7 @@ function DestinationModal({ dest, onClose }: { dest: api.BackupDestination | nul
                 onChange={(e) => setCfg("endpoint", e.target.value)}
               />
             </label>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12 }}>
               <label>
                 Bucket
                 <input className="mono" required value={cfg.bucket ?? ""} onChange={(e) => setCfg("bucket", e.target.value)} />
@@ -269,9 +293,85 @@ function DestinationModal({ dest, onClose }: { dest: api.BackupDestination | nul
                 <input className="mono" value={cfg.region ?? ""} onChange={(e) => setCfg("region", e.target.value)} />
               </label>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <fieldset className="snapshot-mode" style={{ display: "grid", gap: 6 }}>
+              <legend style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Keys sent to the servers</legend>
               <label>
-                Access key
+                <input
+                  type="radio"
+                  name="s3-credentials"
+                  checked={cfg.credentials !== "sts"}
+                  onChange={() => setCfg("credentials", "static")}
+                />
+                <span>
+                  The access key itself <span className="muted">(works with every S3 service)</span>
+                </span>
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  name="s3-credentials"
+                  checked={cfg.credentials === "sts"}
+                  onChange={() => setForm((f) => ({ ...f, config: { session_hours: 1, ...f.config, credentials: "sts" } }))}
+                />
+                <span>
+                  Temporary keys <span className="muted">(STS AssumeRole: AWS, MinIO and compatible services)</span>
+                </span>
+              </label>
+            </fieldset>
+            {cfg.credentials === "sts" && (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr)", gap: 12 }}>
+                  <label>
+                    <span>
+                      Role ARN <span className="muted">(AWS: required)</span>
+                    </span>
+                    <input
+                      className="mono"
+                      placeholder="arn:aws:iam::123456789012:role/rmmagic-backup"
+                      value={cfg.role_arn ?? ""}
+                      onChange={(e) => setCfg("role_arn", e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>
+                      STS endpoint <span className="muted">(optional)</span>
+                    </span>
+                    <input
+                      className="mono"
+                      placeholder={stsDefault(cfg)}
+                      value={cfg.sts_endpoint ?? ""}
+                      onChange={(e) => setCfg("sts_endpoint", e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Valid for
+                    <select
+                      value={cfg.session_hours ?? 1}
+                      onChange={(e) => setCfg("session_hours", Number(e.target.value))}
+                    >
+                      {Array.from({ length: 12 }, (_, i) => i + 1).map((h) => (
+                        <option key={h} value={h}>
+                          {h} hour{h === 1 ? "" : "s"}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <p className="hint" style={{ margin: 0 }}>
+                  The access key below stays on the RMM server. Each time a task is sent, the RMM server requests a
+                  temporary key from the STS endpoint (so it must be able to reach it) that only works on the
+                  repository of that tenant, and expires after this time or the task's time limit, whichever is
+                  shorter. A backup still running when its key expires fails; the next one continues where it left
+                  off. On AWS the role's maximum session duration must be at least this long. Saving checks that a
+                  temporary key can be had.
+                </p>
+              </>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
+              <label>
+                <span>
+                  Access key{cfg.credentials === "sts" && <span className="muted"> (stays on the RMM server)</span>}
+                </span>
                 <input
                   className="mono"
                   required={!dest?.has_s3_keys}
@@ -541,7 +641,7 @@ function PolicyModal({
             ))}
           </select>
         </label>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
           <label>
             Schedule
             <select value={form.interval_hours} onChange={(e) => set("interval_hours", Number(e.target.value))}>

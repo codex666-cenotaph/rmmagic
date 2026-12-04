@@ -52,13 +52,15 @@ func (s *Server) writeBackupTxError(w http.ResponseWriter, err error) bool {
 // --- destinations ---
 
 type backupDestJSON struct {
-	ID           uuid.UUID                  `json:"id"`
-	Name         string                     `json:"name"`
-	Kind         string                     `json:"kind"`
-	Config       cloud.DestConfig           `json:"config"`
-	Location     string                     `json:"location"`
-	HasSSHKey    bool                       `json:"has_ssh_key"`
-	HasS3Keys    bool                       `json:"has_s3_keys"`
+	ID        uuid.UUID        `json:"id"`
+	Name      string           `json:"name"`
+	Kind      string           `json:"kind"`
+	Config    cloud.DestConfig `json:"config"`
+	Location  string           `json:"location"`
+	HasSSHKey bool             `json:"has_ssh_key"`
+	HasS3Keys bool             `json:"has_s3_keys"`
+	// STSURL: where temporary keys are requested (s3 with sts credentials).
+	STSURL       string                     `json:"sts_url,omitempty"`
 	PolicyCount  int                        `json:"policy_count"`
 	Reachability []store.BackupReachability `json:"reachability"`
 	CreatedAt    time.Time                  `json:"created_at"`
@@ -74,6 +76,9 @@ func (s *Server) toBackupDestJSON(tenantID uuid.UUID, d store.BackupDestination,
 	if sec, err := cloud.OpenDestSecrets(s.Box, tenantID, d.ID, d.SecretsSealed); err == nil {
 		j.HasSSHKey = sec.SSHKey != ""
 		j.HasS3Keys = sec.S3AccessKey != "" && sec.S3SecretKey != ""
+	}
+	if d.Kind == cloud.DestS3 && c.Credentials == cloud.CredsSTS {
+		j.STSURL = c.STSURL()
 	}
 	for _, r := range reach {
 		if r.DestinationID == d.ID {
@@ -194,6 +199,18 @@ func (req *backupDestReq) build(old *cloud.DestSecrets) (cloud.DestSecrets, stri
 	return sec, ""
 }
 
+// checkSTS: a destination that hands out temporary keys is only saved
+// once the RMM server got one from its STS endpoint.
+func checkSTS(kind string, c cloud.DestConfig, sec cloud.DestSecrets) string {
+	if kind != cloud.DestS3 || c.Credentials != cloud.CredsSTS {
+		return ""
+	}
+	if err := cloud.TestSTS(c, sec); err != nil {
+		return err.Error() + " (the RMM server itself requests temporary keys: it must reach " + c.STSURL() + ")"
+	}
+	return ""
+}
+
 func (s *Server) handleCreateBackupDestination(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
@@ -203,6 +220,10 @@ func (s *Server) handleCreateBackupDestination(w http.ResponseWriter, r *http.Re
 	}
 	sec, msg := req.build(nil)
 	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := checkSTS(req.Kind, req.Config, sec); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -224,7 +245,8 @@ func (s *Server) handleCreateBackupDestination(w http.ResponseWriter, r *http.Re
 			return err
 		}
 		return recordAudit(ctx, tx, "cloud.backup_destination.create", "cloud_backup_destination", id,
-			map[string]any{"name": req.Name, "kind": req.Kind, "location": req.Config.Describe(req.Kind)})
+			map[string]any{"name": req.Name, "kind": req.Kind, "location": req.Config.Describe(req.Kind),
+				"credentials": req.Config.Credentials})
 	})
 	if s.writeBackupTxError(w, err) {
 		return
@@ -264,6 +286,9 @@ func (s *Server) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Re
 		if msg != "" {
 			return errBadRequest{msg}
 		}
+		if msg := checkSTS(req.Kind, req.Config, sec); msg != "" {
+			return errBadRequest{msg}
+		}
 		sealed, err := cloud.SealDestSecrets(s.Box, p.TenantID, id, sec)
 		if err != nil {
 			return err
@@ -277,7 +302,8 @@ func (s *Server) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Re
 			return err
 		}
 		return recordAudit(ctx, tx, "cloud.backup_destination.update", "cloud_backup_destination", id,
-			map[string]any{"name": req.Name, "kind": req.Kind, "location": req.Config.Describe(req.Kind)})
+			map[string]any{"name": req.Name, "kind": req.Kind, "location": req.Config.Describe(req.Kind),
+				"credentials": req.Config.Credentials})
 	})
 	if s.writeBackupTxError(w, err) {
 		return

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,6 +199,77 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		}
 		return false
 	})
+
+	// --- S3 with temporary keys: the long-lived key stays on the RMM server ---
+	var stsDeny atomic.Bool
+	var stsCalls atomic.Int32
+	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		stsCalls.Add(1)
+		if stsDeny.Load() || !strings.Contains(r.Header.Get("Authorization"), "Credential=AKIDLONGLIVEDKEY1/") {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `<ErrorResponse><Error><Code>AccessDenied</Code><Message>role not assumable</Message></Error></ErrorResponse>`)
+			return
+		}
+		fmt.Fprintf(w, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMPKEY</AccessKeyId>`+
+			`<SecretAccessKey>temp-secret</SecretAccessKey><SessionToken>tok-%s</SessionToken>`+
+			`<Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+			r.PostForm.Get("RoleSessionName"), time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	}))
+	defer sts.Close()
+	s3Dest := obj{"name": "s3-temp", "kind": "s3", "s3_access_key": "AKIDLONGLIVEDKEY1", "s3_secret_key": "long-lived-secret-1",
+		"config": obj{"endpoint": "https://s3.nas.example.test", "bucket": "rmm-backups", "credentials": "sts",
+			"sts_endpoint": sts.URL, "session_hours": 2}}
+	stsDeny.Store(true)
+	alpha.post(t, "/api/v1/cloud/backup/destinations", s3Dest, 400) // STS refuses: not saved
+	stsDeny.Store(false)
+	s3ID := alpha.post(t, "/api/v1/cloud/backup/destinations", s3Dest, 201)["id"].(string)
+	alpha.post(t, "/api/v1/cloud/backup/destinations/"+s3ID+"/test", obj{"server_id": dstID}, 202)
+	s3chk := dst.next("s3 check", "CHECK_OK")
+	if s3chk.Params["SECRET_AWS_ACCESS_KEY_ID"] != "ASIATEMPKEY" || s3chk.Params["SECRET_AWS_SECRET_ACCESS_KEY"] != "temp-secret" ||
+		s3chk.Params["SECRET_AWS_SESSION_TOKEN"] != "tok-rmmagic-.rmmagic-reachability" || s3chk.Params["BACKUP_S3_STS"] != "1" {
+		t.Fatalf("s3 check params: %v", s3chk.Params)
+	}
+	// Neither the long-lived nor the temporary key is in the database.
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE parameters::text LIKE '%AKIDLONGLIVED%'
+			OR parameters::text LIKE '%ASIATEMPKEY%' OR parameters::text LIKE '%SECRET_AWS%'`).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			return fmt.Errorf("%d jobs hold S3 keys", n)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dst.reply(s3chk, true, "CM:reachable=1\nCHECK_OK\n")
+	s3Reach := func() map[string]any {
+		for _, d := range alpha.get(t, "/api/v1/cloud/backup/destinations", 200)["destinations"].([]any) {
+			d := d.(map[string]any)
+			if d["id"] == s3ID {
+				if d["sts_url"] != sts.URL {
+					t.Fatalf("sts_url = %v", d["sts_url"])
+				}
+				if r := d["reachability"].([]any); len(r) == 1 {
+					return r[0].(map[string]any)
+				}
+			}
+		}
+		return nil
+	}
+	waitFor("s3 reachable", func() bool { r := s3Reach(); return r != nil && r["ok"] == true })
+	// STS down when the task is sent: it fails on the RMM server, never
+	// reaching the agent with a key (and never with the long-lived one).
+	stsDeny.Store(true)
+	alpha.post(t, "/api/v1/cloud/backup/destinations/"+s3ID+"/test", obj{"server_id": dstID}, 202)
+	waitFor("sts failure recorded", func() bool {
+		r := s3Reach()
+		return r != nil && r["ok"] == false && strings.Contains(fmt.Sprint(r["error"]), "role not assumable")
+	})
+	stsDeny.Store(false)
+	alpha.req(t, "DELETE", "/api/v1/cloud/backup/destinations/"+s3ID, nil, 200)
 
 	// Manual backup on the tenant's server.
 	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backup", obj{}, 202)

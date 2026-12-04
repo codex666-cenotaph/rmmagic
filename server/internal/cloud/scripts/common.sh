@@ -157,7 +157,8 @@ trap _cm_run_cleanups EXIT
 # Destination parameters: BACKUP_KIND (local|sftp|s3), BACKUP_REPO (restic
 # repository string), SECRET_RESTIC_PASSWORD; sftp: BACKUP_SSH_TARGET
 # (user@host), BACKUP_SSH_PORT, SECRET_BACKUP_SSH_KEY; s3: BACKUP_S3_REGION,
-# SECRET_AWS_ACCESS_KEY_ID, SECRET_AWS_SECRET_ACCESS_KEY.
+# SECRET_AWS_ACCESS_KEY_ID, SECRET_AWS_SECRET_ACCESS_KEY and, for temporary keys
+# (BACKUP_S3_STS=1), SECRET_AWS_SESSION_TOKEN.
 RESTIC_VERSION=0.17.3
 
 # A restic problem: reported as CM:restic_error (the caller decides if it
@@ -217,6 +218,13 @@ restic_setup() {
 		s3)
 			export AWS_ACCESS_KEY_ID="$(param SECRET_AWS_ACCESS_KEY_ID)"
 			export AWS_SECRET_ACCESS_KEY="$(param SECRET_AWS_SECRET_ACCESS_KEY)"
+			# Temporary keys (STS) come with a session token.
+			if [ -n "$(param SECRET_AWS_SESSION_TOKEN)" ]; then
+				export AWS_SESSION_TOKEN="$(param SECRET_AWS_SESSION_TOKEN)"
+			elif [ "$(param BACKUP_S3_STS)" = 1 ]; then
+				rerr "no temporary S3 key was sent with this task"; return 1
+			fi
+			[ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ] || { rerr "no S3 key"; return 1; }
 			[ -n "$(param BACKUP_S3_REGION)" ] && export AWS_DEFAULT_REGION="$(param BACKUP_S3_REGION)"
 			;;
 		*) rerr "unknown backup destination kind"; return 1 ;;

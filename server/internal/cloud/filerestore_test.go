@@ -332,21 +332,53 @@ func TestHooksDontSeeBackupCredentials(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(p, ".env"), []byte("AWS_DEFAULT_REGION='app-region'\n"), 0o600)
 	hook := base64.StdEncoding.EncodeToString([]byte(
 		`echo "seen: key=${AWS_ACCESS_KEY_ID:-} secret=${AWS_SECRET_ACCESS_KEY:-} pwfile=${RESTIC_PASSWORD_FILE:-}` +
-			` repo=${RESTIC_REPOSITORY:-} ssh=${BACKUP_SSH_KEY:-} pw=${RESTIC_PASSWORD:-} region=$AWS_DEFAULT_REGION db=${DB_PASSWORD:-}"`))
+			` repo=${RESTIC_REPOSITORY:-} ssh=${BACKUP_SSH_KEY:-} pw=${RESTIC_PASSWORD:-} tok=${AWS_SESSION_TOKEN:-}` +
+			` region=$AWS_DEFAULT_REGION db=${DB_PASSWORD:-}"`))
 	cmd := exec.Command("bash", "-c", `source scripts/common.sh
-export AWS_ACCESS_KEY_ID=AKIA-LEAK AWS_SECRET_ACCESS_KEY=s3-secret-leak RESTIC_PASSWORD_FILE=/tmp/pw-leak RESTIC_REPOSITORY=s3:leak
+export AWS_ACCESS_KEY_ID=AKIA-LEAK AWS_SECRET_ACCESS_KEY=s3-secret-leak RESTIC_PASSWORD_FILE=/tmp/pw-leak RESTIC_REPOSITORY=s3:leak AWS_SESSION_TOKEN=token-leak
 HOOK_SECRETS=1
 run_hook "$1" post-install "$2"`, "x", p, hook)
 	cmd.Env = append(os.Environ(),
 		"RMM_PARAM_NAME=acme",
 		"RMM_PARAM_SECRET_AWS_ACCESS_KEY_ID=AKIA-LEAK", "RMM_PARAM_SECRET_AWS_SECRET_ACCESS_KEY=s3-secret-leak",
 		"RMM_PARAM_SECRET_RESTIC_PASSWORD=restic-leak", "RMM_PARAM_SECRET_BACKUP_SSH_KEY=ssh-leak",
+		"RMM_PARAM_SECRET_AWS_SESSION_TOKEN=token-leak",
 		"RMM_PARAM_SECRET_DB_PASSWORD=db-ok")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("hook: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "seen: key= secret= pwfile= repo= ssh= pw= region=app-region db=db-ok") {
+	if !strings.Contains(string(out), "seen: key= secret= pwfile= repo= ssh= pw= tok= region=app-region db=db-ok") {
 		t.Fatalf("backup credentials reached the hook:\n%s", out)
+	}
+}
+
+// Temporary S3 keys reach restic with their session token; a task marked
+// for temporary keys that came without one stops before restic runs.
+func TestResticSetupSessionToken(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "restic"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(extra ...string) string {
+		cmd := exec.Command("bash", "-c", `source scripts/common.sh
+if restic_setup; then echo "env: id=$AWS_ACCESS_KEY_ID tok=${AWS_SESSION_TOKEN:-}"; else echo setup-failed; fi`)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+			"RMM_PARAM_BACKUP_KIND=s3", "RMM_PARAM_BACKUP_REPO=s3:https://s3.example.test/b/r",
+			"RMM_PARAM_SECRET_RESTIC_PASSWORD=pw", "RMM_PARAM_SECRET_AWS_ACCESS_KEY_ID=ASIATEMP",
+			"RMM_PARAM_SECRET_AWS_SECRET_ACCESS_KEY=tempsecret")
+		cmd.Env = append(cmd.Env, extra...)
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if out := run("RMM_PARAM_BACKUP_S3_STS=1", "RMM_PARAM_SECRET_AWS_SESSION_TOKEN=tok123"); !strings.Contains(out, "env: id=ASIATEMP tok=tok123") {
+		t.Fatalf("session token not exported:\n%s", out)
+	}
+	if out := run("RMM_PARAM_BACKUP_S3_STS=1"); !strings.Contains(out, "setup-failed") ||
+		!strings.Contains(out, "no temporary S3 key") {
+		t.Fatalf("sts task without a token went ahead:\n%s", out)
+	}
+	if out := run(); !strings.Contains(out, "env: id=ASIATEMP tok=") {
+		t.Fatalf("static keys:\n%s", out)
 	}
 }

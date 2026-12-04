@@ -1958,6 +1958,13 @@ export interface BackupDestinationConfig {
   prefix?: string;
   region?: string;
   public_key?: string;
+  /** s3: "sts" sends servers only temporary keys (AssumeRole, minted per
+   *  task by the RMM server); "static" (or absent) the access key itself. */
+  credentials?: "static" | "sts";
+  sts_endpoint?: string;
+  role_arn?: string;
+  /** How long a temporary key is valid, 1-12 h. */
+  session_hours?: number;
 }
 
 export interface BackupReachability {
@@ -1977,6 +1984,8 @@ export interface BackupDestination {
   location: string;
   has_ssh_key: boolean;
   has_s3_keys: boolean;
+  /** Where temporary keys are requested (s3 with sts credentials). */
+  sts_url?: string;
   policy_count: number;
   reachability: BackupReachability[];
   created_at: string;

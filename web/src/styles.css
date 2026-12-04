@@ -5744,3 +5744,14 @@ button.tag-filter-chip.on {
   padding: 6px 12px;
   font-size: 12.5px;
 }
+
+/* Backup destination form: side-by-side fields shrink with the dialog. */
+.dest-form label {
+  min-width: 0;
+}
+.dest-form input:not([type="radio"]):not([type="checkbox"]),
+.dest-form select {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
