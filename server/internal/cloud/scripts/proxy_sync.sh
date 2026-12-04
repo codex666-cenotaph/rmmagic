@@ -24,8 +24,21 @@ umask 022
 
 echo "==> Pulling $IMAGE"
 if ! docker pull -q "$IMAGE" >/dev/null 2>&1; then
-	docker image inspect "$IMAGE" >/dev/null 2>&1 || { rm -f "$new"; die "could not pull the proxy image $IMAGE"; }
-	echo "WARNING: could not pull $IMAGE; using the local copy"
+	if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+		echo "WARNING: could not pull $IMAGE; using the local copy"
+	else
+		# Not published (yet) or registry unreachable: build it here from the
+		# Dockerfile the server sent, under the same tag, so later syncs use
+		# this copy until a pull succeeds.
+		df=$(param CADDY_DOCKERFILE_B64 | base64 -d 2>/dev/null || true)
+		[ -n "$df" ] || { rm -f "$new"; die "could not pull the proxy image $IMAGE"; }
+		echo "==> Could not pull $IMAGE; building it on this server (first time only, takes a few minutes)"
+		if ! out=$(printf '%s\n' "$df" | docker build -q -t "$IMAGE" - 2>&1); then
+			rm -f "$new"
+			echo "$out" | tail -n 10
+			die "could not pull or build the proxy image $IMAGE"
+		fi
+	fi
 fi
 
 echo "==> Validating the config"

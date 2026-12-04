@@ -625,7 +625,9 @@ servers that share one public IP, one reverse proxy and a backup policy:
 
 - the **proxy server** (one of the cluster's servers) runs Caddy in Docker
   (`rmm-proxy`, host network, ports 80/443; image `RMM_CADDY_IMAGE`,
-  built from `deploy/caddy/Dockerfile` with the acme-dns DNS provider);
+  built from `server/internal/cloud/caddy.Dockerfile` with the acme-dns DNS
+  provider; a proxy server that cannot pull it builds it locally from that
+  Dockerfile on its first sync);
 - every tenant on the cluster's servers gets a **generated host name** per
   public port: `<tenant>.<base_domain>` for the primary port and
   `<tenant>-<subdomain>.<base_domain>` for the others (`subdomain` on the

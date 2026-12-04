@@ -201,7 +201,7 @@ jobs:
             dockerfile: web/Dockerfile
             image: ghcr.io/codex666-cenotaph/rmmagic/web
           - name: caddy
-            dockerfile: deploy/caddy/Dockerfile
+            dockerfile: server/internal/cloud/caddy.Dockerfile
             image: ghcr.io/codex666-cenotaph/rmmagic/caddy
     steps:
       - uses: actions/checkout@v4

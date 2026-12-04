@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -29,8 +30,16 @@ import (
 // and pushed by a proxy_sync task when it changes.
 
 // CaddyImage is the proxy image: Caddy with the acme-dns DNS provider
-// (deploy/caddy). RMM_CADDY_IMAGE overrides it.
+// (caddy.Dockerfile). RMM_CADDY_IMAGE overrides it.
 var CaddyImage = envOr("RMM_CADDY_IMAGE", "ghcr.io/codex666-cenotaph/rmmagic/caddy:latest")
+
+// caddyDockerfile builds CaddyImage. CI publishes the image from it, and
+// proxy_sync builds it on the proxy server itself when the image can't be
+// pulled (not published yet, registry unreachable), so a new cluster's
+// proxy comes up without anyone building or pushing an image by hand.
+//
+//go:embed caddy.Dockerfile
+var caddyDockerfile string
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -191,11 +200,12 @@ func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute) map
 		hosts[i] = r.Hostname
 	}
 	return map[string]string{
-		"CLUSTER_ID":        cl.ID.String(),
-		"CONFIG_HASH":       ConfigHash(cfg),
-		"CADDY_IMAGE":       CaddyImage,
-		"HOSTS":             strings.Join(hosts, " "),
-		"SECRET_CONFIG_B64": base64.StdEncoding.EncodeToString(cfg),
+		"CLUSTER_ID":           cl.ID.String(),
+		"CONFIG_HASH":          ConfigHash(cfg),
+		"CADDY_IMAGE":          CaddyImage,
+		"CADDY_DOCKERFILE_B64": base64.StdEncoding.EncodeToString([]byte(caddyDockerfile)),
+		"HOSTS":                strings.Join(hosts, " "),
+		"SECRET_CONFIG_B64":    base64.StdEncoding.EncodeToString(cfg),
 	}
 }
 

@@ -298,6 +298,9 @@ func TestProxySyncScript(t *testing.T) {
 	stub := `#!/bin/sh
 echo "$*" >> "` + log + `"
 case "$*" in
+  "pull "*) [ -n "${FAIL_PULL:-}" ] && exit 1; exit 0 ;;
+  "image inspect ghcr"*) [ -f "` + bin + `/built" ] || [ -z "${FAIL_PULL:-}" ]; exit $? ;;
+  "build "*) cat > "` + bin + `/Dockerfile"; touch "` + bin + `/built"; exit 0 ;;
   *"caddy validate"*) [ -n "${FAIL_VALIDATE:-}" ] && { echo "bad config"; exit 1; }; exit 0 ;;
   *"{{.State.Running}}"*) [ -f "` + bin + `/started" ] && echo true || exit 1; exit 0 ;;
   *"{{.RestartCount}}"*) echo 0; exit 0 ;;
@@ -342,6 +345,32 @@ exit 0
 	calls, _ := os.ReadFile(log)
 	if !strings.Contains(string(calls), "--network host") {
 		t.Errorf("proxy not started on the host network:\n%s", calls)
+	}
+	if strings.Contains(string(calls), "build ") {
+		t.Errorf("image built although the pull worked:\n%s", calls)
+	}
+
+	// The image can't be pulled (not published yet): the proxy server
+	// builds it from the Dockerfile the server sent, under the same tag.
+	t.Setenv("FAIL_PULL", "1")
+	out, err = runScript(t, ActionProxySync, params)
+	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") || !strings.Contains(out, "building it on this server") {
+		t.Fatalf("proxy_sync without a pullable image: %v\n%s", err, out)
+	}
+	calls, _ = os.ReadFile(log)
+	if !strings.Contains(string(calls), "build -q -t "+CaddyImage+" -") {
+		t.Errorf("image not built under its tag:\n%s", calls)
+	}
+	if df, _ := os.ReadFile(filepath.Join(bin, "Dockerfile")); strings.TrimSpace(string(df)) != strings.TrimSpace(caddyDockerfile) {
+		t.Errorf("built from another Dockerfile:\n%s", df)
+	}
+	// Built once: the next sync uses the local copy instead of rebuilding.
+	os.Remove(log)
+	if out, err = runScript(t, ActionProxySync, params); err != nil || !strings.Contains(out, "using the local copy") {
+		t.Fatalf("second sync: %v\n%s", err, out)
+	}
+	if calls, _ = os.ReadFile(log); strings.Contains(string(calls), "build ") {
+		t.Errorf("rebuilt although a local copy exists:\n%s", calls)
 	}
 }
 
