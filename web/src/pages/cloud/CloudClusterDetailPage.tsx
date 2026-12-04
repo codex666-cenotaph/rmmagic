@@ -579,7 +579,11 @@ function ProxyRoleBadge({ cluster, node }: { cluster: api.CloudCluster; node: ap
         </span>
       );
     case "BACKUP":
-      return <span className="badge off">proxy · standby</span>;
+      return (
+        <span className="badge" title={`Takes over ${cluster.proxy_vip} if the proxies before it fail`}>
+          proxy · standby
+        </span>
+      );
     case "FAULT":
     case "STOPPED":
       return (

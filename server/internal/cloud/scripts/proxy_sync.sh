@@ -133,7 +133,9 @@ if [ -n "$VIP" ] && [ -n "$vconf" ]; then
 		if [ "$changed" = 1 ]; then
 			echo "==> Reloading keepalived ($iface, VIP $VIP)"
 			docker kill -s HUP "$VNAME" >/dev/null 2>&1 || die "could not reload keepalived"
-			sleep 2
+			# new priorities: a proxy that now outranks the holder takes the
+			# VIP after ~3 adverts; report the settled state, not the old one
+			sleep 5
 		fi
 	else
 		echo "==> (Re)starting keepalived ($iface, VIP $VIP)"
