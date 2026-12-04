@@ -48,7 +48,14 @@ export function ClusterFormModal({
   const [name, setName] = useState(cluster?.name ?? "");
   const [publicIP, setPublicIP] = useState(cluster?.public_ip ?? "");
   const [baseDomain, setBaseDomain] = useState(cluster?.base_domain ?? "");
-  const [proxy, setProxy] = useState(cluster?.proxy_server_id ?? "");
+  const [proxies, setProxies] = useState<string[]>(cluster?.proxies.map((p) => p.server_id) ?? []);
+  const [vip, setVIP] = useState(cluster?.proxy_vip ?? "");
+  const [storage, setStorage] = useState<api.CloudCertStorage>(cluster?.cert_storage ?? {});
+  const [accessKey, setAccessKey] = useState("");
+  const [secretKey, setSecretKey] = useState("");
+  const [failover, setFailover] = useState(
+    !!cluster?.proxy_vip || !!cluster?.cert_storage?.endpoint || (cluster?.proxies.length ?? 0) > 1,
+  );
   const [policy, setPolicy] = useState(cluster?.default_backup_policy_id ?? "");
   const [email, setEmail] = useState(cluster?.acme_email ?? "");
   const [ca, setCA] = useState(cluster?.acme_ca ?? "");
@@ -56,8 +63,21 @@ export function ClusterFormModal({
 
   // A proxy can serve one cluster; servers in another cluster are not offered.
   const candidates = (servers.data?.servers ?? []).filter(
-    (s) => s.status !== "decommissioned" && (!s.cluster_id || s.cluster_id === cluster?.id),
+    (s) =>
+      s.status !== "decommissioned" &&
+      (!s.cluster_id || s.cluster_id === cluster?.id) &&
+      !proxies.includes(s.id),
   );
+  const serverName = (id: string) =>
+    servers.data?.servers.find((s) => s.id === id)?.name ??
+    cluster?.proxies.find((p) => p.server_id === id)?.server_name ??
+    id;
+  const move = (i: number, d: number) => {
+    const next = [...proxies];
+    [next[i], next[i + d]] = [next[i + d], next[i]];
+    setProxies(next);
+  };
+  const setStore = (k: keyof api.CloudCertStorage, v: string) => setStorage({ ...storage, [k]: v });
 
   const save = useMutation({
     mutationFn: async () => {
@@ -65,7 +85,11 @@ export function ClusterFormModal({
         name: name.trim(),
         public_ip: publicIP.trim(),
         base_domain: baseDomain.trim(),
-        proxy_server_id: proxy || null,
+        proxy_server_ids: proxies,
+        proxy_vip: failover ? vip.trim() : "",
+        cert_storage: failover ? storage : {},
+        cert_storage_access_key: failover ? accessKey.trim() : "",
+        cert_storage_secret_key: failover ? secretKey.trim() : "",
         default_backup_policy_id: policy || null,
         acme_email: email.trim(),
         acme_ca: ca.trim(),
@@ -99,7 +123,8 @@ export function ClusterFormModal({
             placeholder="203.0.113.10"
           />
           <span className="hint">
-            The address customers' DNS points at. Forward ports 80 and 443 on it to the proxy server.
+            The address customers' DNS points at. Forward ports 80 and 443 on it to the proxy server
+            {failover ? "s' floating IP" : ""}.
           </span>
         </label>
         <label>
@@ -116,20 +141,141 @@ export function ClusterFormModal({
             wildcard record <span className="mono">*.{baseDomain || "cloud.example.com"}</span> → the public IP once.
           </span>
         </label>
-        <label>
-          Proxy server
-          <select value={proxy} onChange={(e) => setProxy(e.target.value)}>
-            <option value="">None yet</option>
-            {candidates.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.public_host})
-              </option>
-            ))}
-          </select>
+        <div className="form-field">
+          <span className="form-field-label">Proxy servers</span>
+          {proxies.length > 0 && (
+            <ol className="proxy-order">
+              {proxies.map((id, i) => (
+                <li key={id}>
+                  <span className="proxy-order-name">
+                    {serverName(id)}
+                    <span className="muted"> · {i === 0 ? "primary" : `standby ${i}`}</span>
+                  </span>
+                  <span className="proxy-order-actions">
+                    <button type="button" className="btn-sm" disabled={i === 0} onClick={() => move(i, -1)} title="Higher priority">
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={i === proxies.length - 1}
+                      onClick={() => move(i, 1)}
+                      title="Lower priority"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={() => setProxies(proxies.filter((p) => p !== id))}
+                      title="No longer a proxy (Caddy is removed from it)"
+                    >
+                      Remove
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+          {proxies.length < 4 && (
+            <select
+              value=""
+              onChange={(e) => {
+                if (!e.target.value) return;
+                setProxies([...proxies, e.target.value]);
+                if (proxies.length >= 1) setFailover(true);
+              }}
+            >
+              <option value="">{proxies.length ? "Add a standby proxy…" : "Pick a proxy server…"}</option>
+              {candidates.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.public_host})
+                </option>
+              ))}
+            </select>
+          )}
           <span className="hint">
-            Runs Caddy in Docker on ports 80/443 and joins the cluster. It may host tenants too.
+            Run Caddy in Docker on ports 80/443 and join the cluster; they may host tenants too. With more than
+            one, the first healthy one in this order holds the floating IP.
           </span>
+        </div>
+        <label>
+          <input type="checkbox" checked={failover} onChange={(e) => setFailover(e.target.checked)} />
+          Floating IP and shared certificates (failover)
         </label>
+        {failover && (
+          <fieldset>
+            <legend>Failover</legend>
+            <label>
+              Floating IP
+              <input value={vip} onChange={(e) => setVIP(e.target.value)} className="mono" placeholder="192.168.5.250" />
+              <span className="hint">
+                A free address on the proxies' network (outside DHCP). keepalived moves it to a standby within
+                seconds when the active proxy fails; point the firewall's port forward at it.
+              </span>
+            </label>
+            <label>
+              Certificate storage (S3 endpoint)
+              <input
+                value={storage.endpoint ?? ""}
+                onChange={(e) => setStore("endpoint", e.target.value)}
+                className="mono"
+                placeholder="https://s3.example.com"
+              />
+            </label>
+            <div className="form-pair">
+              <label>
+                Bucket
+                <input value={storage.bucket ?? ""} onChange={(e) => setStore("bucket", e.target.value)} className="mono" />
+              </label>
+              <label>
+                Region
+                <input
+                  value={storage.region ?? ""}
+                  onChange={(e) => setStore("region", e.target.value)}
+                  className="mono"
+                  placeholder="us-east-1"
+                />
+              </label>
+            </div>
+            <label>
+              Prefix
+              <input
+                value={storage.prefix ?? ""}
+                onChange={(e) => setStore("prefix", e.target.value)}
+                className="mono"
+                placeholder={`caddy/${cluster?.id ?? "<cluster id>"}`}
+              />
+            </label>
+            <div className="form-pair">
+              <label>
+                Access key
+                <input
+                  value={accessKey}
+                  onChange={(e) => setAccessKey(e.target.value)}
+                  className="mono"
+                  autoComplete="off"
+                  placeholder={cluster?.cert_storage_keys_set ? "unchanged" : ""}
+                />
+              </label>
+              <label>
+                Secret key
+                <input
+                  type="password"
+                  value={secretKey}
+                  onChange={(e) => setSecretKey(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder={cluster?.cert_storage_keys_set ? "unchanged" : ""}
+                />
+              </label>
+            </div>
+            <span className="hint">
+              Every proxy keeps certificates and ACME state here, so a standby serves the same certificates when it
+              takes over. Use a key for this bucket only: proxies face the internet and should never hold backup
+              credentials.
+            </span>
+          </fieldset>
+        )}
         <label>
           Backup policy for new tenants
           <select value={policy} onChange={(e) => setPolicy(e.target.value)}>
@@ -259,10 +405,23 @@ export function CloudClustersPage() {
                   </td>
                   <td className="mono">{c.public_ip}</td>
                   <td>
-                    {c.proxy_server_id ? (
-                      <Link to={`/cloud/servers/${c.proxy_server_id}`}>{c.proxy_server_name}</Link>
+                    {c.proxies.length ? (
+                      c.proxies.map((p, i) => (
+                        <span key={p.server_id}>
+                          {i > 0 && ", "}
+                          <Link to={`/cloud/servers/${p.server_id}`}>{p.server_name}</Link>
+                          {c.proxy_vip && p.server_id === c.active_proxy_id && (
+                            <span className="muted"> (active)</span>
+                          )}
+                        </span>
+                      ))
                     ) : (
                       <span className="muted">—</span>
+                    )}
+                    {c.proxy_vip && (
+                      <div className="muted mono" style={{ fontSize: 12 }}>
+                        VIP {c.proxy_vip}
+                      </div>
                     )}
                     {c.caddy_version && (
                       <div className="muted mono" style={{ fontSize: 12 }}>
@@ -289,7 +448,7 @@ export function CloudClustersPage() {
                           name={c.name}
                           icon={<RedoIcon />}
                           title="Push the proxy configuration again"
-                          disabled={!c.proxy_server_id || sync.isPending}
+                          disabled={!c.proxies.length || sync.isPending}
                           onClick={() => sync.mutate(c.id)}
                         />
                         <IconButton
@@ -318,7 +477,9 @@ export function CloudClustersPage() {
         <h2>Setting up a cluster</h2>
         <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 1.7 }}>
           <li>
-            Pick a server as proxy (Linux, Docker) and forward ports 80 and 443 of the public IP to it.
+            Pick a server as proxy (Linux, Docker) and forward ports 80 and 443 of the public IP to it. For failover,
+            add standby proxies, a floating IP on their network and S3 storage for the certificates, and forward to
+            the floating IP instead.
           </li>
           <li>
             Create a wildcard DNS record <span className="mono">*.&lt;base domain&gt;</span> pointing at the public

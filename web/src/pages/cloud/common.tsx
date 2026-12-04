@@ -202,6 +202,7 @@ export const ACTION_LABEL: Record<api.CloudTaskAction, string> = {
   snapshot_find: "Search snapshot",
   file_restore: "Restore files",
   proxy_sync: "Update cluster proxy",
+  proxy_remove: "Remove cluster proxy",
   reconfigure: "Update tenant addresses",
 };
 

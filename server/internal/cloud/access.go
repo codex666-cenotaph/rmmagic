@@ -148,7 +148,9 @@ func DirectAccess(srv store.CloudServer, spec TemplateSpec, ports map[string]int
 // generated host names, or on a verified custom name of a port when it
 // has one (the oldest). The server's own name stays a trusted domain so
 // direct access on the local network keeps working.
-func ClusterAccess(cl store.CloudCluster, proxy *store.CloudServer, srv store.CloudServer,
+//
+// The proxies (and the cluster's VIP) are trusted to set X-Forwarded-*.
+func ClusterAccess(cl store.CloudCluster, proxies []store.CloudServer, srv store.CloudServer,
 	tenantName string, spec TemplateSpec, custom []store.CloudTenantDomain) TenantAccess {
 	a := TenantAccess{Scheme: "https", URLs: map[string]string{}, Domains: []string{}, TrustedProxies: []string{}}
 	gen := GeneratedHostnames(tenantName, spec, cl.BaseDomain)
@@ -191,8 +193,15 @@ func ClusterAccess(cl store.CloudCluster, proxy *store.CloudServer, srv store.Cl
 			a.PrimaryURL = a.URLs[p.Key]
 		}
 	}
-	if proxy != nil {
-		a.TrustedProxies = append(a.TrustedProxies, UpstreamAddress(*proxy))
+	trusted := map[string]bool{}
+	for _, ps := range proxies {
+		if addr := UpstreamAddress(ps); !trusted[addr] {
+			trusted[addr] = true
+			a.TrustedProxies = append(a.TrustedProxies, addr)
+		}
+	}
+	if cl.ProxyVIP != "" && !trusted[cl.ProxyVIP] {
+		a.TrustedProxies = append(a.TrustedProxies, cl.ProxyVIP)
 	}
 	return a
 }
@@ -216,14 +225,14 @@ func AccessFor(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.Cl
 	if err != nil {
 		return TenantAccess{}, err
 	}
-	var proxy *store.CloudServer
-	if cl.ProxyServerID != nil {
-		ps, err := store.GetCloudServer(ctx, tx, *cl.ProxyServerID)
+	var proxies []store.CloudServer
+	for _, p := range cl.Proxies {
+		ps, err := store.GetCloudServer(ctx, tx, p.ServerID)
 		if err != nil && err != store.ErrNotFound {
 			return TenantAccess{}, err
 		}
 		if err == nil {
-			proxy = &ps
+			proxies = append(proxies, ps)
 		}
 	}
 	var custom []store.CloudTenantDomain
@@ -232,7 +241,7 @@ func AccessFor(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.Cl
 			return TenantAccess{}, err
 		}
 	}
-	return ClusterAccess(cl, proxy, srv, t.Name, spec, custom), nil
+	return ClusterAccess(cl, proxies, srv, t.Name, spec, custom), nil
 }
 
 // --- tenant URLs for display ---
@@ -284,13 +293,13 @@ func (ix *AccessIndex) URLs(t store.CloudTenant, srv store.CloudServer, spec *Te
 	if !ok {
 		return DirectAccess(srv, *spec, t.Ports).URLs
 	}
-	var proxy *store.CloudServer
-	if cl.ProxyServerID != nil {
-		if ps, ok := ix.servers[*cl.ProxyServerID]; ok {
-			proxy = &ps
+	var proxies []store.CloudServer
+	for _, p := range cl.Proxies {
+		if ps, ok := ix.servers[p.ServerID]; ok {
+			proxies = append(proxies, ps)
 		}
 	}
-	return ClusterAccess(cl, proxy, srv, t.Name, *spec, ix.domains[t.ID]).URLs
+	return ClusterAccess(cl, proxies, srv, t.Name, *spec, ix.domains[t.ID]).URLs
 }
 
 // SetAccessParams replaces the access parameters of a deploy task.

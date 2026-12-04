@@ -1708,6 +1708,7 @@ export type CloudTaskAction =
   | "snapshot_find"
   | "file_restore"
   | "proxy_sync"
+  | "proxy_remove"
   | "reconfigure";
 
 export interface CloudTask {
@@ -2183,13 +2184,50 @@ export const importCloudStacks = (id: string, taskId: string, folders: string[])
 
 export type CloudProxyStatus = "in_sync" | "pending" | "error" | "no_proxy";
 
+/** keepalived's state on a proxy: MASTER holds the floating IP. */
+export type CloudVRRPState = "MASTER" | "BACKUP" | "FAULT" | "STOPPED" | string;
+
+export interface CloudClusterProxy {
+  server_id: string;
+  server_name: string;
+  /** 0 = primary; standbys follow in order. */
+  position: number;
+  priority: number;
+  status: Exclude<CloudProxyStatus, "no_proxy">;
+  error: string | null;
+  applied_at: string | null;
+  sync_at: string | null;
+  caddy_version: string | null;
+  /** null without a floating IP or before the first report. */
+  vrrp_state: CloudVRRPState | null;
+  vrrp_state_at: string | null;
+}
+
+export interface CloudCertStorage {
+  endpoint?: string;
+  bucket?: string;
+  prefix?: string;
+  region?: string;
+}
+
 export interface CloudCluster {
   id: string;
   name: string;
   public_ip: string;
   base_domain: string;
+  /** The primary proxy (first of proxies). */
   proxy_server_id: string | null;
   proxy_server_name: string | null;
+  /** Proxies in priority order. */
+  proxies: CloudClusterProxy[];
+  /** Floating IP the proxies share; "" = none. */
+  proxy_vip: string;
+  vrrp_id: number | null;
+  /** Shared S3 certificate storage ({} = each proxy keeps its own). */
+  cert_storage: CloudCertStorage;
+  cert_storage_keys_set: boolean;
+  /** The proxy holding the floating IP, as last reported. */
+  active_proxy_id: string | null;
   default_backup_policy_id: string | null;
   acme_email: string;
   /** ACME directory; "" = Let's Encrypt production. */
@@ -2209,7 +2247,13 @@ export interface CloudClusterBody {
   name: string;
   public_ip: string;
   base_domain: string;
-  proxy_server_id: string | null;
+  /** Priority order; more than one needs proxy_vip and cert_storage. */
+  proxy_server_ids: string[];
+  proxy_vip: string;
+  cert_storage: CloudCertStorage;
+  /** Both empty keeps the stored keys. */
+  cert_storage_access_key?: string;
+  cert_storage_secret_key?: string;
   default_backup_policy_id: string | null;
   acme_email: string;
   acme_ca: string;

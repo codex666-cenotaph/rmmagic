@@ -70,8 +70,9 @@ const (
 	ActionDiscover = "discover" // find stacks on a server's disk
 
 	// Cluster proxies, see proxy.go.
-	ActionProxySync   = "proxy_sync"  // proxy server: (re)start Caddy with a new config
-	ActionReconfigure = "reconfigure" // push new URLs/host names into a running stack
+	ActionProxySync   = "proxy_sync"   // proxy server: (re)start Caddy with a new config
+	ActionReconfigure = "reconfigure"  // push new URLs/host names into a running stack
+	ActionProxyRemove = "proxy_remove" // former proxy server: remove Caddy and keepalived
 )
 
 type actionSpec struct {
@@ -110,8 +111,9 @@ var actions = map[string]actionSpec{
 	ActionManifest: {[]string{"manifest.sh"}, 120, time.Hour},
 	ActionDiscover: {[]string{"discover.sh"}, 300, time.Hour},
 
-	ActionProxySync:   {[]string{"proxy_sync.sh"}, 600, time.Hour},
+	ActionProxySync:   {[]string{"proxy_sync.sh"}, 1500, time.Hour}, // may build the image
 	ActionReconfigure: {[]string{"reconfigure.sh"}, 900, time.Hour},
+	ActionProxyRemove: {[]string{"proxy_remove.sh"}, 120, 24 * time.Hour},
 }
 
 // Script returns the full script body for an action: the shared prelude

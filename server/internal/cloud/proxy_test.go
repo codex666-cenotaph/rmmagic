@@ -75,7 +75,7 @@ func TestClusterAccess(t *testing.T) {
 		{Hostname: "later.klant.nl", PortKey: "NC_PORT", Kind: "custom", Status: "verified", CreatedAt: now.Add(time.Hour)},
 		{Hostname: "pending.klant.nl", PortKey: "OO_PORT", Kind: "custom", Status: "pending_dns", CreatedAt: now},
 	}
-	a := ClusterAccess(cl, &proxy, srv, "acme", spec, custom)
+	a := ClusterAccess(cl, []store.CloudServer{proxy}, srv, "acme", spec, custom)
 	if a.Scheme != "https" || a.PrimaryURL != "https://cloud.klant.nl" {
 		t.Fatalf("access = %+v", a)
 	}
@@ -102,10 +102,10 @@ func TestClusterAccess(t *testing.T) {
 		t.Errorf("params %v", p)
 	}
 	// Same input, same hash; a new name changes it.
-	if ClusterAccess(cl, &proxy, srv, "acme", spec, custom).Hash() != a.Hash() {
+	if ClusterAccess(cl, []store.CloudServer{proxy}, srv, "acme", spec, custom).Hash() != a.Hash() {
 		t.Error("hash not stable")
 	}
-	if ClusterAccess(cl, &proxy, srv, "acme", spec, custom[:1]).Hash() == a.Hash() {
+	if ClusterAccess(cl, []store.CloudServer{proxy}, srv, "acme", spec, custom[:1]).Hash() == a.Hash() {
 		t.Error("hash ignores host names")
 	}
 
@@ -122,11 +122,11 @@ func TestBuildCaddyConfig(t *testing.T) {
 		{Hostname: "cloud.klant.nl", Upstream: "10.0.0.5:8100", ACMEDNS: &ACMEDNSAccount{
 			Username: "u", Password: "p", Subdomain: "s", FullDomain: "s.acme.msp.nl", ServerURL: "https://acme.msp.nl"}},
 	}
-	raw, err := BuildCaddyConfig(cl, routes)
+	raw, err := BuildCaddyConfig(cl, routes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, _ := BuildCaddyConfig(cl, routes)
+	again, _ := BuildCaddyConfig(cl, routes, nil)
 	if string(raw) != string(again) || ConfigHash(raw) != ConfigHash(again) {
 		t.Fatal("config not deterministic")
 	}
@@ -191,7 +191,7 @@ func TestBuildCaddyConfig(t *testing.T) {
 		t.Errorf("default policy %+v", def)
 	}
 
-	empty, _ := BuildCaddyConfig(cl, nil)
+	empty, _ := BuildCaddyConfig(cl, nil, nil)
 	if !strings.Contains(string(empty), `"automatic_https"`) {
 		t.Errorf("empty config should disable automatic https:\n%s", empty)
 	}
@@ -260,7 +260,7 @@ func TestReconfigureBuiltin(t *testing.T) {
 	spec := builtinSpec(t)
 	cl := store.CloudCluster{BaseDomain: "cloud.msp.nl", PublicIP: "203.0.113.10"}
 	proxy := store.CloudServer{PrivateAddress: "10.0.0.2"}
-	SetAccessParams(params, ClusterAccess(cl, &proxy, store.CloudServer{PublicHost: "cloud01.example.nl"}, "acme", spec, nil))
+	SetAccessParams(params, ClusterAccess(cl, []store.CloudServer{proxy}, store.CloudServer{PublicHost: "cloud01.example.nl"}, "acme", spec, nil))
 	out, err := runScript(t, ActionReconfigure, params)
 	if err != nil || !strings.Contains(out, "RECONFIGURED_OK") {
 		t.Fatalf("reconfigure: %v\n%s", err, out)
@@ -295,31 +295,51 @@ func TestReconfigureBuiltin(t *testing.T) {
 func TestProxySyncScript(t *testing.T) {
 	bin := t.TempDir()
 	log := filepath.Join(t.TempDir(), "docker.log")
+	// Fake docker: the published image carries the label in bin/label;
+	// local builds exist once bin/built-<tag> does.
 	stub := `#!/bin/sh
+B="` + bin + `"
 echo "$*" >> "` + log + `"
 case "$*" in
-  "pull "*) [ -n "${FAIL_PULL:-}" ] && exit 1; exit 0 ;;
-  "image inspect ghcr"*) [ -f "` + bin + `/built" ] || [ -z "${FAIL_PULL:-}" ]; exit $? ;;
-  "build "*) cat > "` + bin + `/Dockerfile"; touch "` + bin + `/built"; exit 0 ;;
+  "pull "*) [ -n "${FAIL_PULL:-}" ] && exit 1; touch "$B/pulled"; exit 0 ;;
+  "image inspect -f {{index"*) cat "$B/label" 2>/dev/null; exit 0 ;;
+  "image inspect -f {{.Id}}"*) echo sha256:img; exit 0 ;;
+  "image inspect ghcr"*) [ -f "$B/pulled" ]; exit $? ;;
+  "image inspect "*) img=$(echo "$*" | awk '{print $3}' | tr '/:' '__'); [ -f "$B/built-$img" ]; exit $? ;;
+  "inspect rmm-vrrp") [ -f "$B/vrrp-on" ]; exit $? ;;
+  "rm -f rmm-vrrp") rm -f "$B/vrrp-on"; exit 0 ;;
+  "build "*) cat > "$B/Dockerfile"
+             tag=$(echo "$*" | sed 's/.* -t \([^ ]*\).*/\1/' | tr '/:' '__'); touch "$B/built-$tag"; exit 0 ;;
   *"caddy validate"*) [ -n "${FAIL_VALIDATE:-}" ] && { echo "bad config"; exit 1; }; exit 0 ;;
-  *"{{.State.Running}}"*) [ -f "` + bin + `/started" ] && echo true || exit 1; exit 0 ;;
+  *"keepalived -t"*) exit 0 ;;
+  *"{{.State.Running}}"*) [ -f "$B/started" ] && echo true || exit 1; exit 0 ;;
   *"{{.RestartCount}}"*) echo 0; exit 0 ;;
-  "run -d"*) touch "` + bin + `/started"; echo cid; exit 0 ;;
-  *"caddy version"*) echo "v2.10.0 h1:abc"; exit 0 ;;
+  "run -d"*) touch "$B/started"
+             for a; do case "$a" in *:/etc/keepalived) echo MASTER > "${a%%:*}/state"; touch "$B/vrrp-on" ;; esac; done
+             echo cid; exit 0 ;;
+  *"caddy version"*) echo "v2.11.9 h1:abc"; exit 0 ;;
   *"{{.Image}}"*) exit 1 ;;
-  *"{{.Id}}"*) echo sha256:img; exit 0 ;;
 esac
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	ipStub := "#!/bin/sh\ncase \"$*\" in\n  \"-o route get\"*) echo \"192.168.5.250 dev eth7 src 192.168.5.65 uid 0\" ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "ip"), []byte(ipStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("CM_RW_PROBE", filepath.Join(t.TempDir(), "probe"))
 	dir := filepath.Join(t.TempDir(), "proxy")
 	t.Setenv("CM_PROXY_DIR", dir)
-	cfg, _ := BuildCaddyConfig(store.CloudCluster{}, []ProxyRoute{{Hostname: "a.b.nl", Upstream: "10.0.0.1:8100"}})
-	params := ProxySyncParams(store.CloudCluster{ID: uuid.New()}, cfg, []ProxyRoute{{Hostname: "a.b.nl"}})
+	calls := func() string { b, _ := os.ReadFile(log); return string(b) }
+	cfg, _ := BuildCaddyConfig(store.CloudCluster{}, []ProxyRoute{{Hostname: "a.b.nl", Upstream: "10.0.0.1:8100"}}, nil)
+	params := ProxySyncParams(store.CloudCluster{ID: uuid.New()}, cfg, []ProxyRoute{{Hostname: "a.b.nl"}}, 0)
+	if params["CADDY_BUILD_ID"] != CaddyBuildID() || params["VIP"] != "" || params["VRRP_CONF_B64"] != "" {
+		t.Fatalf("params %v", params)
+	}
+	os.WriteFile(filepath.Join(bin, "label"), []byte(CaddyBuildID()), 0o644)
 
 	t.Setenv("FAIL_VALIDATE", "1")
 	if out, err := runScript(t, ActionProxySync, params); err == nil || !strings.Contains(out, "does not validate") {
@@ -331,46 +351,139 @@ exit 0
 		t.Fatalf("proxy_sync: %v\n%s", err, out)
 	}
 	kvs := ParseOutput(out)
-	if v, _ := firstValue(kvs, "caddy_version"); v != "v2.10.0" {
+	if v, _ := firstValue(kvs, "caddy_version"); v != "v2.11.9" {
 		t.Errorf("caddy_version %q", v)
 	}
 	if v, _ := firstValue(kvs, "config_hash"); v != params["CONFIG_HASH"] {
 		t.Errorf("config_hash %q", v)
+	}
+	if _, has := firstValue(kvs, "vrrp_state"); has {
+		t.Error("vrrp_state reported without a floating IP")
 	}
 	got, _ := os.ReadFile(filepath.Join(dir, "etc", "caddy.json"))
 	want, _ := base64.StdEncoding.DecodeString(params["SECRET_CONFIG_B64"])
 	if string(got) != string(want) {
 		t.Error("installed config differs")
 	}
-	calls, _ := os.ReadFile(log)
-	if !strings.Contains(string(calls), "--network host") {
-		t.Errorf("proxy not started on the host network:\n%s", calls)
+	if !strings.Contains(calls(), "--network host") || !strings.Contains(calls(), CaddyImage+" caddy run") {
+		t.Errorf("proxy not started from the published image on the host network:\n%s", calls())
 	}
-	if strings.Contains(string(calls), "build ") {
-		t.Errorf("image built although the pull worked:\n%s", calls)
+	if strings.Contains(calls(), "build ") {
+		t.Errorf("image built although the published one is current:\n%s", calls())
 	}
 
-	// The image can't be pulled (not published yet): the proxy server
-	// builds it from the Dockerfile the server sent, under the same tag.
-	t.Setenv("FAIL_PULL", "1")
+	// The published image predates the Dockerfile: the proxy server builds
+	// the current one under a local tag carrying the build label.
+	os.WriteFile(filepath.Join(bin, "label"), []byte("0123456789ab"), 0o644)
+	os.Remove(log)
 	out, err = runScript(t, ActionProxySync, params)
-	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") || !strings.Contains(out, "building it on this server") {
-		t.Fatalf("proxy_sync without a pullable image: %v\n%s", err, out)
+	local := "rmmagic-caddy:" + CaddyBuildID()
+	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") || !strings.Contains(out, "Building the proxy image") {
+		t.Fatalf("proxy_sync with an outdated image: %v\n%s", err, out)
 	}
-	calls, _ = os.ReadFile(log)
-	if !strings.Contains(string(calls), "build -q -t "+CaddyImage+" -") {
-		t.Errorf("image not built under its tag:\n%s", calls)
+	if !strings.Contains(calls(), "build -q -t "+local+" --label rmmagic.build="+CaddyBuildID()+" -") ||
+		!strings.Contains(calls(), local+" caddy run") {
+		t.Errorf("current image not built and used:\n%s", calls())
 	}
 	if df, _ := os.ReadFile(filepath.Join(bin, "Dockerfile")); strings.TrimSpace(string(df)) != strings.TrimSpace(caddyDockerfile) {
 		t.Errorf("built from another Dockerfile:\n%s", df)
 	}
-	// Built once: the next sync uses the local copy instead of rebuilding.
+	// Built once: the next sync uses the local build.
 	os.Remove(log)
-	if out, err = runScript(t, ActionProxySync, params); err != nil || !strings.Contains(out, "using the local copy") {
+	if out, err = runScript(t, ActionProxySync, params); err != nil || !strings.Contains(out, "using the local build") {
 		t.Fatalf("second sync: %v\n%s", err, out)
 	}
-	if calls, _ = os.ReadFile(log); strings.Contains(string(calls), "build ") {
-		t.Errorf("rebuilt although a local copy exists:\n%s", calls)
+	if strings.Contains(calls(), "build ") {
+		t.Errorf("rebuilt although a local build exists:\n%s", calls())
+	}
+
+	// A custom image (no build ID) that can't be pulled is built under its
+	// own tag.
+	t.Setenv("FAIL_PULL", "1")
+	os.Remove(filepath.Join(bin, "pulled"))
+	custom := map[string]string{}
+	for k, v := range params {
+		custom[k] = v
+	}
+	delete(custom, "CADDY_BUILD_ID")
+	custom["CADDY_IMAGE"] = "registry.example/caddy:1"
+	if out, err = runScript(t, ActionProxySync, custom); err != nil || !strings.Contains(out, "PROXY_SYNC_OK") {
+		t.Fatalf("custom image: %v\n%s", err, out)
+	}
+	if !strings.Contains(calls(), "build -q -t registry.example/caddy:1 -") {
+		t.Errorf("custom image not built under its tag:\n%s", calls())
+	}
+	t.Setenv("FAIL_PULL", "")
+
+	// Floating IP: keepalived gets the proxy's config on the VIP's interface.
+	vid := 42
+	cl := store.CloudCluster{ID: uuid.New(), Name: "wh1", ProxyVIP: "192.168.5.250", VRRPID: &vid}
+	vp := ProxySyncParams(cl, cfg, nil, 1)
+	os.Remove(log)
+	out, err = runScript(t, ActionProxySync, vp)
+	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") {
+		t.Fatalf("proxy_sync with a VIP: %v\n%s", err, out)
+	}
+	if v, _ := firstValue(ParseOutput(out), "vrrp_state"); v != "MASTER" {
+		t.Errorf("vrrp_state %q\n%s", v, out)
+	}
+	kc, _ := os.ReadFile(filepath.Join(dir, "vrrp", "keepalived.conf"))
+	for _, w := range []string{"interface eth7", "192.168.5.250/32 dev eth7", "virtual_router_id 42", "priority 190"} {
+		if !strings.Contains(string(kc), w) {
+			t.Errorf("keepalived.conf lacks %q:\n%s", w, kc)
+		}
+	}
+	if !strings.Contains(calls(), "--name rmm-vrrp") || !strings.Contains(calls(), "--cap-add NET_ADMIN") {
+		t.Errorf("keepalived not started:\n%s", calls())
+	}
+	// The VIP goes away: so does keepalived.
+	os.Remove(log)
+	if out, err = runScript(t, ActionProxySync, params); err != nil || !strings.Contains(out, "removing keepalived") {
+		t.Fatalf("VIP removal: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "vrrp")); !os.IsNotExist(err) {
+		t.Error("vrrp dir left behind")
+	}
+
+	// Retired: everything goes.
+	if out, err = runScript(t, ActionProxyRemove, map[string]string{}); err != nil || !strings.Contains(out, "PROXY_REMOVE_OK") {
+		t.Fatalf("proxy_remove: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("proxy dir left behind")
+	}
+}
+
+func TestKeepalivedAndStorage(t *testing.T) {
+	cl := store.CloudCluster{ID: uuid.New(), Name: "c"}
+	if KeepalivedConfig(cl, 0) != "" {
+		t.Fatal("keepalived config without a VIP")
+	}
+	vid := 7
+	cl.ProxyVIP, cl.VRRPID = "10.1.1.10", &vid
+	a, b := KeepalivedConfig(cl, 0), KeepalivedConfig(cl, 1)
+	if !strings.Contains(a, "priority 200") || !strings.Contains(b, "priority 190") || !strings.Contains(a, "10.1.1.10/32") {
+		t.Errorf("keepalived:\n%s", a)
+	}
+	cfg, _ := BuildCaddyConfig(cl, nil, nil)
+	if ProxyNodeHash(cfg, a) == ProxyNodeHash(cfg, b) {
+		t.Error("proxies share a hash although their keepalived configs differ")
+	}
+
+	cl.CertStorage = store.CertStorage{Endpoint: "http://10.0.1.3:9500", Bucket: "certs"}
+	raw, _ := BuildCaddyConfig(cl, nil, &CertStorageKeys{AccessKey: "AK", SecretKey: "SK"})
+	var got struct {
+		Storage map[string]any `json:"storage"`
+	}
+	json.Unmarshal(raw, &got)
+	st := got.Storage
+	if st["module"] != "s3" || st["endpoint"] != "http://10.0.1.3:9500" || st["bucket"] != "certs" ||
+		st["access_key"] != "AK" || st["secret_key"] != "SK" || st["prefix"] != "caddy/"+cl.ID.String() ||
+		st["use_path_style"] != true || st["region"] != "us-east-1" {
+		t.Errorf("storage %v", st)
+	}
+	if raw2, _ := BuildCaddyConfig(cl, nil, nil); strings.Contains(string(raw2), "storage") {
+		t.Error("storage without keys")
 	}
 }
 

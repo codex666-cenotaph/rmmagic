@@ -120,6 +120,16 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		// Proxies get a health sweep even without tenants: it reports who
+		// holds the cluster's floating IP.
+		proxies, err := store.ListCloudClusterProxies(ctx, tx)
+		if err != nil {
+			return err
+		}
+		isProxy := map[uuid.UUID]bool{}
+		for _, p := range proxies {
+			isProxy[p.ServerID] = true
+		}
 		for _, cs := range servers {
 			if cs.DeviceStatus != "active" || cs.DeviceOS != "linux" {
 				continue
@@ -145,7 +155,7 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 					checks = append(checks, cloud.HealthChecks(t.ID, *spec, t.Ports)...)
 				}
 			}
-			if len(stacks) == 0 {
+			if len(stacks) == 0 && !isProxy[cs.ID] {
 				continue
 			}
 			pending, err := store.HasPendingCloudTask(ctx, tx, cs.ID, cloud.ActionHealth)

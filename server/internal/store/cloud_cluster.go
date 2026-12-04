@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -13,48 +14,132 @@ import (
 // --- clusters ---
 
 // CloudCluster is a group of cloud servers behind one public IP, served
-// by a Caddy reverse proxy on ProxyServerID.
+// by Caddy reverse proxies on its proxy servers (Proxies; the first is
+// the primary). With a ProxyVIP, keepalived moves that address to the
+// healthiest proxy, so the firewall's port forward survives a failover.
 type CloudCluster struct {
 	ID                    uuid.UUID
 	Name                  string
 	PublicIP              string
 	BaseDomain            string
-	ProxyServerID         *uuid.UUID
-	ProxyServerName       *string
+	ProxyVIP              string
+	VRRPID                *int
+	CertStorage           CertStorage
+	CertStorageSealed     []byte
 	DefaultBackupPolicyID *uuid.UUID
 	ACMEEmail             string
 	ACMECA                string
 	Notes                 string
-	AppliedHash           *string
-	AppliedAt             *time.Time
-	SyncHash              *string
-	SyncAt                *time.Time
-	ProxyError            *string
-	CaddyVersion          *string
 	ServerCount           int
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	// Proxies in order (primary first), loaded with the cluster.
+	Proxies []CloudClusterProxy
+}
+
+// CertStorage is where a cluster's proxies share certificates and ACME
+// challenges (S3-compatible); its keys are in CertStorageSealed.
+type CertStorage struct {
+	Endpoint string `json:"endpoint,omitempty"` // http(s)://host[:port]
+	Bucket   string `json:"bucket,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
+	Region   string `json:"region,omitempty"`
+}
+
+// Configured reports whether shared storage is set up.
+func (s CertStorage) Configured() bool { return s.Endpoint != "" && s.Bucket != "" }
+
+// ProxyServerID is the primary proxy (nil: none).
+func (c CloudCluster) ProxyServerID() *uuid.UUID {
+	if len(c.Proxies) == 0 {
+		return nil
+	}
+	id := c.Proxies[0].ServerID
+	return &id
+}
+
+// IsProxy reports whether the server is one of the cluster's proxies.
+func (c CloudCluster) IsProxy(serverID uuid.UUID) bool {
+	for _, p := range c.Proxies {
+		if p.ServerID == serverID {
+			return true
+		}
+	}
+	return false
+}
+
+// CloudClusterProxy is one proxy server of a cluster and its state.
+type CloudClusterProxy struct {
+	ClusterID    uuid.UUID
+	ServerID     uuid.UUID
+	ServerName   string
+	Position     int
+	AppliedHash  *string
+	AppliedAt    *time.Time
+	SyncHash     *string
+	SyncAt       *time.Time
+	ProxyError   *string
+	CaddyVersion *string
+	VRRPState    *string
+	VRRPStateAt  *time.Time
 }
 
 const cloudClusterSelect = `
-	SELECT cl.id, cl.name, cl.public_ip, cl.base_domain, cl.proxy_server_id, ps.name,
-	       cl.default_backup_policy_id, cl.acme_email, cl.acme_ca, cl.notes,
-	       cl.applied_hash, cl.applied_at, cl.sync_hash, cl.sync_at, cl.proxy_error, cl.caddy_version,
+	SELECT cl.id, cl.name, cl.public_ip, cl.base_domain, cl.proxy_vip, cl.vrrp_id, cl.cert_storage,
+	       cl.cert_storage_sealed, cl.default_backup_policy_id, cl.acme_email, cl.acme_ca, cl.notes,
 	       (SELECT count(*) FROM cloud_servers s WHERE s.cluster_id = cl.id),
 	       cl.created_at, cl.updated_at
-	FROM cloud_clusters cl
-	LEFT JOIN cloud_servers ps ON ps.id = cl.proxy_server_id`
+	FROM cloud_clusters cl`
 
 func scanCloudCluster(row pgx.Row) (CloudCluster, error) {
 	var c CloudCluster
-	err := row.Scan(&c.ID, &c.Name, &c.PublicIP, &c.BaseDomain, &c.ProxyServerID, &c.ProxyServerName,
-		&c.DefaultBackupPolicyID, &c.ACMEEmail, &c.ACMECA, &c.Notes,
-		&c.AppliedHash, &c.AppliedAt, &c.SyncHash, &c.SyncAt, &c.ProxyError, &c.CaddyVersion,
+	var vrrp *int16
+	var storage []byte
+	err := row.Scan(&c.ID, &c.Name, &c.PublicIP, &c.BaseDomain, &c.ProxyVIP, &vrrp, &storage,
+		&c.CertStorageSealed, &c.DefaultBackupPolicyID, &c.ACMEEmail, &c.ACMECA, &c.Notes,
 		&c.ServerCount, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
 	}
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	if vrrp != nil {
+		v := int(*vrrp)
+		c.VRRPID = &v
+	}
+	_ = json.Unmarshal(storage, &c.CertStorage)
+	return c, nil
+}
+
+const cloudProxySelect = `
+	SELECT p.cluster_id, p.server_id, s.name, p.position, p.applied_hash, p.applied_at, p.sync_hash,
+	       p.sync_at, p.proxy_error, p.caddy_version, p.vrrp_state, p.vrrp_state_at
+	FROM cloud_cluster_proxies p JOIN cloud_servers s ON s.id = p.server_id`
+
+func queryCloudProxies(ctx context.Context, tx pgx.Tx, q string, args ...any) ([]CloudClusterProxy, error) {
+	rows, err := tx.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CloudClusterProxy{}
+	for rows.Next() {
+		var p CloudClusterProxy
+		if err := rows.Scan(&p.ClusterID, &p.ServerID, &p.ServerName, &p.Position, &p.AppliedHash,
+			&p.AppliedAt, &p.SyncHash, &p.SyncAt, &p.ProxyError, &p.CaddyVersion,
+			&p.VRRPState, &p.VRRPStateAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ListCloudClusterProxies lists every cluster's proxies, by cluster and
+// position.
+func ListCloudClusterProxies(ctx context.Context, tx pgx.Tx) ([]CloudClusterProxy, error) {
+	return queryCloudProxies(ctx, tx, cloudProxySelect+" ORDER BY p.cluster_id, p.position")
 }
 
 func ListCloudClusters(ctx context.Context, tx pgx.Tx) ([]CloudCluster, error) {
@@ -62,27 +147,62 @@ func ListCloudClusters(ctx context.Context, tx pgx.Tx) ([]CloudCluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []CloudCluster{}
 	for rows.Next() {
 		c, err := scanCloudCluster(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	proxies, err := ListCloudClusterProxies(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	byCluster := map[uuid.UUID][]CloudClusterProxy{}
+	for _, p := range proxies {
+		byCluster[p.ClusterID] = append(byCluster[p.ClusterID], p)
+	}
+	for i := range out {
+		out[i].Proxies = byCluster[out[i].ID]
+	}
+	return out, nil
 }
 
 func GetCloudCluster(ctx context.Context, tx pgx.Tx, id uuid.UUID) (CloudCluster, error) {
-	return scanCloudCluster(tx.QueryRow(ctx, cloudClusterSelect+" WHERE cl.id = $1", id))
+	c, err := scanCloudCluster(tx.QueryRow(ctx, cloudClusterSelect+" WHERE cl.id = $1", id))
+	if err != nil {
+		return c, err
+	}
+	c.Proxies, err = queryCloudProxies(ctx, tx, cloudProxySelect+" WHERE p.cluster_id = $1 ORDER BY p.position", id)
+	return c, err
+}
+
+// GetCloudProxyOf returns the proxy role a server has (ErrNotFound: none).
+func GetCloudProxyOf(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) (CloudClusterProxy, error) {
+	list, err := queryCloudProxies(ctx, tx, cloudProxySelect+" WHERE p.server_id = $1", serverID)
+	if err != nil {
+		return CloudClusterProxy{}, err
+	}
+	if len(list) == 0 {
+		return CloudClusterProxy{}, ErrNotFound
+	}
+	return list[0], nil
 }
 
 type CloudClusterInput struct {
 	Name                  string
 	PublicIP              string
 	BaseDomain            string
-	ProxyServerID         *uuid.UUID
+	ProxyVIP              string
+	VRRPID                *int
+	CertStorage           CertStorage
+	CertStorageSealed     []byte
 	DefaultBackupPolicyID *uuid.UUID
 	ACMEEmail             string
 	ACMECA                string
@@ -90,26 +210,78 @@ type CloudClusterInput struct {
 }
 
 func CreateCloudCluster(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CloudClusterInput) (uuid.UUID, error) {
+	storage, _ := json.Marshal(in.CertStorage)
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
-		INSERT INTO cloud_clusters (tenant_id, name, public_ip, base_domain, proxy_server_id,
-		                            default_backup_policy_id, acme_email, acme_ca, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		tenantID, in.Name, in.PublicIP, in.BaseDomain, in.ProxyServerID,
+		INSERT INTO cloud_clusters (tenant_id, name, public_ip, base_domain, proxy_vip, vrrp_id, cert_storage,
+		                            cert_storage_sealed, default_backup_policy_id, acme_email, acme_ca, notes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+		tenantID, in.Name, in.PublicIP, in.BaseDomain, in.ProxyVIP, in.VRRPID, storage, in.CertStorageSealed,
 		in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes).Scan(&id)
 	return id, err
 }
 
 func UpdateCloudCluster(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudClusterInput) error {
+	storage, _ := json.Marshal(in.CertStorage)
 	tag, err := tx.Exec(ctx, `
-		UPDATE cloud_clusters SET name=$2, public_ip=$3, base_domain=$4, proxy_server_id=$5,
-		       default_backup_policy_id=$6, acme_email=$7, acme_ca=$8, notes=$9, updated_at=now()
-		WHERE id=$1`, id, in.Name, in.PublicIP, in.BaseDomain, in.ProxyServerID,
-		in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes)
+		UPDATE cloud_clusters SET name=$2, public_ip=$3, base_domain=$4, proxy_vip=$5, vrrp_id=$6,
+		       cert_storage=$7, cert_storage_sealed=$8, default_backup_policy_id=$9, acme_email=$10,
+		       acme_ca=$11, notes=$12, updated_at=now()
+		WHERE id=$1`, id, in.Name, in.PublicIP, in.BaseDomain, in.ProxyVIP, in.VRRPID, storage,
+		in.CertStorageSealed, in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
 	return err
+}
+
+// FreeVRRPID returns the lowest VRRP router id no other cluster of the
+// tenant uses (0: all 255 taken).
+func FreeVRRPID(ctx context.Context, tx pgx.Tx, except uuid.UUID) (int, error) {
+	var id int
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(min(n), 0) FROM generate_series(1, 255) n
+		WHERE n NOT IN (SELECT vrrp_id FROM cloud_clusters WHERE vrrp_id IS NOT NULL AND id <> $1)`,
+		except).Scan(&id)
+	return id, err
+}
+
+// SetCloudClusterProxies makes servers (in order) the cluster's proxies,
+// keeping the state of those that stay. Servers that lose the role are
+// returned; servers that get it are no longer retiring.
+func SetCloudClusterProxies(ctx context.Context, tx pgx.Tx, tenantID, clusterID uuid.UUID,
+	servers []uuid.UUID) (removed []uuid.UUID, err error) {
+	rows, err := tx.Query(ctx, `
+		DELETE FROM cloud_cluster_proxies WHERE cluster_id = $1 AND NOT (server_id = ANY($2))
+		RETURNING server_id`, clusterID, servers)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		removed = append(removed, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i, sid := range servers {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO cloud_cluster_proxies (tenant_id, cluster_id, server_id, position)
+			VALUES ($1,$2,$3,$4)
+			ON CONFLICT (cluster_id, server_id) DO UPDATE SET position = EXCLUDED.position`,
+			tenantID, clusterID, sid, i); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM cloud_proxy_retirements WHERE server_id = $1`, sid); err != nil {
+			return nil, err
+		}
+	}
+	return removed, nil
 }
 
 // DeleteCloudCluster removes a cluster; its servers leave it (their
@@ -122,32 +294,95 @@ func DeleteCloudCluster(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	return err
 }
 
-// MarkCloudClusterSyncSent records that a config with hash was sent to
-// the cluster's proxy.
-func MarkCloudClusterSyncSent(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash string) error {
-	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET sync_hash=$2, sync_at=now() WHERE id=$1`, id, hash)
+// MarkCloudProxySyncSent records that a config with hash was sent to one
+// of the cluster's proxies.
+func MarkCloudProxySyncSent(ctx context.Context, tx pgx.Tx, clusterID, serverID uuid.UUID, hash string) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET sync_hash=$3, sync_at=now()
+		WHERE cluster_id=$1 AND server_id=$2`, clusterID, serverID, hash)
 	return err
 }
 
-// MarkCloudClusterSynced records a proxy_sync result: on success the
-// proxy runs the config with hash; on failure the error.
-func MarkCloudClusterSynced(ctx context.Context, tx pgx.Tx, id uuid.UUID, ok bool, hash string,
-	caddyVersion *string, proxyError *string) error {
+// MarkCloudProxySynced records a proxy_sync result on one proxy: on
+// success it runs the config with hash; on failure the error.
+func MarkCloudProxySynced(ctx context.Context, tx pgx.Tx, clusterID, serverID uuid.UUID, ok bool, hash string,
+	caddyVersion, vrrpState, proxyError *string) error {
 	if ok {
 		_, err := tx.Exec(ctx, `
-			UPDATE cloud_clusters SET applied_hash=$2, applied_at=now(), proxy_error=NULL,
-			       caddy_version=COALESCE($3, caddy_version)
-			WHERE id=$1`, id, hash, caddyVersion)
+			UPDATE cloud_cluster_proxies SET applied_hash=$3, applied_at=now(), proxy_error=NULL,
+			       caddy_version=COALESCE($4, caddy_version),
+			       vrrp_state=$5, vrrp_state_at=now()
+			WHERE cluster_id=$1 AND server_id=$2`, clusterID, serverID, hash, caddyVersion, vrrpState)
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET proxy_error=$2 WHERE id=$1`, id, proxyError)
+	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET proxy_error=$3
+		WHERE cluster_id=$1 AND server_id=$2`, clusterID, serverID, proxyError)
 	return err
 }
 
-// ResetCloudClusterSync forgets the last sent config, so the next
-// reconcile pushes the config again even when nothing changed.
+// SetCloudProxyVRRPState records keepalived's state on a proxy server, as
+// a health sweep found it (nil: no keepalived there).
+func SetCloudProxyVRRPState(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, state *string) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET vrrp_state=$2, vrrp_state_at=now()
+		WHERE server_id=$1`, serverID, state)
+	return err
+}
+
+// ResetCloudClusterSync forgets the configs last sent to the cluster's
+// proxies, so the next reconcile pushes them again.
 func ResetCloudClusterSync(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
-	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET sync_hash=NULL, sync_at=NULL, applied_hash=NULL WHERE id=$1`, id)
+	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET sync_hash=NULL, sync_at=NULL, applied_hash=NULL
+		WHERE cluster_id=$1`, id)
+	return err
+}
+
+// --- retiring proxies ---
+
+// RetireCloudProxy queues the removal of a former proxy's Caddy and
+// keepalived.
+func RetireCloudProxy(ctx context.Context, tx pgx.Tx, tenantID, serverID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO cloud_proxy_retirements (server_id, tenant_id) VALUES ($1,$2)
+		ON CONFLICT (server_id) DO UPDATE SET sent_at = NULL, last_error = NULL`, serverID, tenantID)
+	return err
+}
+
+// CloudProxyRetirement is a former proxy server still to be cleaned up.
+type CloudProxyRetirement struct {
+	ServerID  uuid.UUID
+	SentAt    *time.Time
+	LastError *string
+}
+
+func ListCloudProxyRetirements(ctx context.Context, tx pgx.Tx) ([]CloudProxyRetirement, error) {
+	rows, err := tx.Query(ctx, `SELECT server_id, sent_at, last_error FROM cloud_proxy_retirements ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CloudProxyRetirement
+	for rows.Next() {
+		var r CloudProxyRetirement
+		if err := rows.Scan(&r.ServerID, &r.SentAt, &r.LastError); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func MarkCloudProxyRetirementSent(ctx context.Context, tx pgx.Tx, serverID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_proxy_retirements SET sent_at=now() WHERE server_id=$1`, serverID)
+	return err
+}
+
+// FinishCloudProxyRetirement records a proxy_remove result: done on
+// success, the error otherwise (retried later).
+func FinishCloudProxyRetirement(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, ok bool, msg *string) error {
+	if ok {
+		_, err := tx.Exec(ctx, `DELETE FROM cloud_proxy_retirements WHERE server_id=$1`, serverID)
+		return err
+	}
+	_, err := tx.Exec(ctx, `UPDATE cloud_proxy_retirements SET last_error=$2 WHERE server_id=$1`, serverID, msg)
 	return err
 }
 

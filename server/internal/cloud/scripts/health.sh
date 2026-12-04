@@ -21,6 +21,15 @@ done <<<"$(param STACKS)"
 if command -v docker >/dev/null 2>&1; then
 	cm docker_containers "$(docker ps -q 2>/dev/null | wc -l)"
 fi
+# Cluster proxy with a floating IP: who holds it (see proxy_sync).
+VD=${CM_PROXY_DIR:-/opt/rmmagic-proxy}/vrrp
+if [ -f "$VD/keepalived.conf" ]; then
+	if [ "$(docker inspect -f '{{.State.Running}}' rmm-vrrp 2>/dev/null)" = true ]; then
+		cm vrrp_state "$(cat "$VD/state" 2>/dev/null || echo BACKUP)"
+	else
+		cm vrrp_state STOPPED
+	fi
+fi
 if [ -n "$DR" ]; then
 	df -Pk "$(existing_ancestor "$DR")" 2>/dev/null | awk 'NR==2{print "CM:disk_total_kb=" $2; print "CM:disk_used_kb=" $3}'
 fi

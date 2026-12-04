@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -31,64 +32,139 @@ func (s *Server) reconcileProxiesInTx(ctx context.Context, tx pgx.Tx, tenantID u
 // --- clusters ---
 
 type cloudClusterJSON struct {
-	ID                    uuid.UUID  `json:"id"`
-	Name                  string     `json:"name"`
-	PublicIP              string     `json:"public_ip"`
-	BaseDomain            string     `json:"base_domain"`
-	ProxyServerID         *uuid.UUID `json:"proxy_server_id"`
-	ProxyServerName       *string    `json:"proxy_server_name"`
-	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
-	ACMEEmail             string     `json:"acme_email"`
-	ACMECA                string     `json:"acme_ca"`
-	Notes                 string     `json:"notes"`
-	ServerCount           int        `json:"server_count"`
-	// in_sync: the proxy runs the current config; pending: a new one is
-	// on its way; error: the last sync failed; no_proxy: none designated.
-	ProxyStatus  string     `json:"proxy_status"`
-	ProxyError   *string    `json:"proxy_error"`
+	ID         uuid.UUID `json:"id"`
+	Name       string    `json:"name"`
+	PublicIP   string    `json:"public_ip"`
+	BaseDomain string    `json:"base_domain"`
+	// The primary proxy (first of proxies), for clients that show one.
+	ProxyServerID   *uuid.UUID `json:"proxy_server_id"`
+	ProxyServerName *string    `json:"proxy_server_name"`
+	// Proxies in priority order: the first holds the VIP while healthy.
+	Proxies []cloudClusterProxyJSON `json:"proxies"`
+	// Floating IP the proxies share (keepalived); "" without one.
+	ProxyVIP string `json:"proxy_vip"`
+	VRRPID   *int   `json:"vrrp_id"`
+	// Shared certificate storage; its keys are write-only.
+	CertStorage           store.CertStorage `json:"cert_storage"`
+	CertStorageKeysSet    bool              `json:"cert_storage_keys_set"`
+	DefaultBackupPolicyID *uuid.UUID        `json:"default_backup_policy_id"`
+	ACMEEmail             string            `json:"acme_email"`
+	ACMECA                string            `json:"acme_ca"`
+	Notes                 string            `json:"notes"`
+	ServerCount           int               `json:"server_count"`
+	// in_sync: every proxy runs the current config; pending: a new one is
+	// on its way; error: a proxy's last sync failed; no_proxy: none set.
+	ProxyStatus string  `json:"proxy_status"`
+	ProxyError  *string `json:"proxy_error"`
+	// The proxy holding the VIP right now, as the proxies last reported.
+	ActiveProxyID *uuid.UUID `json:"active_proxy_id"`
+	AppliedAt     *time.Time `json:"applied_at"`
+	SyncAt        *time.Time `json:"sync_at"`
+	CaddyVersion  *string    `json:"caddy_version"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type cloudClusterProxyJSON struct {
+	ServerID   uuid.UUID `json:"server_id"`
+	ServerName string    `json:"server_name"`
+	Position   int       `json:"position"`
+	Priority   int       `json:"priority"`
+	// Same values as the cluster's proxy_status, for this proxy.
+	Status       string     `json:"status"`
+	Error        *string    `json:"error"`
 	AppliedAt    *time.Time `json:"applied_at"`
 	SyncAt       *time.Time `json:"sync_at"`
 	CaddyVersion *string    `json:"caddy_version"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// keepalived's state: MASTER (holds the VIP), BACKUP, FAULT (Caddy
+	// unhealthy), STOPPED; null without a VIP or before the first report.
+	VRRPState   *string    `json:"vrrp_state"`
+	VRRPStateAt *time.Time `json:"vrrp_state_at"`
+}
+
+func proxyNodeStatus(n store.CloudClusterProxy) string {
+	switch {
+	case n.ProxyError != nil && (n.SyncHash == nil || n.AppliedHash == nil || *n.SyncHash != *n.AppliedHash):
+		return "error"
+	case n.AppliedHash != nil && n.SyncHash != nil && *n.AppliedHash == *n.SyncHash:
+		return "in_sync"
+	}
+	return "pending"
 }
 
 func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
-	status := "pending"
-	switch {
-	case c.ProxyServerID == nil:
-		status = "no_proxy"
-	case c.ProxyError != nil && (c.SyncHash == nil || c.AppliedHash == nil || *c.SyncHash != *c.AppliedHash):
-		status = "error"
-	case c.AppliedHash != nil && c.SyncHash != nil && *c.AppliedHash == *c.SyncHash:
-		status = "in_sync"
-	}
-	return cloudClusterJSON{
+	out := cloudClusterJSON{
 		ID: c.ID, Name: c.Name, PublicIP: c.PublicIP, BaseDomain: c.BaseDomain,
-		ProxyServerID: c.ProxyServerID, ProxyServerName: c.ProxyServerName,
+		Proxies: []cloudClusterProxyJSON{}, ProxyVIP: c.ProxyVIP, VRRPID: c.VRRPID,
+		CertStorage: c.CertStorage, CertStorageKeysSet: len(c.CertStorageSealed) > 0,
 		DefaultBackupPolicyID: c.DefaultBackupPolicyID, ACMEEmail: c.ACMEEmail, ACMECA: c.ACMECA,
-		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: status, ProxyError: c.ProxyError,
-		AppliedAt: c.AppliedAt, SyncAt: c.SyncAt, CaddyVersion: c.CaddyVersion,
+		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: "no_proxy",
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
+	rank := map[string]int{"in_sync": 0, "pending": 1, "error": 2}
+	for i, n := range c.Proxies {
+		st := proxyNodeStatus(n)
+		out.Proxies = append(out.Proxies, cloudClusterProxyJSON{
+			ServerID: n.ServerID, ServerName: n.ServerName, Position: n.Position,
+			Priority: cloud.VRRPPriority(n.Position), Status: st, Error: n.ProxyError,
+			AppliedAt: n.AppliedAt, SyncAt: n.SyncAt, CaddyVersion: n.CaddyVersion,
+			VRRPState: n.VRRPState, VRRPStateAt: n.VRRPStateAt,
+		})
+		if i == 0 {
+			id, name := n.ServerID, n.ServerName
+			out.ProxyServerID, out.ProxyServerName = &id, &name
+			out.ProxyStatus = st
+			out.AppliedAt, out.SyncAt, out.CaddyVersion = n.AppliedAt, n.SyncAt, n.CaddyVersion
+		} else if rank[st] > rank[out.ProxyStatus] {
+			out.ProxyStatus = st
+		}
+		if st == "error" && out.ProxyError == nil {
+			out.ProxyError = n.ProxyError
+		}
+		if n.VRRPState != nil && *n.VRRPState == "MASTER" && out.ActiveProxyID == nil {
+			id := n.ServerID
+			out.ActiveProxyID = &id
+		}
+	}
+	return out
 }
 
+// maxClusterProxies bounds a cluster's proxies: one active, the rest standby.
+const maxClusterProxies = 4
+
 type cloudClusterReq struct {
-	Name                  string     `json:"name"`
-	PublicIP              string     `json:"public_ip"`
-	BaseDomain            string     `json:"base_domain"`
-	ProxyServerID         *uuid.UUID `json:"proxy_server_id"`
+	Name       string `json:"name"`
+	PublicIP   string `json:"public_ip"`
+	BaseDomain string `json:"base_domain"`
+	// Proxy servers in priority order. proxy_server_id (one proxy) is
+	// still accepted when proxy_server_ids is absent.
+	ProxyServerIDs *[]uuid.UUID      `json:"proxy_server_ids"`
+	ProxyServerID  *uuid.UUID        `json:"proxy_server_id"`
+	ProxyVIP       string            `json:"proxy_vip"`
+	CertStorage    store.CertStorage `json:"cert_storage"`
+	// Write-only; both empty on update keeps the stored keys.
+	CertStorageAccessKey  string     `json:"cert_storage_access_key"`
+	CertStorageSecretKey  string     `json:"cert_storage_secret_key"`
 	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
 	ACMEEmail             string     `json:"acme_email"`
 	ACMECA                string     `json:"acme_ca"`
 	Notes                 string     `json:"notes"`
+
+	proxies []uuid.UUID
 }
 
 func (req *cloudClusterReq) validate(ctx context.Context, tx pgx.Tx) error {
 	req.Name = strings.TrimSpace(req.Name)
 	req.PublicIP = strings.TrimSpace(req.PublicIP)
+	req.ProxyVIP = strings.TrimSpace(req.ProxyVIP)
 	req.ACMEEmail = strings.TrimSpace(req.ACMEEmail)
 	req.ACMECA = strings.TrimSpace(req.ACMECA)
+	req.CertStorage.Endpoint = strings.TrimRight(strings.TrimSpace(req.CertStorage.Endpoint), "/")
+	req.CertStorage.Bucket = strings.TrimSpace(req.CertStorage.Bucket)
+	req.CertStorage.Prefix = strings.Trim(strings.TrimSpace(req.CertStorage.Prefix), "/")
+	req.CertStorage.Region = strings.TrimSpace(req.CertStorage.Region)
+	req.CertStorageAccessKey = strings.TrimSpace(req.CertStorageAccessKey)
+	req.CertStorageSecretKey = strings.TrimSpace(req.CertStorageSecretKey)
 	if req.Name == "" || len(req.Name) > 128 {
 		return errBadRequest{"name is required (max 128 characters)"}
 	}
@@ -111,24 +187,123 @@ func (req *cloudClusterReq) validate(ctx context.Context, tx pgx.Tx) error {
 	if len(req.Notes) > 4000 {
 		return errBadRequest{"notes too long"}
 	}
-	if req.ProxyServerID != nil {
-		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, *req.ProxyServerID)
+	if req.ProxyVIP != "" {
+		vip := net.ParseIP(req.ProxyVIP)
+		if vip == nil || vip.To4() == nil {
+			return errBadRequest{"proxy_vip must be an IPv4 address on the proxies' network"}
+		}
+		req.ProxyVIP = vip.String()
+	}
+	cs := req.CertStorage
+	if cs.Endpoint != "" || cs.Bucket != "" {
+		if !cs.Configured() {
+			return errBadRequest{"cert_storage needs both an endpoint and a bucket"}
+		}
+		if !strings.HasPrefix(cs.Endpoint, "https://") && !strings.HasPrefix(cs.Endpoint, "http://") {
+			return errBadRequest{"cert_storage endpoint must be an http(s):// URL"}
+		}
+	} else {
+		req.CertStorage = store.CertStorage{}
+	}
+	if (req.CertStorageAccessKey == "") != (req.CertStorageSecretKey == "") {
+		return errBadRequest{"give both the access key and the secret key of the certificate storage"}
+	}
+
+	switch {
+	case req.ProxyServerIDs != nil:
+		req.proxies = *req.ProxyServerIDs
+	case req.ProxyServerID != nil:
+		req.proxies = []uuid.UUID{*req.ProxyServerID}
+	}
+	if len(req.proxies) > maxClusterProxies {
+		return errBadRequest{fmt.Sprintf("a cluster has at most %d proxy servers", maxClusterProxies)}
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, id := range req.proxies {
+		if seen[id] {
+			return errBadRequest{"a proxy server is listed twice"}
+		}
+		seen[id] = true
+		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return errBadRequest{"proxy server not found"}
 		} else if err != nil {
 			return err
 		}
 		if cs.DeviceOS != "linux" {
-			return errBadRequest{"the proxy server must run Linux"}
+			return errBadRequest{"proxy servers must run Linux (" + cs.Name + " doesn't)"}
+		}
+	}
+	if len(req.proxies) > 1 {
+		if req.ProxyVIP == "" {
+			return errBadRequest{"more than one proxy needs a floating IP (proxy_vip) to fail over"}
+		}
+		if !req.CertStorage.Configured() {
+			return errBadRequest{"more than one proxy needs shared certificate storage (cert_storage), " +
+				"so a standby has the certificates when it takes over"}
 		}
 	}
 	return nil
 }
 
-func (req cloudClusterReq) input() store.CloudClusterInput {
-	return store.CloudClusterInput{Name: req.Name, PublicIP: req.PublicIP, BaseDomain: req.BaseDomain,
-		ProxyServerID: req.ProxyServerID, DefaultBackupPolicyID: req.DefaultBackupPolicyID,
+// apply stores the request on cluster id (just created or being updated):
+// fields, sealed storage keys, VRRP ID and proxies. Servers that are no
+// longer proxies get Caddy and keepalived removed.
+func (s *Server) applyClusterReq(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID,
+	req cloudClusterReq, prev *store.CloudCluster) error {
+	in := store.CloudClusterInput{Name: req.Name, PublicIP: req.PublicIP, BaseDomain: req.BaseDomain,
+		ProxyVIP: req.ProxyVIP, CertStorage: req.CertStorage, DefaultBackupPolicyID: req.DefaultBackupPolicyID,
 		ACMEEmail: req.ACMEEmail, ACMECA: req.ACMECA, Notes: req.Notes}
+	if req.ProxyVIP != "" {
+		if prev != nil && prev.VRRPID != nil {
+			in.VRRPID = prev.VRRPID
+		} else {
+			vid, err := store.FreeVRRPID(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if vid == 0 {
+				return errCloudConflict{"no free VRRP router ID left (255 clusters with a floating IP)"}
+			}
+			in.VRRPID = &vid
+		}
+	}
+	switch {
+	case !req.CertStorage.Configured():
+	case req.CertStorageAccessKey != "":
+		if s.Box == nil {
+			return errors.New("master key unavailable")
+		}
+		sealed, err := cloud.SealCertStorageKeys(s.Box, tenantID, id, cloud.CertStorageKeys{
+			AccessKey: req.CertStorageAccessKey, SecretKey: req.CertStorageSecretKey})
+		if err != nil {
+			return err
+		}
+		in.CertStorageSealed = sealed
+	case prev != nil && len(prev.CertStorageSealed) > 0:
+		in.CertStorageSealed = prev.CertStorageSealed
+	default:
+		return errBadRequest{"the certificate storage needs an access key and a secret key"}
+	}
+	if err := store.UpdateCloudCluster(ctx, tx, id, in); err != nil {
+		return err
+	}
+	removed, err := store.SetCloudClusterProxies(ctx, tx, tenantID, id, req.proxies)
+	if err != nil {
+		return err
+	}
+	for _, sid := range removed {
+		if err := store.RetireCloudProxy(ctx, tx, tenantID, sid); err != nil {
+			return err
+		}
+	}
+	// Proxy servers are members of the cluster they serve.
+	for _, sid := range req.proxies {
+		if err := joinCluster(ctx, tx, sid, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeClusterError maps cluster uniqueness violations to readable 409s.
@@ -138,8 +313,8 @@ func writeClusterError(w http.ResponseWriter, err error) bool {
 		switch {
 		case strings.Contains(msg, "base_domain"):
 			writeError(w, http.StatusConflict, "another cluster already uses this base domain")
-		case strings.Contains(msg, "proxy"):
-			writeError(w, http.StatusConflict, "the server is already the proxy of another cluster")
+		case strings.Contains(msg, "prox"):
+			writeError(w, http.StatusConflict, "a server can be a proxy of one cluster only")
 		default:
 			writeError(w, http.StatusConflict, "a cluster with this name already exists")
 		}
@@ -240,7 +415,7 @@ type cloudClusterDomainJSON struct {
 
 // clusterLogActions are the tasks that make up a cluster's history: proxy
 // config pushes and tenant stacks being told their new addresses.
-var clusterLogActions = []string{cloud.ActionProxySync, cloud.ActionReconfigure}
+var clusterLogActions = []string{cloud.ActionProxySync, cloud.ActionProxyRemove, cloud.ActionReconfigure}
 
 func (s *Server) handleListCloudClusterTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -337,9 +512,9 @@ func (s *Server) handleAddCloudClusterServer(w http.ResponseWriter, r *http.Requ
 			if err != nil {
 				return err
 			}
-			if other.ProxyServerID != nil && *other.ProxyServerID == cs.ID {
-				return errCloudConflict{cs.Name + " is the proxy of cluster " + other.Name +
-					"; pick another proxy there first"}
+			if other.IsProxy(cs.ID) {
+				return errCloudConflict{cs.Name + " is a proxy of cluster " + other.Name +
+					"; take it off that cluster's proxies first"}
 			}
 		}
 		if err := setServerCluster(ctx, tx, cs, &id, req.PrivateAddress); err != nil {
@@ -388,8 +563,8 @@ func (s *Server) handleRemoveCloudClusterServer(w http.ResponseWriter, r *http.R
 		if cs.ClusterID == nil || *cs.ClusterID != id {
 			return errCloudConflict{cs.Name + " is not in this cluster"}
 		}
-		if c.ProxyServerID != nil && *c.ProxyServerID == cs.ID {
-			return errCloudConflict{cs.Name + " is the cluster's proxy; pick another proxy server first"}
+		if c.IsProxy(cs.ID) {
+			return errCloudConflict{cs.Name + " is one of the cluster's proxies; take it off the proxies first"}
 		}
 		if err := setServerCluster(ctx, tx, cs, nil, nil); err != nil {
 			return err
@@ -422,17 +597,17 @@ func (s *Server) handleCreateCloudCluster(w http.ResponseWriter, r *http.Request
 			return err
 		}
 		var err error
-		if id, err = store.CreateCloudCluster(ctx, tx, p.TenantID, req.input()); err != nil {
+		if id, err = store.CreateCloudCluster(ctx, tx, p.TenantID, store.CloudClusterInput{
+			Name: req.Name, PublicIP: req.PublicIP, BaseDomain: req.BaseDomain}); err != nil {
 			return err
 		}
-		// The proxy server joins the cluster it serves.
-		if req.ProxyServerID != nil {
-			if err := joinCluster(ctx, tx, *req.ProxyServerID, id); err != nil {
-				return err
-			}
+		if err := s.applyClusterReq(ctx, tx, p.TenantID, id, req, nil); err != nil {
+			return err
 		}
 		if err := recordAudit(ctx, tx, "cloud.cluster.create", "cloud_cluster", id,
-			map[string]any{"name": req.Name, "public_ip": req.PublicIP, "base_domain": req.BaseDomain}); err != nil {
+			map[string]any{"name": req.Name, "public_ip": req.PublicIP, "base_domain": req.BaseDomain,
+				"proxy_server_ids": req.proxies, "proxy_vip": req.ProxyVIP,
+				"cert_storage": req.CertStorage}); err != nil {
 			return err
 		}
 		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, false, userIDPtr(p))
@@ -472,27 +647,25 @@ func (s *Server) handleUpdateCloudCluster(w http.ResponseWriter, r *http.Request
 	}
 	var tasks []cloud.Task
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		if _, err := store.GetCloudCluster(ctx, tx, id); err != nil {
+		prev, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
 			return err
 		}
 		if err := req.validate(ctx, tx); err != nil {
 			return err
 		}
-		if err := store.UpdateCloudCluster(ctx, tx, id, req.input()); err != nil {
+		if err := s.applyClusterReq(ctx, tx, p.TenantID, id, req, &prev); err != nil {
 			return err
-		}
-		if req.ProxyServerID != nil {
-			if err := joinCluster(ctx, tx, *req.ProxyServerID, id); err != nil {
-				return err
-			}
 		}
 		if err := recordAudit(ctx, tx, "cloud.cluster.update", "cloud_cluster", id,
 			map[string]any{"name": req.Name, "public_ip": req.PublicIP, "base_domain": req.BaseDomain,
-				"proxy_server_id": req.ProxyServerID}); err != nil {
+				"proxy_server_ids": req.proxies, "proxy_vip": req.ProxyVIP, "cert_storage": req.CertStorage,
+				"cert_storage_keys_changed": req.CertStorageAccessKey != ""}); err != nil {
 			return err
 		}
-		var err error
-		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, false, userIDPtr(p))
+		// Every cluster: a server that became a proxy here may have been
+		// another cluster's member, and retired proxies get cleaned up.
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
 		return err
 	})
 	if writeClusterError(w, err) || s.writeCloudTxError(w, err) {
@@ -517,6 +690,11 @@ func (s *Server) handleDeleteCloudCluster(w http.ResponseWriter, r *http.Request
 		}
 		if c.ServerCount > 0 {
 			return errCloudConflict{"the cluster still has servers; move them out of it first"}
+		}
+		for _, n := range c.Proxies {
+			if err := store.RetireCloudProxy(ctx, tx, p.TenantID, n.ServerID); err != nil {
+				return err
+			}
 		}
 		if err := store.DeleteCloudCluster(ctx, tx, id); err != nil {
 			return err
@@ -550,7 +728,7 @@ func (s *Server) handleSyncCloudCluster(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		if c.ProxyServerID == nil {
+		if len(c.Proxies) == 0 {
 			return errCloudConflict{"the cluster has no proxy server"}
 		}
 		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, true, userIDPtr(p))

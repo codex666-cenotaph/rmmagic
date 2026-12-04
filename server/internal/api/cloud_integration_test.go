@@ -570,6 +570,57 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	cmd, _ = nextCommand("proxy_sync after clearing the private address")
 	reply(cmd, true, "PROXY_SYNC_OK\n")
 
+	// Failover: a floating IP and shared certificate storage.
+	base := obj{"name": "c1", "public_ip": "203.0.113.10", "base_domain": "c.example.test",
+		"acme_email": "ops@example.test", "proxy_server_ids": []string{serverID}}
+	with := func(extra obj) obj {
+		o := obj{}
+		for k, v := range base {
+			o[k] = v
+		}
+		for k, v := range extra {
+			o[k] = v
+		}
+		return o
+	}
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_server_ids": []string{serverID, serverID}}), 400)
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "not-an-ip"}), 400)
+	storage := obj{"endpoint": "http://10.0.1.3:9500", "bucket": "certs"}
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"cert_storage": storage}), 400) // no keys
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage,
+		"cert_storage_access_key": "AKCERTS", "cert_storage_secret_key": "certs-secret"}), 200)
+	cmd, spec = nextCommand("proxy_sync with a floating IP")
+	kc, _ := base64.StdEncoding.DecodeString(spec.Parameters["VRRP_CONF_B64"])
+	cfg, _ := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_CONFIG_B64"])
+	if spec.Parameters["VIP"] != "10.9.9.250" || !strings.Contains(string(kc), "10.9.9.250/32") ||
+		!strings.Contains(string(kc), "priority 200") || !strings.Contains(string(cfg), `"access_key": "AKCERTS"`) ||
+		!strings.Contains(string(cfg), `"bucket": "certs"`) {
+		t.Fatalf("failover sync: %v\n%s\n%s", spec.Parameters["VIP"], kc, cfg)
+	}
+	reply(cmd, true, "CM:vrrp_state=MASTER\nCM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
+	waitFor("proxy holds the VIP", func() bool {
+		c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any)
+		px := c["proxies"].([]any)
+		return c["proxy_status"] == "in_sync" && c["active_proxy_id"] == serverID && len(px) == 1 &&
+			px[0].(map[string]any)["vrrp_state"] == "MASTER"
+	})
+	c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any)
+	if c["cert_storage_keys_set"] != true || c["vrrp_id"] == nil || c["proxy_vip"] != "10.9.9.250" {
+		t.Fatalf("cluster with failover: %v", c)
+	}
+	if raw, _ := json.Marshal(c); strings.Contains(string(raw), "certs-secret") || strings.Contains(string(raw), "AKCERTS") {
+		t.Fatal("certificate storage keys leak through the API")
+	}
+	// Saving without keys keeps them: same config, nothing to push.
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage}), 200)
+	// Back to a single proxy without a VIP: keepalived goes.
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, base, 200)
+	cmd, spec = nextCommand("proxy_sync without a floating IP")
+	if spec.Parameters["VIP"] != "" || spec.Parameters["VRRP_CONF_B64"] != "" {
+		t.Fatalf("VIP still sent: %v", spec.Parameters["VIP"])
+	}
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
+
 	// Leaving the cluster: no generated names any more, the proxy empties.
 	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID, nil, 409) // still has servers
 	alpha.req(t, "PATCH", "/api/v1/cloud/servers/"+serverID, obj{"cluster_id": ""}, 200)
@@ -582,6 +633,12 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		t.Fatalf("tenant url after leaving = %v", d["url"])
 	}
 	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID, nil, 200)
+	// Its proxy server is cleaned up.
+	cmd, spec = nextCommand("proxy_remove")
+	if !strings.Contains(spec.Body, "PROXY_REMOVE_OK") {
+		t.Fatal("expected a proxy_remove task")
+	}
+	reply(cmd, true, "PROXY_REMOVE_OK\n")
 
 	// --- cross-tenant isolation ---
 	beta.get(t, "/api/v1/cloud/servers/"+serverID, 404)

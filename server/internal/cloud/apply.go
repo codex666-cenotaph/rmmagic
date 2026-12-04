@@ -192,6 +192,8 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		result, err = applyProxySync(ctx, tx, t, ok, kvs, out)
 	case ActionReconfigure:
 		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
+	case ActionProxyRemove:
+		result, err = applyProxyRemove(ctx, tx, t, ok, out)
 	default:
 		if isMigrationAction(t.Action) {
 			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)
@@ -315,6 +317,11 @@ func browseResult(t store.CloudTask, ok bool, kvs []KV, out string) any {
 func applyHealth(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.CloudTask, ok bool, kvs []KV) error {
 	if !ok {
 		return nil
+	}
+	if v, has := firstValue(kvs, "vrrp_state"); has && v != "" {
+		if err := store.SetCloudProxyVRRPState(ctx, tx, t.ServerID, &v); err != nil {
+			return err
+		}
 	}
 	var p struct {
 		Checks string `json:"CHECKS"`

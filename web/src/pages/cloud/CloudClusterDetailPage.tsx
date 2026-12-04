@@ -64,7 +64,6 @@ export function CloudClusterDetailPage() {
   if (detail.isLoading) return <p>Loading cluster…</p>;
   if (detail.error) return <ErrorText error={detail.error} />;
   const { cluster: c, servers, domains } = detail.data!;
-  const proxy = servers.find((s) => s.id === c.proxy_server_id) ?? null;
   const online = servers.filter((s) => s.status === "online").length;
   const tenants = servers.reduce((n, s) => n + s.tenant_count, 0);
   const active = domains.filter((d) => d.status === "active").length;
@@ -90,14 +89,32 @@ export function CloudClusterDetailPage() {
             <Meta label="Public IP" value={c.public_ip} mono />
             <Meta label="Base domain" value={`*.${c.base_domain}`} mono />
             <Meta
-              label="Proxy server"
+              label={c.proxies.length > 1 ? "Proxy servers" : "Proxy server"}
               value={
-                c.proxy_server_id ? (
-                  <Link to={`/cloud/servers/${c.proxy_server_id}`}>{c.proxy_server_name}</Link>
+                c.proxies.length ? (
+                  <>
+                    {c.proxies.map((p, i) => (
+                      <span key={p.server_id}>
+                        {i > 0 && ", "}
+                        <Link to={`/cloud/servers/${p.server_id}`}>{p.server_name}</Link>
+                        {c.proxy_vip && p.server_id === c.active_proxy_id && " (active)"}
+                      </span>
+                    ))}
+                  </>
                 ) : (
                   "None yet"
                 )
               }
+            />
+            {c.proxy_vip && <Meta label="Floating IP" value={c.proxy_vip} mono />}
+            <Meta
+              label="Certificate storage"
+              value={
+                c.cert_storage.endpoint
+                  ? `${c.cert_storage.endpoint.replace(/^https?:\/\//, "")}/${c.cert_storage.bucket}`
+                  : "on each proxy"
+              }
+              mono={!!c.cert_storage.endpoint}
             />
             <Meta label="Caddy" value={c.caddy_version ?? "—"} mono />
             <Meta label="Config applied" value={fmtRelative(c.applied_at)} />
@@ -123,7 +140,7 @@ export function CloudClusterDetailPage() {
               className="icon-btn"
               aria-label="Sync proxy"
               title="Push the proxy configuration again"
-              disabled={!c.proxy_server_id || sync.isPending}
+              disabled={!c.proxies.length || sync.isPending}
               onClick={() => sync.mutate()}
             >
               <RedoIcon />
@@ -180,7 +197,15 @@ export function CloudClusterDetailPage() {
               no_proxy: "No proxy",
             }[c.proxy_status]
           }
-          sub={c.caddy_version ? `Caddy ${c.caddy_version}` : "not running yet"}
+          sub={
+            c.proxy_vip && c.proxies.length
+              ? c.active_proxy_id
+                ? `${c.proxies.find((p) => p.server_id === c.active_proxy_id)?.server_name} holds ${c.proxy_vip}`
+                : `nobody holds ${c.proxy_vip}`
+              : c.caddy_version
+                ? `Caddy ${c.caddy_version}`
+                : "not running yet"
+          }
           tone={c.proxy_status === "in_sync" ? "ok" : c.proxy_status === "error" ? "error" : "warn"}
         />
       </div>
@@ -202,7 +227,7 @@ export function CloudClusterDetailPage() {
 
       {tab === "servers" && <ClusterServers cluster={c} servers={servers} canManage={canManage} onChanged={invalidate} />}
       {tab === "domains" && <ClusterDomains cluster={c} domains={domains} />}
-      {tab === "proxy" && <ClusterProxy cluster={c} proxy={proxy} />}
+      {tab === "proxy" && <ClusterProxy cluster={c} servers={servers} />}
       {tab === "log" && <ClusterLog clusterId={c.id} servers={servers} />}
 
       {editing && (
@@ -271,12 +296,13 @@ function ClusterServers({
             </thead>
             <tbody>
               {servers.map((s) => {
-                const isProxy = s.id === cluster.proxy_server_id;
+                const node = cluster.proxies.find((p) => p.server_id === s.id);
+                const isProxy = !!node;
                 return (
                   <tr key={s.id}>
                     <td>
                       <Link to={`/cloud/servers/${s.id}`}>{s.name}</Link>{" "}
-                      {isProxy && <span className="badge badge-ok">proxy</span>}
+                      {node && <ProxyRoleBadge cluster={cluster} node={node} />}
                       <div className="muted" style={{ fontSize: 12 }}>
                         {s.customer_name} / {s.site_name}
                       </div>
@@ -311,7 +337,7 @@ function ClusterServers({
                             tone="danger"
                             title={
                               isProxy
-                                ? "This is the cluster's proxy; pick another proxy server first (Edit cluster)"
+                                ? "This is one of the cluster's proxies; take it off the proxies first (Edit cluster)"
                                 : "Remove from cluster"
                             }
                             disabled={isProxy || remove.isPending}
@@ -379,7 +405,7 @@ function ClusterServerModal({
 
   // A server proxying another cluster can't move; everything else can.
   const proxyOf = new Map(
-    (clusters.data?.clusters ?? []).filter((c) => c.proxy_server_id).map((c) => [c.proxy_server_id!, c.name]),
+    (clusters.data?.clusters ?? []).flatMap((c) => c.proxies.map((p) => [p.server_id, c.name] as const)),
   );
   const candidates = (all.data?.servers ?? []).filter(
     (s) => s.status !== "decommissioned" && s.cluster_id !== cluster.id,
@@ -542,8 +568,32 @@ function ClusterDomains({ cluster, domains }: { cluster: api.CloudCluster; domai
   );
 }
 
-function ClusterProxy({ cluster: c, proxy }: { cluster: api.CloudCluster; proxy: api.CloudServer | null }) {
-  if (!c.proxy_server_id)
+/** The proxy's role: with a floating IP, who holds it right now. */
+function ProxyRoleBadge({ cluster, node }: { cluster: api.CloudCluster; node: api.CloudClusterProxy }) {
+  if (!cluster.proxy_vip) return <span className="badge badge-ok">proxy</span>;
+  switch (node.vrrp_state) {
+    case "MASTER":
+      return (
+        <span className="badge badge-ok" title={`Holds ${cluster.proxy_vip}`}>
+          proxy · active
+        </span>
+      );
+    case "BACKUP":
+      return <span className="badge off">proxy · standby</span>;
+    case "FAULT":
+    case "STOPPED":
+      return (
+        <span className="badge badge-crit" title="Caddy or keepalived is not healthy; it can't take over">
+          proxy · {node.vrrp_state.toLowerCase()}
+        </span>
+      );
+    default:
+      return <span className="badge badge-warn">proxy · unknown</span>;
+  }
+}
+
+function ClusterProxy({ cluster: c, servers }: { cluster: api.CloudCluster; servers: api.CloudServer[] }) {
+  if (!c.proxies.length)
     return (
       <div className="panel">
         <p className="muted" style={{ margin: 0 }}>
@@ -552,53 +602,96 @@ function ClusterProxy({ cluster: c, proxy }: { cluster: api.CloudCluster; proxy:
         </p>
       </div>
     );
-  const checks: { ok: boolean; label: string; detail: string }[] = [
-    {
-      ok: proxy?.status === "online",
-      label: "Proxy server online",
-      detail: proxy ? `${proxy.name} is ${proxy.status}` : "the proxy server is not visible to you",
-    },
-    {
-      ok: !!c.caddy_version,
-      label: "Caddy running",
-      detail: c.caddy_version ? `Caddy ${c.caddy_version} in container rmm-proxy` : "not reported yet",
-    },
-    {
-      ok: c.proxy_status === "in_sync",
-      label: "Configuration in sync",
-      detail:
-        c.proxy_status === "in_sync"
-          ? `applied ${fmtRelative(c.applied_at)}`
-          : c.proxy_status === "error"
-            ? (c.proxy_error ?? "the last sync failed")
-            : `sent ${fmtRelative(c.sync_at)}, waiting for the proxy`,
-    },
-  ];
+  const byId = new Map(servers.map((s) => [s.id, s]));
+  const active = c.proxies.find((p) => p.server_id === c.active_proxy_id) ?? c.proxies[0];
+  const activeServer = byId.get(active.server_id) ?? null;
+  const target = c.proxy_vip
+    ? c.proxy_vip
+    : activeServer
+      ? activeServer.private_address || activeServer.public_host
+      : null;
   return (
     <div className="stats-tab">
-      <div className="panel">
-        <h2>Proxy</h2>
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, lineHeight: 1.9 }}>
-          {checks.map((ch) => (
-            <li key={ch.label}>
-              <span className={ch.ok ? "badge badge-ok" : "badge badge-warn"} style={{ minWidth: 34 }}>
-                {ch.ok ? "ok" : "check"}
+      {c.proxies.map((p) => {
+        const srv = byId.get(p.server_id) ?? null;
+        const checks: { ok: boolean; label: string; detail: string }[] = [
+          {
+            ok: srv?.status === "online",
+            label: "Server online",
+            detail: srv ? `${srv.name} is ${srv.status}` : "the server is not visible to you",
+          },
+          {
+            ok: !!p.caddy_version,
+            label: "Caddy running",
+            detail: p.caddy_version ? `Caddy ${p.caddy_version} in container rmm-proxy` : "not reported yet",
+          },
+          {
+            ok: p.status === "in_sync",
+            label: "Configuration in sync",
+            detail:
+              p.status === "in_sync"
+                ? `applied ${fmtRelative(p.applied_at)}`
+                : p.status === "error"
+                  ? (p.error ?? "the last sync failed")
+                  : `sent ${fmtRelative(p.sync_at)}, waiting for the proxy`,
+          },
+        ];
+        if (c.proxy_vip)
+          checks.push({
+            ok: p.vrrp_state === "MASTER" || p.vrrp_state === "BACKUP",
+            label: "Floating IP",
+            detail:
+              p.vrrp_state === "MASTER"
+                ? `holds ${c.proxy_vip} (reported ${fmtRelative(p.vrrp_state_at)})`
+                : p.vrrp_state === "BACKUP"
+                  ? `standby, takes over ${c.proxy_vip} if the proxies before it fail`
+                  : p.vrrp_state
+                    ? `keepalived reports ${p.vrrp_state}: this proxy can't take over`
+                    : "not reported yet",
+          });
+        return (
+          <div className="panel" key={p.server_id}>
+            <h2>
+              <Link to={`/cloud/servers/${p.server_id}`}>{p.server_name}</Link>{" "}
+              <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>
+                {p.position === 0 ? "primary" : `standby ${p.position}`}
+                {c.proxy_vip && ` · priority ${p.priority}`}
               </span>{" "}
-              <strong>{ch.label}</strong> <span className="muted">— {ch.detail}</span>
-            </li>
-          ))}
-        </ul>
-        <p className="muted" style={{ margin: "12px 0 0", fontSize: 12.5 }}>
+              <ProxyRoleBadge cluster={c} node={p} />
+            </h2>
+            <ul style={{ listStyle: "none", margin: 0, padding: 0, lineHeight: 1.9 }}>
+              {checks.map((ch) => (
+                <li key={ch.label}>
+                  <span className={ch.ok ? "badge badge-ok" : "badge badge-warn"} style={{ minWidth: 34 }}>
+                    {ch.ok ? "ok" : "check"}
+                  </span>{" "}
+                  <strong>{ch.label}</strong> <span className="muted">— {ch.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+      <div className="panel">
+        <h2>Reaching the proxy</h2>
+        <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
           From the internet, ports 80 and 443 of <span className="mono">{c.public_ip}</span> must be forwarded to{" "}
-          {proxy ? (
-            <span className="mono">{proxy.private_address || proxy.public_host}</span>
-          ) : (
-            "the proxy server"
+          {target ? <span className="mono">{target}</span> : "the proxy server"}
+          {c.proxy_vip ? ", the floating IP: it follows the active proxy, so the rule never changes" : ""}. Let's
+          Encrypt validates every host name over port 80 before it issues a certificate.
+          {c.proxy_vip && (
+            <>
+              {" "}
+              The proxies elect who holds it with VRRP (IP protocol 112, multicast 224.0.0.18) on their shared network;
+              a host firewall between them must allow it.
+            </>
           )}
-          . Let's Encrypt validates every host name over port 80 before it issues a certificate.
+          {c.proxies.length > 1 && !c.cert_storage.endpoint && (
+            <> Without shared certificate storage a standby has no certificates when it takes over.</>
+          )}
         </p>
       </div>
-      {proxy && <ServerMetrics server={proxy} diskPct={null} />}
+      {activeServer && <ServerMetrics server={activeServer} diskPct={null} />}
     </div>
   );
 }

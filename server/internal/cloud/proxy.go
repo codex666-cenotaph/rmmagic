@@ -29,9 +29,12 @@ import (
 // so nobody can make it request certificates for names we don't serve)
 // and pushed by a proxy_sync task when it changes.
 
-// CaddyImage is the proxy image: Caddy with the acme-dns DNS provider
+// CaddyImage is the proxy image: Caddy with the acme-dns DNS provider and
+// S3 certificate storage, plus keepalived for the cluster's floating IP
 // (caddy.Dockerfile). RMM_CADDY_IMAGE overrides it.
-var CaddyImage = envOr("RMM_CADDY_IMAGE", "ghcr.io/codex666-cenotaph/rmmagic/caddy:latest")
+var CaddyImage = envOr("RMM_CADDY_IMAGE", defaultCaddyImage)
+
+const defaultCaddyImage = "ghcr.io/codex666-cenotaph/rmmagic/caddy:latest"
 
 // caddyDockerfile builds CaddyImage. CI publishes the image from it, and
 // proxy_sync builds it on the proxy server itself when the image can't be
@@ -40,6 +43,15 @@ var CaddyImage = envOr("RMM_CADDY_IMAGE", "ghcr.io/codex666-cenotaph/rmmagic/cad
 //
 //go:embed caddy.Dockerfile
 var caddyDockerfile string
+
+// CaddyBuildID identifies caddy.Dockerfile's content. Images built from it
+// carry it as the label rmmagic.build (CI and proxy_sync's local build), so
+// a proxy server can tell an image that predates the current Dockerfile
+// (e.g. one without keepalived) and build the current one instead.
+func CaddyBuildID() string {
+	sum := sha256.Sum256([]byte(caddyDockerfile))
+	return hex.EncodeToString(sum[:])[:12]
+}
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -125,7 +137,12 @@ type jsonObj = map[string]any
 // BuildCaddyConfig renders a cluster's routes as a Caddy JSON config. The
 // output is deterministic (same routes, same bytes), so its hash tells
 // whether the proxy runs the current config.
-func BuildCaddyConfig(cl store.CloudCluster, routes []ProxyRoute) ([]byte, error) {
+//
+// With storage, every proxy of the cluster keeps certificates, ACME
+// accounts, locks and HTTP-01 challenge tokens in the same S3 bucket: one
+// proxy obtains a certificate, the others load it, and whichever proxy
+// holds the VIP answers the challenge of an order another one placed.
+func BuildCaddyConfig(cl store.CloudCluster, routes []ProxyRoute, storage *CertStorageKeys) ([]byte, error) {
 	acme := func() jsonObj {
 		iss := jsonObj{"module": "acme"}
 		if cl.ACMEEmail != "" {
@@ -183,7 +200,137 @@ func BuildCaddyConfig(cl store.CloudCluster, routes []ProxyRoute) ([]byte, error
 			"tls":  jsonObj{"automation": jsonObj{"policies": policies}},
 		},
 	}
+	if storage != nil && cl.CertStorage.Configured() {
+		cfg["storage"] = caddyS3Storage(cl, *storage)
+	}
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// caddyS3Storage is the certmagic-s3 storage module's config (see
+// caddy.Dockerfile for the plugin and its version).
+func caddyS3Storage(cl store.CloudCluster, k CertStorageKeys) jsonObj {
+	cs := cl.CertStorage
+	prefix := cs.Prefix
+	if prefix == "" {
+		prefix = "caddy/" + cl.ID.String()
+	}
+	st := jsonObj{
+		"module":     "s3",
+		"endpoint":   cs.Endpoint,
+		"bucket":     cs.Bucket,
+		"access_key": k.AccessKey,
+		"secret_key": k.SecretKey,
+		"prefix":     prefix,
+		// MinIO, Synology and most self-hosted S3 want path-style URLs.
+		"use_path_style": true,
+	}
+	// The S3 SDK needs a region even where the server ignores it.
+	st["region"] = cs.Region
+	if cs.Region == "" {
+		st["region"] = "us-east-1"
+	}
+	return st
+}
+
+// --- shared certificate storage keys ---
+
+// CertStorageKeys are the credentials of a cluster's certificate storage:
+// the cluster's own, never a backup destination's (proxy servers face the
+// internet; a key that can reach backups doesn't belong there).
+type CertStorageKeys struct {
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+}
+
+func certStorageAD(tenantID, clusterID uuid.UUID) []byte {
+	return []byte("cloud-cluster-cert-storage:" + tenantID.String() + ":" + clusterID.String())
+}
+
+func SealCertStorageKeys(box *secrets.Box, tenantID, clusterID uuid.UUID, k CertStorageKeys) ([]byte, error) {
+	raw, err := json.Marshal(k)
+	if err != nil {
+		return nil, err
+	}
+	return box.Seal(raw, certStorageAD(tenantID, clusterID))
+}
+
+func OpenCertStorageKeys(box *secrets.Box, tenantID, clusterID uuid.UUID, sealed []byte) (CertStorageKeys, error) {
+	var k CertStorageKeys
+	raw, err := box.Open(sealed, certStorageAD(tenantID, clusterID))
+	if err != nil {
+		return k, err
+	}
+	err = json.Unmarshal(raw, &k)
+	return k, err
+}
+
+// --- keepalived (floating IP) ---
+
+// VRRPPriority is a proxy's keepalived priority by its position: the
+// primary wins, standbys follow in order.
+func VRRPPriority(position int) int {
+	p := 200 - 10*position
+	if p < 10 {
+		p = 10
+	}
+	return p
+}
+
+// KeepalivedConfig is the keepalived config for the proxy at position in
+// the cluster ("" when the cluster has no VIP). proxy_sync fills in the
+// interface (__IFACE__): the one the server reaches the VIP's network on.
+//
+// keepalived holds the VIP on the highest-priority proxy whose Caddy
+// answers on its admin endpoint; a proxy whose Caddy stops answering
+// gives the VIP up (FAULT) within a few seconds. VRRP adverts are
+// multicast on the proxies' shared network segment.
+func KeepalivedConfig(cl store.CloudCluster, position int) string {
+	if cl.ProxyVIP == "" || cl.VRRPID == nil {
+		return ""
+	}
+	pass := sha256.Sum256([]byte("vrrp:" + cl.ID.String()))
+	return fmt.Sprintf(`# Managed by RMMagic (cluster %s). Changes are overwritten.
+global_defs {
+	router_id rmm_%d_%d
+	enable_script_security
+	script_user root
+}
+
+vrrp_script chk_proxy {
+	script "/usr/bin/wget -q -T 2 -O /dev/null http://127.0.0.1:2019/config/"
+	interval 2
+	timeout 3
+	fall 2
+	rise 2
+}
+
+vrrp_instance rmm_%d {
+	state BACKUP
+	interface __IFACE__
+	virtual_router_id %d
+	priority %d
+	advert_int 1
+	authentication {
+		auth_type PASS
+		auth_pass %s
+	}
+	virtual_ipaddress {
+		%s/32 dev __IFACE__
+	}
+	track_script {
+		chk_proxy
+	}
+	# args TYPE NAME STATE PRIORITY become $0..$3; inline, as a script file
+	# in a non-root-owned directory is refused by script security
+	notify "/bin/sh -c 'echo $2 >/etc/keepalived/state'"
+}
+`, strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, cl.Name), *cl.VRRPID, position, *cl.VRRPID, *cl.VRRPID, VRRPPriority(position),
+		hex.EncodeToString(pass[:])[:8], cl.ProxyVIP)
 }
 
 // ConfigHash is the short hash a proxy config is recorded by.
@@ -192,21 +339,37 @@ func ConfigHash(cfg []byte) string {
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-// ProxySyncParams are a proxy_sync task's parameters. The config carries
-// acme-dns credentials, so it travels as a secret (scrubbed once applied).
-func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute) map[string]string {
+// ProxyNodeHash is what a proxy's state is recorded by: its Caddy config
+// and its keepalived config together.
+func ProxyNodeHash(cfg []byte, keepalived string) string {
+	return ConfigHash(append(append([]byte{}, cfg...), keepalived...))
+}
+
+// ProxySyncParams are the proxy_sync parameters for the proxy at position.
+// The Caddy config carries acme-dns and storage credentials, so it travels
+// as a secret (scrubbed once applied).
+func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute, position int) map[string]string {
 	hosts := make([]string, len(routes))
 	for i, r := range routes {
 		hosts[i] = r.Hostname
 	}
-	return map[string]string{
+	kc := KeepalivedConfig(cl, position)
+	p := map[string]string{
 		"CLUSTER_ID":           cl.ID.String(),
-		"CONFIG_HASH":          ConfigHash(cfg),
+		"CONFIG_HASH":          ProxyNodeHash(cfg, kc),
 		"CADDY_IMAGE":          CaddyImage,
 		"CADDY_DOCKERFILE_B64": base64.StdEncoding.EncodeToString([]byte(caddyDockerfile)),
 		"HOSTS":                strings.Join(hosts, " "),
 		"SECRET_CONFIG_B64":    base64.StdEncoding.EncodeToString(cfg),
+		"VIP":                  cl.ProxyVIP,
+		"VRRP_CONF_B64":        base64.StdEncoding.EncodeToString([]byte(kc)),
 	}
+	// Only the image built from our Dockerfile has to match it; an image
+	// the operator chose (RMM_CADDY_IMAGE) is used as it is.
+	if CaddyImage == defaultCaddyImage {
+		p["CADDY_BUILD_ID"] = CaddyBuildID()
+	}
+	return p
 }
 
 // --- reconcile ---
@@ -279,45 +442,101 @@ func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 		if clusterID != nil && cl.ID != *clusterID {
 			continue
 		}
-		if cl.ProxyServerID == nil {
+		if len(cl.Proxies) == 0 {
 			continue
-		}
-		ps, err := store.GetCloudServer(ctx, tx, *cl.ProxyServerID)
-		if err != nil {
-			return nil, err
 		}
 		routes, err := ClusterRoutes(ctx, tx, box, tenantID, cl)
 		if err != nil {
 			return nil, err
 		}
-		cfg, err := BuildCaddyConfig(cl, routes)
+		var keys *CertStorageKeys
+		if cl.CertStorage.Configured() && len(cl.CertStorageSealed) > 0 {
+			if box == nil {
+				return nil, errors.New("the master key is needed to configure the certificate storage")
+			}
+			k, err := OpenCertStorageKeys(box, tenantID, cl.ID, cl.CertStorageSealed)
+			if err != nil {
+				return nil, fmt.Errorf("certificate storage keys of cluster %s: %w", cl.Name, err)
+			}
+			keys = &k
+		}
+		cfg, err := BuildCaddyConfig(cl, routes, keys)
 		if err != nil {
 			return nil, err
 		}
-		hash := ConfigHash(cfg)
-		if !force {
-			if cl.AppliedHash != nil && *cl.AppliedHash == hash {
+		for _, node := range cl.Proxies {
+			ps, err := store.GetCloudServer(ctx, tx, node.ServerID)
+			if err != nil {
+				return nil, err
+			}
+			hash := ProxyNodeHash(cfg, KeepalivedConfig(cl, node.Position))
+			if !force {
+				if node.AppliedHash != nil && *node.AppliedHash == hash {
+					continue
+				}
+				if node.SyncHash != nil && *node.SyncHash == hash && node.SyncAt != nil && time.Since(*node.SyncAt) < proxyRetry {
+					continue
+				}
+				if !serverOnline(ps) {
+					continue
+				}
+			}
+			pending, err := store.HasPendingCloudTask(ctx, tx, ps.ID, ActionProxySync)
+			if err != nil {
+				return nil, err
+			}
+			if pending {
 				continue
 			}
-			if cl.SyncHash != nil && *cl.SyncHash == hash && cl.SyncAt != nil && time.Since(*cl.SyncAt) < proxyRetry {
-				continue
+			t, err := CreateTask(ctx, tx, tenantID, ps, nil, ActionProxySync,
+				ProxySyncParams(cl, cfg, routes, node.Position), createdBy, 0)
+			if err != nil {
+				return nil, err
 			}
-			if !serverOnline(ps) {
-				continue
+			if err := store.MarkCloudProxySyncSent(ctx, tx, cl.ID, ps.ID, hash); err != nil {
+				return nil, err
 			}
+			out = append(out, t)
 		}
-		pending, err := store.HasPendingCloudTask(ctx, tx, ps.ID, ActionProxySync)
+	}
+	more, err := retireProxies(ctx, tx, tenantID, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, more...), nil
+}
+
+// retireProxies removes Caddy and keepalived from servers that lost the
+// proxy role, once they are online (retried after proxyRetry).
+func retireProxies(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, createdBy *uuid.UUID) ([]Task, error) {
+	list, err := store.ListCloudProxyRetirements(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Task
+	for _, r := range list {
+		if r.SentAt != nil && time.Since(*r.SentAt) < proxyRetry {
+			continue
+		}
+		cs, err := store.GetCloudServer(ctx, tx, r.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		if !serverOnline(cs) {
+			continue
+		}
+		pending, err := store.HasPendingCloudTask(ctx, tx, cs.ID, ActionProxyRemove)
 		if err != nil {
 			return nil, err
 		}
 		if pending {
 			continue
 		}
-		t, err := CreateTask(ctx, tx, tenantID, ps, nil, ActionProxySync, ProxySyncParams(cl, cfg, routes), createdBy, 0)
+		t, err := CreateTask(ctx, tx, tenantID, cs, nil, ActionProxyRemove, map[string]string{}, createdBy, 0)
 		if err != nil {
 			return nil, err
 		}
-		if err := store.MarkCloudClusterSyncSent(ctx, tx, cl.ID, hash); err != nil {
+		if err := store.MarkCloudProxyRetirementSent(ctx, tx, cs.ID); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -351,7 +570,11 @@ func applyProxySync(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 		s := errorSummary(t.Status, out)
 		msg = &s
 	}
-	if err := store.MarkCloudClusterSynced(ctx, tx, id, ok, p.Hash, version, msg); err != nil {
+	var vrrp *string
+	if v, has := firstValue(kvs, "vrrp_state"); has && v != "" {
+		vrrp = &v
+	}
+	if err := store.MarkCloudProxySynced(ctx, tx, id, t.ServerID, ok, p.Hash, version, vrrp, msg); err != nil {
 		return nil, err
 	}
 	if ok {
@@ -359,7 +582,32 @@ func applyProxySync(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 			return nil, err
 		}
 	}
-	return map[string]any{"ok": ok, "caddy_version": version, "error": errIf(!ok, t.Status, out)}, nil
+	return map[string]any{"ok": ok, "caddy_version": version, "vrrp_state": vrrp,
+		"error": errIf(!ok, t.Status, out)}, nil
+}
+
+// applyProxyRemove records a former proxy's cleanup. Should the server
+// have become a proxy again meanwhile, its cluster resends the config the
+// cleanup just removed.
+func applyProxyRemove(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, out string) (any, error) {
+	var msg *string
+	if !ok {
+		s := errorSummary(t.Status, out)
+		msg = &s
+	}
+	if err := store.FinishCloudProxyRetirement(ctx, tx, t.ServerID, ok, msg); err != nil {
+		return nil, err
+	}
+	if ok {
+		if p, err := store.GetCloudProxyOf(ctx, tx, t.ServerID); err == nil {
+			if err := store.ResetCloudClusterSync(ctx, tx, p.ClusterID); err != nil {
+				return nil, err
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}, nil
 }
 
 // --- reconfigure ---
