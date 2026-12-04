@@ -481,6 +481,12 @@ func applyBackup(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, kvs
 	if err != nil {
 		return nil, err
 	}
+	// A backup that reports no snapshot didn't finish, whatever its exit
+	// code says (e.g. its script was cut short).
+	if snap, _ := firstValue(kvs, "snapshot"); ok && t.Action == ActionBackup && strings.TrimSpace(snap) == "" {
+		ok = false
+		out += "\nERROR: the backup ended without saving a snapshot"
+	}
 	r := store.CloudBackupResult{OK: ok}
 	if !ok {
 		msg := errorSummary(t.Status, out)

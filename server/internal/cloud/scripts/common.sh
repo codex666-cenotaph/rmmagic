@@ -45,11 +45,18 @@ if [ -z "${CM_UNSANDBOXED:-}" ] && [ "$(id -u)" = 0 ]; then
 	elif command -v systemd-run >/dev/null 2>&1 && [ -r "$0" ]; then
 		echo "==> Agent is sandboxed ($_cm_why); running this task outside the sandbox"
 		_vars=$(compgen -A variable RMM_PARAM_ || true)
+		# The script arrives on bash's stdin, so it is wrapped in one { }
+		# group with stdin from /dev/null: bash reads all of it before
+		# running any of it, and a command that reads stdin (docker exec,
+		# ssh, rsync) can't swallow the rest of the script.
 		{
+			echo '{'
 			echo 'CM_UNSANDBOXED=1'
 			# shellcheck disable=SC2086
 			[ -n "$_vars" ] && declare -p $_vars
 			cat "$0"
+			echo
+			echo '} </dev/null'
 		} | systemd-run --pipe --wait --collect --quiet -p "RuntimeMaxSec=${RMM_PARAM_CM_RUNTIME_S:-3600}" /bin/bash -s
 		exit $?
 	fi
