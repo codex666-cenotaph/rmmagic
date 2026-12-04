@@ -1,0 +1,708 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+)
+
+// Clusters group cloud servers behind one public IP and a Caddy reverse
+// proxy that serves every tenant on https://<host name> with Let's
+// Encrypt certificates. Tenant host names: generated ones under the
+// cluster's base domain, and the customers' own (custom domains).
+
+// reconcileProxiesInTx brings generated host names and the proxies'
+// configs up to date (see cloud.ReconcileProxies).
+func (s *Server) reconcileProxiesInTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID,
+	clusterID *uuid.UUID, force bool, by *uuid.UUID) ([]cloud.Task, error) {
+	return cloud.ReconcileProxies(ctx, tx, s.Box, tenantID, clusterID, force, by)
+}
+
+// --- clusters ---
+
+type cloudClusterJSON struct {
+	ID                    uuid.UUID  `json:"id"`
+	Name                  string     `json:"name"`
+	PublicIP              string     `json:"public_ip"`
+	BaseDomain            string     `json:"base_domain"`
+	ProxyServerID         *uuid.UUID `json:"proxy_server_id"`
+	ProxyServerName       *string    `json:"proxy_server_name"`
+	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
+	ACMEEmail             string     `json:"acme_email"`
+	ACMECA                string     `json:"acme_ca"`
+	Notes                 string     `json:"notes"`
+	ServerCount           int        `json:"server_count"`
+	// in_sync: the proxy runs the current config; pending: a new one is
+	// on its way; error: the last sync failed; no_proxy: none designated.
+	ProxyStatus  string     `json:"proxy_status"`
+	ProxyError   *string    `json:"proxy_error"`
+	AppliedAt    *time.Time `json:"applied_at"`
+	SyncAt       *time.Time `json:"sync_at"`
+	CaddyVersion *string    `json:"caddy_version"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
+	status := "pending"
+	switch {
+	case c.ProxyServerID == nil:
+		status = "no_proxy"
+	case c.ProxyError != nil && (c.SyncHash == nil || c.AppliedHash == nil || *c.SyncHash != *c.AppliedHash):
+		status = "error"
+	case c.AppliedHash != nil && c.SyncHash != nil && *c.AppliedHash == *c.SyncHash:
+		status = "in_sync"
+	}
+	return cloudClusterJSON{
+		ID: c.ID, Name: c.Name, PublicIP: c.PublicIP, BaseDomain: c.BaseDomain,
+		ProxyServerID: c.ProxyServerID, ProxyServerName: c.ProxyServerName,
+		DefaultBackupPolicyID: c.DefaultBackupPolicyID, ACMEEmail: c.ACMEEmail, ACMECA: c.ACMECA,
+		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: status, ProxyError: c.ProxyError,
+		AppliedAt: c.AppliedAt, SyncAt: c.SyncAt, CaddyVersion: c.CaddyVersion,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+}
+
+type cloudClusterReq struct {
+	Name                  string     `json:"name"`
+	PublicIP              string     `json:"public_ip"`
+	BaseDomain            string     `json:"base_domain"`
+	ProxyServerID         *uuid.UUID `json:"proxy_server_id"`
+	DefaultBackupPolicyID *uuid.UUID `json:"default_backup_policy_id"`
+	ACMEEmail             string     `json:"acme_email"`
+	ACMECA                string     `json:"acme_ca"`
+	Notes                 string     `json:"notes"`
+}
+
+func (req *cloudClusterReq) validate(ctx context.Context, tx pgx.Tx) error {
+	req.Name = strings.TrimSpace(req.Name)
+	req.PublicIP = strings.TrimSpace(req.PublicIP)
+	req.ACMEEmail = strings.TrimSpace(req.ACMEEmail)
+	req.ACMECA = strings.TrimSpace(req.ACMECA)
+	if req.Name == "" || len(req.Name) > 128 {
+		return errBadRequest{"name is required (max 128 characters)"}
+	}
+	ip := net.ParseIP(req.PublicIP)
+	if ip == nil {
+		return errBadRequest{"public_ip must be an IPv4 or IPv6 address"}
+	}
+	req.PublicIP = ip.String()
+	base, err := cloud.NormalizeHostname(req.BaseDomain)
+	if err != nil {
+		return errBadRequest{"base_domain: " + err.Error()}
+	}
+	req.BaseDomain = base
+	if req.ACMEEmail != "" && !cloud.EmailRe.MatchString(req.ACMEEmail) {
+		return errBadRequest{"acme_email is not a valid e-mail address"}
+	}
+	if req.ACMECA != "" && !strings.HasPrefix(req.ACMECA, "https://") {
+		return errBadRequest{"acme_ca must be an https:// ACME directory URL (empty: Let's Encrypt)"}
+	}
+	if len(req.Notes) > 4000 {
+		return errBadRequest{"notes too long"}
+	}
+	if req.ProxyServerID != nil {
+		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, *req.ProxyServerID)
+		if errors.Is(err, store.ErrNotFound) {
+			return errBadRequest{"proxy server not found"}
+		} else if err != nil {
+			return err
+		}
+		if cs.DeviceOS != "linux" {
+			return errBadRequest{"the proxy server must run Linux"}
+		}
+	}
+	return nil
+}
+
+func (req cloudClusterReq) input() store.CloudClusterInput {
+	return store.CloudClusterInput{Name: req.Name, PublicIP: req.PublicIP, BaseDomain: req.BaseDomain,
+		ProxyServerID: req.ProxyServerID, DefaultBackupPolicyID: req.DefaultBackupPolicyID,
+		ACMEEmail: req.ACMEEmail, ACMECA: req.ACMECA, Notes: req.Notes}
+}
+
+// writeClusterError maps cluster uniqueness violations to readable 409s.
+func writeClusterError(w http.ResponseWriter, err error) bool {
+	if err != nil && isUniqueViolation(err) {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "base_domain"):
+			writeError(w, http.StatusConflict, "another cluster already uses this base domain")
+		case strings.Contains(msg, "proxy"):
+			writeError(w, http.StatusConflict, "the server is already the proxy of another cluster")
+		default:
+			writeError(w, http.StatusConflict, "a cluster with this name already exists")
+		}
+		return true
+	}
+	return false
+}
+
+func (s *Server) handleListCloudClusters(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	out := []cloudClusterJSON{}
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		list, err := store.ListCloudClusters(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, c := range list {
+			out = append(out, toCloudClusterJSON(c))
+		}
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clusters": out, "dns01_available": cloud.ACMEDNS.Enabled()})
+}
+
+func (s *Server) handleGetCloudCluster(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var out cloudClusterJSON
+	servers := []cloudServerJSON{}
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		c, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		out = toCloudClusterJSON(c)
+		set, err := store.GetCloudSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		list, err := store.ListCloudClusterServers(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		for _, cs := range list {
+			if !cloudServerVisible(ctx, tx, auth.PermCloudRead, cs) {
+				continue
+			}
+			n, err := store.CountCloudTenants(ctx, tx, cs.ID)
+			if err != nil {
+				return err
+			}
+			servers = append(servers, toCloudServerJSON(cs, set, n))
+		}
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cluster": out, "servers": servers})
+}
+
+func (s *Server) handleCreateCloudCluster(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	var req cloudClusterReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var id uuid.UUID
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if err := req.validate(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		if id, err = store.CreateCloudCluster(ctx, tx, p.TenantID, req.input()); err != nil {
+			return err
+		}
+		// The proxy server joins the cluster it serves.
+		if req.ProxyServerID != nil {
+			if err := joinCluster(ctx, tx, *req.ProxyServerID, id); err != nil {
+				return err
+			}
+		}
+		if err := recordAudit(ctx, tx, "cloud.cluster.create", "cloud_cluster", id,
+			map[string]any{"name": req.Name, "public_ip": req.PublicIP, "base_domain": req.BaseDomain}); err != nil {
+			return err
+		}
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, false, userIDPtr(p))
+		return err
+	})
+	if writeClusterError(w, err) || s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// joinCluster puts a server in a cluster unless it is in one already.
+func joinCluster(ctx context.Context, tx pgx.Tx, serverID, clusterID uuid.UUID) error {
+	cs, err := store.GetCloudServer(ctx, tx, serverID)
+	if err != nil {
+		return err
+	}
+	if cs.ClusterID != nil {
+		return nil
+	}
+	return store.UpdateCloudServer(ctx, tx, cs.ID, store.CloudServerInput{
+		Name: cs.Name, PublicHost: cs.PublicHost, DataRoot: cs.DataRoot, Notes: cs.Notes, Tags: cs.Tags,
+		ClusterID: &clusterID, PrivateAddress: cs.PrivateAddress})
+}
+
+func (s *Server) handleUpdateCloudCluster(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req cloudClusterReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if _, err := store.GetCloudCluster(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := req.validate(ctx, tx); err != nil {
+			return err
+		}
+		if err := store.UpdateCloudCluster(ctx, tx, id, req.input()); err != nil {
+			return err
+		}
+		if req.ProxyServerID != nil {
+			if err := joinCluster(ctx, tx, *req.ProxyServerID, id); err != nil {
+				return err
+			}
+		}
+		if err := recordAudit(ctx, tx, "cloud.cluster.update", "cloud_cluster", id,
+			map[string]any{"name": req.Name, "public_ip": req.PublicIP, "base_domain": req.BaseDomain,
+				"proxy_server_id": req.ProxyServerID}); err != nil {
+			return err
+		}
+		var err error
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, false, userIDPtr(p))
+		return err
+	})
+	if writeClusterError(w, err) || s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteCloudCluster(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		c, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if c.ServerCount > 0 {
+			return errCloudConflict{"the cluster still has servers; move them out of it first"}
+		}
+		if err := store.DeleteCloudCluster(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := recordAudit(ctx, tx, "cloud.cluster.delete", "cloud_cluster", id,
+			map[string]any{"name": c.Name}); err != nil {
+			return err
+		}
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleSyncCloudCluster pushes the cluster's proxy config now, even when
+// the proxy reportedly runs it already (e.g. after rebuilding the server).
+func (s *Server) handleSyncCloudCluster(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		c, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if c.ProxyServerID == nil {
+			return errCloudConflict{"the cluster has no proxy server"}
+		}
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &id, true, userIDPtr(p))
+		if err != nil {
+			return err
+		}
+		if len(tasks) == 0 {
+			return errCloudConflict{"a proxy sync is already queued for this cluster"}
+		}
+		return recordAudit(ctx, tx, "cloud.cluster.sync", "cloud_cluster", id, map[string]any{"name": c.Name})
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	ids := make([]uuid.UUID, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.JobID
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"task_ids": ids})
+}
+
+// --- tenant domains ---
+
+type cloudDomainJSON struct {
+	ID         uuid.UUID `json:"id"`
+	PortKey    string    `json:"port_key"`
+	Hostname   string    `json:"hostname"`
+	URL        string    `json:"url"`
+	Kind       string    `json:"kind"`
+	Validation string    `json:"validation"`
+	// pending_dns: waiting for the customer's DNS records; verified: in
+	// the proxy's config; active: the proxy serves it.
+	Status        string                 `json:"status"`
+	LastCheckedAt *time.Time             `json:"last_checked_at"`
+	LastError     *string                `json:"last_error"`
+	VerifiedAt    *time.Time             `json:"verified_at"`
+	ActiveAt      *time.Time             `json:"active_at"`
+	DNS           []cloud.DNSInstruction `json:"dns"`
+	CreatedAt     time.Time              `json:"created_at"`
+}
+
+func toCloudDomainJSON(d store.CloudTenantDomain, cl *store.CloudCluster) cloudDomainJSON {
+	status := d.Status
+	if status == "verified" && d.ActiveAt != nil {
+		status = "active"
+	}
+	dns := []cloud.DNSInstruction{}
+	if cl != nil {
+		dns = cloud.DomainInstructions(d, *cl)
+	}
+	return cloudDomainJSON{ID: d.ID, PortKey: d.PortKey, Hostname: d.Hostname, URL: "https://" + d.Hostname,
+		Kind: d.Kind, Validation: d.Validation, Status: status, LastCheckedAt: d.LastCheckedAt,
+		LastError: d.LastError, VerifiedAt: d.VerifiedAt, ActiveAt: d.ActiveAt, DNS: dns, CreatedAt: d.CreatedAt}
+}
+
+// tenantCluster is the cluster of a tenant's server (nil: none).
+func tenantCluster(ctx context.Context, tx pgx.Tx, cs store.CloudServer) (*store.CloudCluster, error) {
+	if cs.ClusterID == nil {
+		return nil, nil
+	}
+	c, err := store.GetCloudCluster(ctx, tx, *cs.ClusterID)
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *Server) handleListCloudTenantDomains(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	out := []cloudDomainJSON{}
+	var cluster *cloudClusterJSON
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		_, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudRead, id, false)
+		if err != nil {
+			return err
+		}
+		cl, err := tenantCluster(ctx, tx, cs)
+		if err != nil {
+			return err
+		}
+		if cl != nil {
+			j := toCloudClusterJSON(*cl)
+			cluster = &j
+		}
+		list, err := store.ListCloudTenantDomains(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		for _, d := range list {
+			out = append(out, toCloudDomainJSON(d, cl))
+		}
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"domains": out, "cluster": cluster,
+		"dns01_available": cloud.ACMEDNS.Enabled()})
+}
+
+type cloudDomainReq struct {
+	Hostname   string `json:"hostname"`
+	PortKey    string `json:"port_key"`
+	Validation string `json:"validation"`
+}
+
+func (s *Server) handleCreateCloudTenantDomain(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req cloudDomainReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	host, err := cloud.NormalizeHostname(req.Hostname)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch req.Validation {
+	case "":
+		req.Validation = "http01"
+	case "http01", "dns01":
+	default:
+		writeError(w, http.StatusBadRequest, "validation must be http01 or dns01")
+		return
+	}
+	// Register with acme-dns before the transaction: it's a network call.
+	var acct *cloud.ACMEDNSAccount
+	if req.Validation == "dns01" {
+		if !cloud.ACMEDNS.Enabled() {
+			writeError(w, http.StatusConflict, cloud.ErrACMEDNSDisabled.Error())
+			return
+		}
+		a, err := cloud.ACMEDNS.Register(ctx)
+		if err != nil {
+			s.Log.Warn("acme-dns registration failed", "error", err)
+			writeError(w, http.StatusBadGateway, "could not register the name for DNS validation: "+err.Error())
+			return
+		}
+		acct = &a
+	}
+	var out cloudDomainJSON
+	var tasks []cloud.Task
+	err = s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		t, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, id, false)
+		if err != nil {
+			return err
+		}
+		cl, err := tenantCluster(ctx, tx, cs)
+		if err != nil {
+			return err
+		}
+		if cl == nil {
+			return errCloudConflict{"the tenant's server is not in a cluster; custom domains are served by a cluster's proxy"}
+		}
+		if strings.HasSuffix(host, "."+cl.BaseDomain) || host == cl.BaseDomain {
+			return errBadRequest{"names under " + cl.BaseDomain + " are generated by the cluster"}
+		}
+		specs, err := cloud.TemplateSpecs(ctx, tx)
+		if err != nil {
+			return err
+		}
+		spec := cloud.EffectiveSpec(t, specs)
+		if spec == nil {
+			return errCloudConflict{"the tenant has no template"}
+		}
+		if req.PortKey == "" {
+			if pp, ok := spec.PrimaryPort(); ok {
+				req.PortKey = pp.Key
+			}
+		}
+		public := false
+		for _, port := range spec.Ports {
+			if port.Key == req.PortKey && port.Public {
+				public = true
+			}
+		}
+		if !public {
+			return errBadRequest{"port_key must be one of the template's public ports"}
+		}
+		in := store.NewCloudTenantDomain{CloudTenantID: t.ID, PortKey: req.PortKey, Hostname: host,
+			Kind: "custom", Validation: req.Validation, Status: "pending_dns"}
+		if acct != nil {
+			if s.Box == nil {
+				return errors.New("master key unavailable")
+			}
+			sealed, err := cloud.SealACMEDNS(s.Box, p.TenantID, host, *acct)
+			if err != nil {
+				return err
+			}
+			in.ACMEDNSSealed = sealed
+			in.ACMEDNSTarget = &acct.FullDomain
+		}
+		did, err := store.CreateCloudTenantDomain(ctx, tx, p.TenantID, in)
+		if errors.Is(err, store.ErrHostnameTaken) {
+			return errCloudConflict{host + " is already in use"}
+		}
+		if err != nil {
+			return err
+		}
+		d, err := store.GetCloudTenantDomain(ctx, tx, did)
+		if err != nil {
+			return err
+		}
+		// Check right away: the records may be in place already (briefly:
+		// the worker keeps checking).
+		lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		verr := cloud.VerifyDomain(lookupCtx, net.DefaultResolver, d, cl.PublicIP)
+		cancel()
+		if verr == nil {
+			if err := store.RecordCloudDomainCheck(ctx, tx, did, true, nil); err != nil {
+				return err
+			}
+			if tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &cl.ID, false, userIDPtr(p)); err != nil {
+				return err
+			}
+			if d, err = store.GetCloudTenantDomain(ctx, tx, did); err != nil {
+				return err
+			}
+		}
+		out = toCloudDomainJSON(d, cl)
+		return recordAudit(ctx, tx, "cloud.tenant.domain.create", "cloud_tenant", t.ID,
+			map[string]any{"hostname": host, "port_key": req.PortKey, "validation": req.Validation})
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusCreated, out)
+}
+
+// handleVerifyCloudTenantDomain checks a custom name's DNS now.
+func (s *Server) handleVerifyCloudTenantDomain(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	did, ok := pathUUID(w, r, "domainId")
+	if !ok {
+		return
+	}
+	// Load, then resolve outside the transaction (DNS can be slow).
+	var d store.CloudTenantDomain
+	var cl *store.CloudCluster
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		_, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, id, false)
+		if err != nil {
+			return err
+		}
+		if d, err = store.GetCloudTenantDomain(ctx, tx, did); err != nil {
+			return err
+		}
+		if d.CloudTenantID != id {
+			return store.ErrNotFound
+		}
+		cl, err = tenantCluster(ctx, tx, cs)
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	if cl == nil {
+		writeError(w, http.StatusConflict, "the tenant's server is not in a cluster")
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	verr := cloud.VerifyDomain(lookupCtx, net.DefaultResolver, d, cl.PublicIP)
+	cancel()
+	var tasks []cloud.Task
+	err = s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		var msg *string
+		if verr != nil {
+			m := verr.Error()
+			msg = &m
+		}
+		if d.Kind == "custom" {
+			if err := store.RecordCloudDomainCheck(ctx, tx, d.ID, verr == nil, msg); err != nil {
+				return err
+			}
+		}
+		var err error
+		if verr == nil {
+			if tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &cl.ID, false, userIDPtr(p)); err != nil {
+				return err
+			}
+		}
+		d, err = store.GetCloudTenantDomain(ctx, tx, d.ID)
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, toCloudDomainJSON(d, cl))
+}
+
+func (s *Server) handleDeleteCloudTenantDomain(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	did, ok := pathUUID(w, r, "domainId")
+	if !ok {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		t, _, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, id, false)
+		if err != nil {
+			return err
+		}
+		d, err := store.GetCloudTenantDomain(ctx, tx, did)
+		if err != nil {
+			return err
+		}
+		if d.CloudTenantID != t.ID {
+			return store.ErrNotFound
+		}
+		if d.Kind != "custom" {
+			return errCloudConflict{"generated host names follow the tenant's cluster and can't be removed"}
+		}
+		if err := store.DeleteCloudTenantDomain(ctx, tx, d.ID); err != nil {
+			return err
+		}
+		if err := recordAudit(ctx, tx, "cloud.tenant.domain.delete", "cloud_tenant", t.ID,
+			map[string]any{"hostname": d.Hostname}); err != nil {
+			return err
+		}
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

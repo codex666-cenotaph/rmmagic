@@ -19,3 +19,4 @@ rmmserver
 deploy/rmmagic.env
 agent/packaging/.staging/
 .dev-releases/
+deploy/acme-dns/config.cfg

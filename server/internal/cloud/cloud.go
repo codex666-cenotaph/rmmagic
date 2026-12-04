@@ -68,6 +68,10 @@ const (
 	ActionUpgrade  = "upgrade"  // redeploy on the template's current version
 	ActionManifest = "manifest" // (re)write the tenant's manifest
 	ActionDiscover = "discover" // find stacks on a server's disk
+
+	// Cluster proxies, see proxy.go.
+	ActionProxySync   = "proxy_sync"  // proxy server: (re)start Caddy with a new config
+	ActionReconfigure = "reconfigure" // push new URLs/host names into a running stack
 )
 
 type actionSpec struct {
@@ -105,6 +109,9 @@ var actions = map[string]actionSpec{
 	ActionUpgrade:  {[]string{"provision.sh"}, 3600, 24 * time.Hour},
 	ActionManifest: {[]string{"manifest.sh"}, 120, time.Hour},
 	ActionDiscover: {[]string{"discover.sh"}, 300, time.Hour},
+
+	ActionProxySync:   {[]string{"proxy_sync.sh"}, 600, time.Hour},
+	ActionReconfigure: {[]string{"reconfigure.sh"}, 900, time.Hour},
 }
 
 // Script returns the full script body for an action: the shared prelude

@@ -201,6 +201,8 @@ export const ACTION_LABEL: Record<api.CloudTaskAction, string> = {
   snapshot_ls: "Browse snapshot",
   snapshot_find: "Search snapshot",
   file_restore: "Restore files",
+  proxy_sync: "Update cluster proxy",
+  reconfigure: "Update tenant addresses",
 };
 
 export function TaskStatusBadge({ status }: { status: api.JobStatus }) {

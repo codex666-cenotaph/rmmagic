@@ -35,7 +35,10 @@ export function ServerFormModal({
   const [publicHost, setPublicHost] = useState(server?.public_host ?? "");
   const [dataRoot, setDataRoot] = useState(server?.data_root ?? "");
   const [notes, setNotes] = useState(server?.notes ?? "");
+  const [clusterId, setClusterId] = useState(server?.cluster_id ?? "");
+  const [privateAddress, setPrivateAddress] = useState(server?.private_address ?? "");
   const [browsing, setBrowsing] = useState(false);
+  const clusters = useQuery({ queryKey: ["cloud-clusters"], queryFn: api.listCloudClusters });
 
   const candidates = useMemo(() => {
     const taken = new Set((servers.data?.servers ?? []).map((s) => s.device_id));
@@ -53,6 +56,8 @@ export function ServerFormModal({
         data_root: dataRoot.trim() || null,
         notes,
         tags: server?.tags ?? [],
+        cluster_id: clusterId,
+        private_address: privateAddress.trim(),
       };
       if (editing) {
         await api.updateCloudServer(server.id, body);
@@ -116,6 +121,35 @@ export function ServerFormModal({
               Nextcloud's trusted domain) and tenant links use it.
             </span>
           </label>
+          <label>
+            Cluster
+            <select value={clusterId} onChange={(e) => setClusterId(e.target.value)}>
+              <option value="">None (tenants on http://{publicHost || "server"}:&lt;port&gt;)</option>
+              {(clusters.data?.clusters ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} — *.{c.base_domain}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              In a <Link to="/cloud/clusters">cluster</Link>, the cluster's proxy serves this server's tenants on
+              https with their own host names and certificates.
+            </span>
+          </label>
+          {clusterId && (
+            <label>
+              Private address
+              <input
+                value={privateAddress}
+                onChange={(e) => setPrivateAddress(e.target.value)}
+                placeholder={publicHost || "10.0.0.10"}
+                className="mono"
+              />
+              <span className="hint">
+                Where the proxy reaches this server's tenant ports. Empty: the public host.
+              </span>
+            </label>
+          )}
           <label>
             Tenant data root
             <div style={{ display: "flex", gap: 8 }}>

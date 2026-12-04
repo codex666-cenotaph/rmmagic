@@ -136,6 +136,28 @@ policy in the tenant dialog's Backups tab or as the default for new
 tenants. Backups are encrypted restic snapshots taken by each server's
 agent; restore is in the same tab.
 
+**Clusters, https and customer domains:** tenant ports are normally only
+reachable on the local network (`http://<server>:<port>`). CloudManager →
+**Clusters** groups servers behind one public IP: a Caddy reverse proxy on
+the cluster's proxy server serves every tenant on
+`https://<tenant>.<base domain>` (and the customer's own domains) with
+automatic Let's Encrypt certificates.
+
+1. Pick a Linux server with Docker as proxy; forward ports 80 and 443 of
+   the public IP to it.
+2. DNS: `*.<base domain>` → the public IP (once).
+3. Clusters → **Add cluster** (public IP, base domain, proxy server), then
+   put the other servers in it (server → Edit; set a private address if the
+   proxy reaches them on another address).
+4. A customer's own domain: tenant dialog → **Domains**. They point the name
+   at the public IP (HTTP validation), or, with acme-dns configured, add a
+   one-time `_acme-challenge` CNAME so the certificate exists before the
+   switch (DNS validation; `deploy/acme-dns/config.cfg.example`,
+   `RMM_ACMEDNS_URL`).
+
+The proxy config is pushed automatically when servers, tenants or domains
+change, and running stacks are told their new addresses without a restart.
+
 See `docs/API.md` (CloudManager) for the API and security model.
 
 ### Agents installed before the sandbox fix (Linux)

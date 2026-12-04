@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
@@ -412,6 +413,134 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	// A built-in can be re-added from the shipped definition.
 	alpha.post(t, "/api/v1/cloud/templates", obj{"from_builtin": "nextcloud-eurooffice", "slug": "nc-copy",
 		"name": "Nextcloud copy"}, 201)
+
+	// --- clusters: one proxy, https host names ---
+	alpha.post(t, "/api/v1/cloud/clusters", obj{"name": "c1", "public_ip": "not-an-ip", "base_domain": "c.example.test"}, 400)
+	alpha.post(t, "/api/v1/cloud/clusters", obj{"name": "c1", "public_ip": "203.0.113.10", "base_domain": "*.bad"}, 400)
+	cluster := alpha.post(t, "/api/v1/cloud/clusters", obj{"name": "c1", "public_ip": "203.0.113.10",
+		"base_domain": "C.Example.Test", "proxy_server_id": serverID, "acme_email": "ops@example.test"}, 201)
+	clusterID := cluster["id"].(string)
+	alpha.post(t, "/api/v1/cloud/clusters", obj{"name": "c2", "public_ip": "203.0.113.11",
+		"base_domain": "c.example.test"}, 409) // base domain taken
+	if s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200); s["cluster_id"] != clusterID {
+		t.Fatalf("proxy server did not join its cluster: %v", s["cluster_id"])
+	}
+	// The proxy server gets the cluster's config: every tenant's generated names.
+	cmd, spec = nextCommand("proxy_sync")
+	if !strings.Contains(spec.Body, "PROXY_SYNC_OK") || spec.Parameters["CLUSTER_ID"] != clusterID {
+		t.Fatalf("proxy_sync task: %v", spec.Parameters)
+	}
+	hosts := " " + spec.Parameters["HOSTS"] + " "
+	if !strings.Contains(hosts, " acme.c.example.test ") || !strings.Contains(hosts, " acme-oo.c.example.test ") {
+		t.Fatalf("proxy hosts = %q", hosts)
+	}
+	caddyCfg, err := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_CONFIG_B64"])
+	if err != nil || !strings.Contains(string(caddyCfg), `"dial": "cloud.example.test:8100"`) ||
+		!strings.Contains(string(caddyCfg), `"email": "ops@example.test"`) {
+		t.Fatalf("caddy config: %v\n%s", err, caddyCfg)
+	}
+	reply(cmd, true, "==> Reloading the proxy\nCM:caddy_version=v2.10.0\nCM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
+	waitFor("proxy in sync", func() bool {
+		c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any)
+		return c["proxy_status"] == "in_sync" && c["caddy_version"] == "v2.10.0"
+	})
+	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200); d["url"] != "https://acme.c.example.test" {
+		t.Fatalf("tenant url in a cluster = %v", d["url"])
+	}
+	doms := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", 200)["domains"].([]any)
+	if len(doms) != 2 || doms[0].(map[string]any)["status"] != "active" || doms[0].(map[string]any)["kind"] != "generated" {
+		t.Fatalf("generated domains: %v", doms)
+	}
+	// Custom names: checked before they are served.
+	custom := alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", obj{"hostname": "Cloud.Acme.Invalid"}, 201)
+	if custom["status"] != "pending_dns" || custom["hostname"] != "cloud.acme.invalid" || custom["port_key"] != "NC_PORT" {
+		t.Fatalf("custom domain: %v", custom)
+	}
+	if dns := custom["dns"].([]any); len(dns) != 1 || dns[0].(map[string]any)["value"] != "203.0.113.10" ||
+		dns[0].(map[string]any)["type"] != "A" {
+		t.Fatalf("dns instructions: %v", custom["dns"])
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", obj{"hostname": "cloud.acme.invalid"}, 409)
+	alpha.post(t, "/api/v1/cloud/tenants/"+tn2["id"].(string)+"/domains", obj{"hostname": "cloud.acme.invalid"}, 409)
+	alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", obj{"hostname": "x.c.example.test"}, 400)
+	alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", obj{"hostname": "y.acme.invalid", "port_key": "DB_PORT"}, 400)
+	alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", obj{"hostname": "z.acme.invalid", "validation": "dns01"}, 409)
+	beta.get(t, "/api/v1/cloud/clusters/"+clusterID, 404)
+	beta.get(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", 404)
+	if n := len(beta.get(t, "/api/v1/cloud/clusters", 200)["clusters"].([]any)); n != 0 {
+		t.Fatalf("beta sees %d clusters", n)
+	}
+	// The customer's DNS is in place (as the worker's check would find).
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE cloud_tenant_domains SET status = 'verified' WHERE hostname = 'cloud.acme.invalid'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Next tick: the proxy serves the name, and the running stack learns
+	// its new addresses (without a redeploy; that needs the master key).
+	if wk.Box, err = secrets.NewBox(strings.Repeat("0badc0de", 8)); err != nil {
+		t.Fatal(err)
+	}
+	wk.Tick(ctx)
+	var sawSync, sawReconf bool
+	for i := 0; i < 6 && !(sawSync && sawReconf); i++ {
+		cmd, spec = nextCommand("proxy_sync / reconfigure")
+		switch {
+		case strings.Contains(spec.Body, "PROXY_SYNC_OK"):
+			sawSync = true
+			if !strings.Contains(" "+spec.Parameters["HOSTS"]+" ", " cloud.acme.invalid ") {
+				t.Fatalf("custom name not served: %q", spec.Parameters["HOSTS"])
+			}
+			reply(cmd, true, "CM:caddy_version=v2.10.0\nPROXY_SYNC_OK\n")
+		case strings.Contains(spec.Body, "RECONFIGURED_OK"):
+			sawReconf = true
+			p := spec.Parameters
+			if p["VAR_URL_NC_PORT"] != "https://cloud.acme.invalid" || p["VAR_URL_OO_PORT"] != "https://acme-oo.c.example.test" ||
+				p["VAR_PUBLIC_SCHEME"] != "https" || p["VAR_TRUSTED_PROXIES"] != "cloud.example.test" ||
+				!strings.Contains(p["VAR_PUBLIC_DOMAINS"], "cloud.acme.invalid") {
+				t.Fatalf("reconfigure params: %v", p)
+			}
+			reply(cmd, true, "CM:post_install=ok\nRECONFIGURED_OK\n")
+		case spec.Parameters["SPEC_B64"] != "" && spec.Parameters["COMPOSE_B64"] == "":
+			reply(cmd, true, "MANIFEST_OK\n") // the key also enables the manifest back-fill
+		default:
+			t.Fatalf("unexpected task with parameters %v", len(spec.Parameters))
+		}
+	}
+	if !sawSync || !sawReconf {
+		t.Fatalf("sync=%v reconfigure=%v", sawSync, sawReconf)
+	}
+	waitFor("custom name active", func() bool {
+		for _, d := range alpha.get(t, "/api/v1/cloud/tenants/"+tenantID+"/domains", 200)["domains"].([]any) {
+			if m := d.(map[string]any); m["hostname"] == "cloud.acme.invalid" {
+				return m["status"] == "active"
+			}
+		}
+		return false
+	})
+	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200); d["url"] != "https://cloud.acme.invalid" {
+		t.Fatalf("tenant url with a custom name = %v", d["url"])
+	}
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+tenantID+"/domains/"+doms[0].(map[string]any)["id"].(string), nil, 409)
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+tenantID+"/domains/"+custom["id"].(string), nil, 200)
+	cmd, spec = nextCommand("proxy_sync after removing a name")
+	if strings.Contains(spec.Parameters["HOSTS"], "cloud.acme.invalid") {
+		t.Fatalf("removed name still served: %q", spec.Parameters["HOSTS"])
+	}
+	reply(cmd, true, "PROXY_SYNC_OK\n")
+	// Leaving the cluster: no generated names any more, the proxy empties.
+	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID, nil, 409) // still has servers
+	alpha.req(t, "PATCH", "/api/v1/cloud/servers/"+serverID, obj{"cluster_id": ""}, 200)
+	cmd, spec = nextCommand("proxy_sync after leaving")
+	if spec.Parameters["HOSTS"] != "" {
+		t.Fatalf("hosts after leaving = %q", spec.Parameters["HOSTS"])
+	}
+	reply(cmd, true, "PROXY_SYNC_OK\n")
+	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200); d["url"] != "http://cloud.example.test:8100" {
+		t.Fatalf("tenant url after leaving = %v", d["url"])
+	}
+	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID, nil, 200)
 
 	// --- cross-tenant isolation ---
 	beta.get(t, "/api/v1/cloud/servers/"+serverID, 404)

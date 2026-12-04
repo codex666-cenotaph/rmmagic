@@ -1,0 +1,59 @@
+# Wait for Nextcloud to finish installing, then wire Euro-Office into it.
+# Runs in the tenant folder after `docker compose up`; every template
+# variable, port and generated secret is in the environment.
+NC="docker compose exec -T -u www-data nextcloud php occ"
+echo "==> Waiting for Nextcloud to finish installing"
+ready=0
+for _ in $(seq 1 120); do
+	if $NC status --output=json 2>/dev/null | grep -q '"installed":true'; then ready=1; break; fi
+	sleep 5
+done
+if [ "$ready" != 1 ]; then
+	echo "WARNING: Nextcloud did not report installed within 10 minutes; skipping Euro-Office wiring"
+	exit 1
+fi
+
+echo "==> Configuring Nextcloud"
+fail=0
+# Trusted domains: every address users may reach this server by - the
+# configured public host, the server's own host names and its IPv4
+# addresses - so opening Nextcloud by IP or short name doesn't hit
+# "Access through untrusted domain". Rewritten on every (re)deploy.
+# "nextcloud" is how the document server reaches Nextcloud internally.
+domains="localhost nextcloud $PUBLIC_HOST $(hostname 2>/dev/null) $(hostname -f 2>/dev/null)"
+for ip in $(hostname -I 2>/dev/null); do
+	case "$ip" in *:*) ;; *) domains="$domains $ip" ;; esac  # IPv4 only
+done
+$NC config:system:delete trusted_domains >/dev/null 2>&1 || true
+i=0
+for d in $(printf '%s\n' $domains | awk 'NF && !seen[$0]++'); do
+	$NC config:system:set trusted_domains "$i" --value="$d" >/dev/null || fail=1
+	i=$((i + 1))
+done
+echo "Trusted domains: $(printf '%s\n' $domains | awk 'NF && !seen[$0]++' | paste -sd' ')"
+$NC config:system:set overwrite.cli.url --value="http://$PUBLIC_HOST:$NC_PORT" || fail=1
+$NC user:setting admin settings email "$ADMIN_EMAIL" || true
+if $NC app:enable onlyoffice 2>/dev/null; then
+	echo "onlyoffice app enabled"
+elif $NC app:install onlyoffice 2>&1; then
+	echo "onlyoffice app installed from store"
+else
+	echo "WARNING: could not enable or install the onlyoffice app"
+	fail=1
+fi
+# jwt_header must match JWT_HEADER on the Euro-Office container.
+# Browsers load the editor from the public URL; server-to-server traffic
+# stays on the stack's Docker network (service names), so it doesn't
+# depend on the server resolving or reaching its own public address.
+$NC config:app:set onlyoffice DocumentServerUrl --value="http://$PUBLIC_HOST:$OO_PORT/" || fail=1
+$NC config:app:set onlyoffice DocumentServerInternalUrl --value="http://onlyoffice/" || fail=1
+$NC config:app:set onlyoffice StorageUrl --value="http://nextcloud/" || fail=1
+$NC config:app:set onlyoffice jwt_secret --value="$JWT_SECRET" >/dev/null || fail=1
+$NC config:app:set onlyoffice jwt_header --value=Authorization || fail=1
+$NC config:app:set onlyoffice sameTab --value=true || true
+$NC config:app:set onlyoffice enableSharing --value=true || true
+if [ "$fail" != 0 ]; then
+	echo "WARNING: some Nextcloud / Euro-Office settings could not be applied"
+	exit 1
+fi
+echo "Euro-Office integrated into Nextcloud."

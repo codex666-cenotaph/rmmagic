@@ -248,6 +248,17 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Pattern: "/api/v1/cloud/templates/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTemplate},
 		{Method: "GET", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudRead, Handler: s.handleGetCloudSettings},
 		{Method: "PUT", Pattern: "/api/v1/cloud/settings", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudSettings},
+		// Clusters (shared proxy + public IP) and tenant host names.
+		{Method: "GET", Pattern: "/api/v1/cloud/clusters", Perm: auth.PermCloudRead, Handler: s.handleListCloudClusters},
+		{Method: "POST", Pattern: "/api/v1/cloud/clusters", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudCluster},
+		{Method: "GET", Pattern: "/api/v1/cloud/clusters/{id}", Perm: auth.PermCloudRead, Handler: s.handleGetCloudCluster},
+		{Method: "PATCH", Pattern: "/api/v1/cloud/clusters/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudCluster},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/clusters/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudCluster},
+		{Method: "POST", Pattern: "/api/v1/cloud/clusters/{id}/sync", Perm: auth.PermCloudManage, Handler: s.handleSyncCloudCluster},
+		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/domains", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenantDomains},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/domains", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudTenantDomain},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/domains/{domainId}/verify", Perm: auth.PermCloudManage, Handler: s.handleVerifyCloudTenantDomain},
+		{Method: "DELETE", Pattern: "/api/v1/cloud/tenants/{id}/domains/{domainId}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudTenantDomain},
 		// Moving / copying tenants between servers.
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations", Perm: auth.PermCloudManage, Handler: s.handleCreateCloudMigrations},
 		{Method: "POST", Pattern: "/api/v1/cloud/migrations/preflight", Perm: auth.PermCloudManage, Handler: s.handlePreflightCloudMigrations},

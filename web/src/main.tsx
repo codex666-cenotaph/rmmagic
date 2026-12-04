@@ -31,6 +31,7 @@ import { PoliciesPage } from "./pages/PoliciesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
 import { CloudServersPage } from "./pages/cloud/CloudServersPage";
+import { CloudClustersPage } from "./pages/cloud/CloudClustersPage";
 import { CloudServerDetailPage } from "./pages/cloud/CloudServerDetailPage";
 import { CloudTenantsPage } from "./pages/cloud/CloudTenantsPage";
 import { CloudMigrationsPage } from "./pages/cloud/CloudMigrationsPage";
@@ -91,6 +92,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/cloud" element={<CloudDashboardPage />} />
               <Route path="/cloud/servers" element={<CloudServersPage />} />
               <Route path="/cloud/servers/:id" element={<CloudServerDetailPage />} />
+              <Route path="/cloud/clusters" element={<CloudClustersPage />} />
               <Route path="/cloud/tenants" element={<CloudTenantsPage />} />
               <Route path="/cloud/migrations" element={<CloudMigrationsPage />} />
               <Route path="/cloud/templates" element={<CloudTemplatesPage />} />

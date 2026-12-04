@@ -96,6 +96,19 @@ export function CloudServerDetailPage() {
             <Meta label="RMM device" value={<Link to={`/devices/${s.device_id}`}>{s.hostname}</Link>} />
             <Meta label="Customer / site" value={`${s.customer_name} / ${s.site_name}`} />
             <Meta label="Public host" value={s.public_host} mono />
+            <Meta
+              label="Cluster"
+              value={
+                s.cluster_id ? (
+                  <Link to="/cloud/clusters">
+                    {s.cluster_name}
+                    {s.private_address ? ` · via ${s.private_address}` : ""}
+                  </Link>
+                ) : (
+                  "—"
+                )
+              }
+            />
             <Meta label="Data root" value={s.effective_data_root} mono />
             <Meta label="Operating system" value={s.os_info ?? "—"} />
             <Meta label="Kernel" value={s.kernel ?? "—"} mono />

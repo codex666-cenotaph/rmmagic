@@ -1526,6 +1526,11 @@ export interface CloudServer {
   site_name: string;
   customer_name: string;
   tenant_count: number;
+  /** Cluster (shared proxy + public IP) the server belongs to. */
+  cluster_id: string | null;
+  cluster_name: string | null;
+  /** Address the cluster's proxy reaches this server at ("" = public_host). */
+  private_address: string;
   created_at: string;
 }
 
@@ -1536,6 +1541,9 @@ export interface CloudServerBody {
   data_root: string | null;
   notes: string;
   tags: string[];
+  /** Omit to keep; "" removes the server from its cluster. */
+  cluster_id?: string;
+  private_address?: string;
 }
 
 export type CloudTenantStatus =
@@ -1632,6 +1640,8 @@ export interface CloudTemplatePort {
   base: number;
   public?: boolean;
   health_path?: string;
+  /** Label in generated host names: <tenant>-<subdomain>.<cluster domain>. */
+  subdomain?: string;
 }
 
 export interface CloudTemplateDef {
@@ -1696,7 +1706,9 @@ export type CloudTaskAction =
   | "discover"
   | "snapshot_ls"
   | "snapshot_find"
-  | "file_restore";
+  | "file_restore"
+  | "proxy_sync"
+  | "reconfigure";
 
 export interface CloudTask {
   id: string;
@@ -2163,3 +2175,95 @@ export const importCloudStacks = (id: string, taskId: string, folders: string[])
     task_id: taskId,
     folders,
   });
+
+// --- Cloud clusters & tenant domains ---
+// A cluster groups servers behind one public IP and a Caddy reverse proxy
+// that serves tenants on https://<host name> with Let's Encrypt
+// certificates.
+
+export type CloudProxyStatus = "in_sync" | "pending" | "error" | "no_proxy";
+
+export interface CloudCluster {
+  id: string;
+  name: string;
+  public_ip: string;
+  base_domain: string;
+  proxy_server_id: string | null;
+  proxy_server_name: string | null;
+  default_backup_policy_id: string | null;
+  acme_email: string;
+  /** ACME directory; "" = Let's Encrypt production. */
+  acme_ca: string;
+  notes: string;
+  server_count: number;
+  proxy_status: CloudProxyStatus;
+  proxy_error: string | null;
+  applied_at: string | null;
+  sync_at: string | null;
+  caddy_version: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudClusterBody {
+  name: string;
+  public_ip: string;
+  base_domain: string;
+  proxy_server_id: string | null;
+  default_backup_policy_id: string | null;
+  acme_email: string;
+  acme_ca: string;
+  notes: string;
+}
+
+export interface CloudDNSInstruction {
+  name: string;
+  type: string;
+  value: string;
+  note?: string;
+}
+
+export type CloudDomainStatus = "pending_dns" | "verified" | "active";
+
+export interface CloudDomain {
+  id: string;
+  port_key: string;
+  hostname: string;
+  url: string;
+  kind: "generated" | "custom";
+  validation: "http01" | "dns01";
+  status: CloudDomainStatus;
+  last_checked_at: string | null;
+  last_error: string | null;
+  verified_at: string | null;
+  active_at: string | null;
+  dns: CloudDNSInstruction[];
+  created_at: string;
+}
+
+export const listCloudClusters = () =>
+  request<{ clusters: CloudCluster[]; dns01_available: boolean }>("GET", "/cloud/clusters");
+export const getCloudCluster = (id: string) =>
+  request<{ cluster: CloudCluster; servers: CloudServer[] }>("GET", `/cloud/clusters/${id}`);
+export const createCloudCluster = (body: CloudClusterBody) =>
+  request<{ id: string }>("POST", "/cloud/clusters", body);
+export const updateCloudCluster = (id: string, body: CloudClusterBody) =>
+  request<{ ok: true }>("PATCH", `/cloud/clusters/${id}`, body);
+export const deleteCloudCluster = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/clusters/${id}`);
+export const syncCloudCluster = (id: string) =>
+  request<{ task_ids: string[] }>("POST", `/cloud/clusters/${id}/sync`, {});
+
+export const listCloudTenantDomains = (id: string) =>
+  request<{ domains: CloudDomain[]; cluster: CloudCluster | null; dns01_available: boolean }>(
+    "GET",
+    `/cloud/tenants/${id}/domains`,
+  );
+export const addCloudTenantDomain = (
+  id: string,
+  body: { hostname: string; port_key?: string; validation: "http01" | "dns01" },
+) => request<CloudDomain>("POST", `/cloud/tenants/${id}/domains`, body);
+export const verifyCloudTenantDomain = (id: string, domainId: string) =>
+  request<CloudDomain>("POST", `/cloud/tenants/${id}/domains/${domainId}/verify`, {});
+export const deleteCloudTenantDomain = (id: string, domainId: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/tenants/${id}/domains/${domainId}`);

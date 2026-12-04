@@ -1,0 +1,361 @@
+package cloud
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+)
+
+func builtinSpec(t *testing.T) TemplateSpec {
+	t.Helper()
+	b, ok := BuiltinByKey(BuiltinNextcloud)
+	if !ok {
+		t.Fatal("built-in template missing")
+	}
+	return b.TemplateSpec
+}
+
+func TestNormalizeHostname(t *testing.T) {
+	for in, want := range map[string]string{
+		"Cloud.Example.COM.": "cloud.example.com",
+		" a-b.example.nl ":   "a-b.example.nl",
+	} {
+		got, err := NormalizeHostname(in)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "localhost", "*.example.com", "-a.example.com", "a..b", "10.0.0.1", "a_b.example.com"} {
+		if _, err := NormalizeHostname(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestGeneratedHostnames(t *testing.T) {
+	got := GeneratedHostnames("acme", builtinSpec(t), "cloud.msp.nl")
+	want := map[string]string{"NC_PORT": "acme.cloud.msp.nl", "OO_PORT": "acme-oo.cloud.msp.nl"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	spec := builtinSpec(t)
+	spec.Ports = append([]TemplatePort{}, spec.Ports...)
+	spec.Ports[1].Subdomain = "office"
+	if h := GeneratedHostnames("acme", spec, "c.nl")["OO_PORT"]; h != "acme-office.c.nl" {
+		t.Errorf("subdomain override: %q", h)
+	}
+	if len(GeneratedHostnames("acme", spec, "")) != 0 {
+		t.Error("no base domain must give no names")
+	}
+}
+
+func TestClusterAccess(t *testing.T) {
+	spec := builtinSpec(t)
+	cl := store.CloudCluster{ID: uuid.New(), BaseDomain: "cloud.msp.nl", PublicIP: "203.0.113.10"}
+	proxy := store.CloudServer{PublicHost: "proxy01", PrivateAddress: "10.0.0.2"}
+	srv := store.CloudServer{PublicHost: "node01.lan"}
+	now := time.Now()
+	custom := []store.CloudTenantDomain{
+		{Hostname: "cloud.klant.nl", PortKey: "NC_PORT", Kind: "custom", Status: "verified", CreatedAt: now},
+		{Hostname: "later.klant.nl", PortKey: "NC_PORT", Kind: "custom", Status: "verified", CreatedAt: now.Add(time.Hour)},
+		{Hostname: "pending.klant.nl", PortKey: "OO_PORT", Kind: "custom", Status: "pending_dns", CreatedAt: now},
+	}
+	a := ClusterAccess(cl, &proxy, srv, "acme", spec, custom)
+	if a.Scheme != "https" || a.PrimaryURL != "https://cloud.klant.nl" {
+		t.Fatalf("access = %+v", a)
+	}
+	if a.URLs["OO_PORT"] != "https://acme-oo.cloud.msp.nl" {
+		t.Errorf("OO url %q", a.URLs["OO_PORT"])
+	}
+	if _, ok := a.URLs["DB_PORT"]; ok {
+		t.Error("private port got a URL")
+	}
+	doms := strings.Join(a.Domains, " ")
+	for _, want := range []string{"acme.cloud.msp.nl", "acme-oo.cloud.msp.nl", "cloud.klant.nl", "later.klant.nl", "node01.lan"} {
+		if !strings.Contains(doms, want) {
+			t.Errorf("domains %q lack %s", doms, want)
+		}
+	}
+	if strings.Contains(doms, "pending.klant.nl") {
+		t.Error("unverified name is trusted")
+	}
+	if strings.Join(a.TrustedProxies, " ") != "10.0.0.2" {
+		t.Errorf("proxies %v", a.TrustedProxies)
+	}
+	p := a.Params()
+	if p["VAR_URL_NC_PORT"] != "https://cloud.klant.nl" || p["VAR_PUBLIC_SCHEME"] != "https" || p["ACCESS_HASH"] == "" {
+		t.Errorf("params %v", p)
+	}
+	// Same input, same hash; a new name changes it.
+	if ClusterAccess(cl, &proxy, srv, "acme", spec, custom).Hash() != a.Hash() {
+		t.Error("hash not stable")
+	}
+	if ClusterAccess(cl, &proxy, srv, "acme", spec, custom[:1]).Hash() == a.Hash() {
+		t.Error("hash ignores host names")
+	}
+
+	d := DirectAccess(store.CloudServer{PublicHost: "cloud01"}, spec, map[string]int{"NC_PORT": 8100, "OO_PORT": 8200})
+	if d.PrimaryURL != "http://cloud01:8100" || d.URLs["OO_PORT"] != "http://cloud01:8200" {
+		t.Errorf("direct %+v", d)
+	}
+}
+
+func TestBuildCaddyConfig(t *testing.T) {
+	cl := store.CloudCluster{ACMEEmail: "ops@msp.nl", ACMECA: "https://acme-staging-v02.api.letsencrypt.org/directory"}
+	routes := []ProxyRoute{
+		{Hostname: "acme.cloud.msp.nl", Upstream: "10.0.0.5:8100"},
+		{Hostname: "cloud.klant.nl", Upstream: "10.0.0.5:8100", ACMEDNS: &ACMEDNSAccount{
+			Username: "u", Password: "p", Subdomain: "s", FullDomain: "s.acme.msp.nl", ServerURL: "https://acme.msp.nl"}},
+	}
+	raw, err := BuildCaddyConfig(cl, routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := BuildCaddyConfig(cl, routes)
+	if string(raw) != string(again) || ConfigHash(raw) != ConfigHash(again) {
+		t.Fatal("config not deterministic")
+	}
+	var cfg struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Listen []string `json:"listen"`
+					Routes []struct {
+						Match []struct {
+							Host []string `json:"host"`
+						} `json:"match"`
+						Handle []struct {
+							Handler   string `json:"handler"`
+							Upstreams []struct {
+								Dial string `json:"dial"`
+							} `json:"upstreams"`
+						} `json:"handle"`
+					} `json:"routes"`
+					AutoHTTPS any `json:"automatic_https"`
+				} `json:"servers"`
+			} `json:"http"`
+			TLS struct {
+				Automation struct {
+					Policies []struct {
+						Subjects []string `json:"subjects"`
+						Issuers  []struct {
+							Module     string `json:"module"`
+							Email      string `json:"email"`
+							CA         string `json:"ca"`
+							Challenges *struct {
+								DNS struct {
+									Provider map[string]string `json:"provider"`
+								} `json:"dns"`
+							} `json:"challenges"`
+						} `json:"issuers"`
+					} `json:"policies"`
+				} `json:"automation"`
+			} `json:"tls"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := cfg.Apps.HTTP.Servers["tenants"]
+	if len(srv.Routes) != 2 || srv.Routes[1].Match[0].Host[0] != "cloud.klant.nl" ||
+		srv.Routes[0].Handle[0].Handler != "reverse_proxy" || srv.Routes[0].Handle[0].Upstreams[0].Dial != "10.0.0.5:8100" {
+		t.Fatalf("routes: %s", raw)
+	}
+	if srv.AutoHTTPS != nil {
+		t.Error("automatic https disabled with routes present")
+	}
+	pol := cfg.Apps.TLS.Automation.Policies
+	if len(pol) != 2 || pol[0].Subjects[0] != "cloud.klant.nl" || pol[0].Issuers[0].Challenges == nil {
+		t.Fatalf("policies: %s", raw)
+	}
+	prov := pol[0].Issuers[0].Challenges.DNS.Provider
+	if prov["name"] != "acmedns" || prov["username"] != "u" || prov["server_url"] != "https://acme.msp.nl" {
+		t.Errorf("dns provider %v", prov)
+	}
+	if def := pol[1]; len(def.Subjects) != 0 || def.Issuers[0].Email != "ops@msp.nl" || def.Issuers[0].CA != cl.ACMECA {
+		t.Errorf("default policy %+v", def)
+	}
+
+	empty, _ := BuildCaddyConfig(cl, nil)
+	if !strings.Contains(string(empty), `"automatic_https"`) {
+		t.Errorf("empty config should disable automatic https:\n%s", empty)
+	}
+}
+
+type fakeResolver struct {
+	hosts  map[string][]string
+	cnames map[string]string
+}
+
+func (f fakeResolver) LookupHost(_ context.Context, h string) ([]string, error) {
+	if a, ok := f.hosts[h]; ok {
+		return a, nil
+	}
+	return nil, errors.New("no such host")
+}
+
+func (f fakeResolver) LookupCNAME(_ context.Context, h string) (string, error) {
+	if c, ok := f.cnames[h]; ok {
+		return c, nil
+	}
+	return "", errors.New("no such host")
+}
+
+func TestVerifyDomain(t *testing.T) {
+	r := fakeResolver{
+		hosts: map[string][]string{
+			"ok.klant.nl":    {"203.0.113.10"},
+			"mixed.klant.nl": {"203.0.113.10", "2001:db8::1"},
+			"other.klant.nl": {"198.51.100.1"},
+		},
+		cnames: map[string]string{"_acme-challenge.dns.klant.nl": "abc.acme.msp.nl."},
+	}
+	target := "abc.acme.msp.nl"
+	cases := []struct {
+		d  store.CloudTenantDomain
+		ok bool
+	}{
+		{store.CloudTenantDomain{Hostname: "ok.klant.nl", Validation: "http01"}, true},
+		{store.CloudTenantDomain{Hostname: "mixed.klant.nl", Validation: "http01"}, false},
+		{store.CloudTenantDomain{Hostname: "other.klant.nl", Validation: "http01"}, false},
+		{store.CloudTenantDomain{Hostname: "missing.klant.nl", Validation: "http01"}, false},
+		{store.CloudTenantDomain{Hostname: "dns.klant.nl", Validation: "dns01", ACMEDNSTarget: &target}, true},
+		{store.CloudTenantDomain{Hostname: "ok.klant.nl", Validation: "dns01", ACMEDNSTarget: &target}, false},
+	}
+	for _, c := range cases {
+		err := VerifyDomain(context.Background(), r, c.d, "203.0.113.10")
+		if (err == nil) != c.ok {
+			t.Errorf("%s/%s: err = %v", c.d.Hostname, c.d.Validation, err)
+		}
+	}
+}
+
+// TestReconfigureBuiltin: a deployed stack learns its cluster addresses
+// without a restart: .env gets the https URLs and the post-install hook
+// points Nextcloud and Euro-Office at them, trusting the proxy.
+func TestReconfigureBuiltin(t *testing.T) {
+	log := fakeDocker(t)
+	path := filepath.Join(t.TempDir(), "acme")
+	params := builtinParams(t, path)
+	if out, err := runScript(t, ActionProvision, params); err != nil {
+		t.Fatalf("provision: %v\n%s", err, out)
+	}
+	_ = os.Truncate(log, 0)
+
+	spec := builtinSpec(t)
+	cl := store.CloudCluster{BaseDomain: "cloud.msp.nl", PublicIP: "203.0.113.10"}
+	proxy := store.CloudServer{PrivateAddress: "10.0.0.2"}
+	SetAccessParams(params, ClusterAccess(cl, &proxy, store.CloudServer{PublicHost: "cloud01.example.nl"}, "acme", spec, nil))
+	out, err := runScript(t, ActionReconfigure, params)
+	if err != nil || !strings.Contains(out, "RECONFIGURED_OK") {
+		t.Fatalf("reconfigure: %v\n%s", err, out)
+	}
+	calls, _ := os.ReadFile(log)
+	for _, want := range []string{
+		"overwrite.cli.url --value=https://acme.cloud.msp.nl",
+		"DocumentServerUrl --value=https://acme-oo.cloud.msp.nl/",
+		"overwriteprotocol --value=https",
+		"trusted_proxies 0 --value=10.0.0.2",
+		"--value=acme-oo.cloud.msp.nl",
+	} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("missing occ call %q\n%s", want, calls)
+		}
+	}
+	for _, never := range []string{"compose up", "compose down", "compose pull"} {
+		if strings.Contains(string(calls), never) {
+			t.Errorf("reconfigure ran %q", never)
+		}
+	}
+	env, _ := os.ReadFile(filepath.Join(path, ".env"))
+	for _, want := range []string{"URL_NC_PORT='https://acme.cloud.msp.nl'", "PUBLIC_SCHEME='https'", "NC_PORT='8100'"} {
+		if !strings.Contains(string(env), want) {
+			t.Errorf(".env missing %s\n%s", want, env)
+		}
+	}
+}
+
+// TestProxySyncScript runs proxy_sync against a fake docker: the config
+// is validated before it is installed, then the proxy is started.
+func TestProxySyncScript(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "docker.log")
+	stub := `#!/bin/sh
+echo "$*" >> "` + log + `"
+case "$*" in
+  *"caddy validate"*) [ -n "${FAIL_VALIDATE:-}" ] && { echo "bad config"; exit 1; }; exit 0 ;;
+  *"{{.State.Running}}"*) [ -f "` + bin + `/started" ] && echo true || exit 1; exit 0 ;;
+  *"{{.RestartCount}}"*) echo 0; exit 0 ;;
+  "run -d"*) touch "` + bin + `/started"; echo cid; exit 0 ;;
+  *"caddy version"*) echo "v2.10.0 h1:abc"; exit 0 ;;
+  *"{{.Image}}"*) exit 1 ;;
+  *"{{.Id}}"*) echo sha256:img; exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("CM_RW_PROBE", filepath.Join(t.TempDir(), "probe"))
+	dir := filepath.Join(t.TempDir(), "proxy")
+	t.Setenv("CM_PROXY_DIR", dir)
+	cfg, _ := BuildCaddyConfig(store.CloudCluster{}, []ProxyRoute{{Hostname: "a.b.nl", Upstream: "10.0.0.1:8100"}})
+	params := ProxySyncParams(store.CloudCluster{ID: uuid.New()}, cfg, []ProxyRoute{{Hostname: "a.b.nl"}})
+
+	t.Setenv("FAIL_VALIDATE", "1")
+	if out, err := runScript(t, ActionProxySync, params); err == nil || !strings.Contains(out, "does not validate") {
+		t.Fatalf("invalid config accepted: %v\n%s", err, out)
+	}
+	t.Setenv("FAIL_VALIDATE", "")
+	out, err := runScript(t, ActionProxySync, params)
+	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") {
+		t.Fatalf("proxy_sync: %v\n%s", err, out)
+	}
+	kvs := ParseOutput(out)
+	if v, _ := firstValue(kvs, "caddy_version"); v != "v2.10.0" {
+		t.Errorf("caddy_version %q", v)
+	}
+	if v, _ := firstValue(kvs, "config_hash"); v != params["CONFIG_HASH"] {
+		t.Errorf("config_hash %q", v)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "etc", "caddy.json"))
+	want, _ := base64.StdEncoding.DecodeString(params["SECRET_CONFIG_B64"])
+	if string(got) != string(want) {
+		t.Error("installed config differs")
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(calls), "--network host") {
+		t.Errorf("proxy not started on the host network:\n%s", calls)
+	}
+}
+
+func TestSupersededHooks(t *testing.T) {
+	old := supersededHooks("nextcloud-eurooffice", "post-install")
+	if len(old) != 1 || old[0] == "" {
+		t.Fatalf("want one superseded hook, got %d", len(old))
+	}
+	for _, b := range Builtins() {
+		if b.Key == "nextcloud-eurooffice" && b.PostInstall == old[0] {
+			t.Fatal("current hook equals the superseded one")
+		}
+	}
+	if len(supersededHooks("nextcloud-eurooffice", "pre-upgrade")) != 0 {
+		t.Fatal("unexpected superseded hooks")
+	}
+}

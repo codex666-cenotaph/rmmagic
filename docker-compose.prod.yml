@@ -59,6 +59,12 @@ services:
       # them as releases on startup (see server/Dockerfile). deploy.sh
       # generates it; must match the key the bundled agents were built to trust.
       RMM_UPDATE_SIGNING_KEY: ${RMM_UPDATE_SIGNING_KEY:-}
+      # CloudManager cluster proxies: the Caddy image run on proxy servers,
+      # and the acme-dns API for DNS-01 validation of customer domains
+      # (optional; see the acme-dns service below).
+      RMM_CADDY_IMAGE: ${RMM_CADDY_IMAGE:-ghcr.io/codex666-cenotaph/rmmagic/caddy:latest}
+      RMM_ACMEDNS_URL: ${RMM_ACMEDNS_URL:-}
+      RMM_ACMEDNS_PROXY_URL: ${RMM_ACMEDNS_PROXY_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -82,6 +88,23 @@ services:
       server:
         condition: service_healthy
 
+  # Optional (profile "acmedns"): authoritative DNS for the _acme-challenge
+  # names customers delegate to us. Needs deploy/acme-dns/config.cfg
+  # (from config.cfg.example) and an NS delegation; ports 53 and 8443 must
+  # be reachable from the internet.
+  acme-dns:
+    image: joohoi/acme-dns:latest
+    profiles: ["acmedns"]
+    restart: unless-stopped
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "8443:8443"
+    volumes:
+      - ./deploy/acme-dns/config.cfg:/etc/acme-dns/config.cfg:ro
+      - acmedns:/var/lib/acme-dns
+
 volumes:
   pgdata:
   miniodata:
+  acmedns:

@@ -68,6 +68,10 @@ type TemplatePort struct {
 	// HealthPath, when set, is fetched over http://127.0.0.1:<port> by
 	// the health sweep; a 200 counts as up.
 	HealthPath string `json:"health_path,omitempty"`
+	// Subdomain names a public port that is not the primary one in its
+	// generated host name, <tenant>-<subdomain>.<cluster domain> (default:
+	// the key in lower case without _PORT, e.g. OO_PORT → oo).
+	Subdomain string `json:"subdomain,omitempty"`
 }
 
 // TemplateSpec is the deployable part of a template. A tenant keeps the
@@ -150,6 +154,8 @@ var (
 	KeyRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,39}$`)
 	DataDirRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	HealthRe  = regexp.MustCompile(`^/[A-Za-z0-9._~/?&=%+-]*$`)
+	// One DNS label, at most 20 characters.
+	SubdomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$`)
 )
 
 const (
@@ -172,10 +178,12 @@ var reservedKeys = map[string]bool{
 	"PWD": true, "OLDPWD": true, "LANG": true, "TERM": true, "HOSTNAME": true, "UID": true,
 	"EUID": true, "PPID": true, "OP": true, "TMPDIR": true, "HOOK": true, "P": true,
 	"DEBIAN_FRONTEND": true, "ENV_SECRETS": true, "DATA_DIRS": true,
+	// how users reach the tenant, see TenantAccess
+	"PUBLIC_URL": true, "PUBLIC_DOMAINS": true, "TRUSTED_PROXIES": true, "PUBLIC_SCHEME": true,
 }
 
 var reservedPrefixes = []string{"RMM_", "CM_", "COMPOSE_", "DOCKER_", "BASH", "LC_", "LD_",
-	"SECRET_", "VAR_", "SYSTEMD_"}
+	"SECRET_", "VAR_", "SYSTEMD_", "URL_"}
 
 func reservedKey(k string) bool {
 	if reservedKeys[k] {
@@ -298,6 +306,10 @@ func (s *TemplateSpec) Validate() error {
 		}
 		if p.Base < 1024 || p.Base > 65000 {
 			return fmt.Errorf("port %s: base must be between 1024 and 65000", p.Key)
+		}
+		p.Subdomain = strings.ToLower(strings.TrimSpace(p.Subdomain))
+		if p.Subdomain != "" && !SubdomainRe.MatchString(p.Subdomain) {
+			return fmt.Errorf("port %s: subdomain must be lower-case letters, digits and dashes", p.Key)
 		}
 		if p.HealthPath != "" && !HealthRe.MatchString(p.HealthPath) {
 			return fmt.Errorf("port %s: health path must start with / (letters, digits, ./_-~?&=%%+)", p.Key)
@@ -500,6 +512,19 @@ func (s TemplateSpec) clone() TemplateSpec {
 	s.BackupExcludes = append([]string{}, s.BackupExcludes...)
 	s.FreezeFirst = append([]string{}, s.FreezeFirst...)
 	return s
+}
+
+// supersededHooks are earlier shipped versions of a built-in's hook
+// (templates/<key>/superseded/<hook>-<n>.sh).
+func supersededHooks(key, hook string) []string {
+	files, _ := fs.Glob(templateFS, path.Join("templates", key, "superseded", hook+"-*.sh"))
+	var out []string
+	for _, f := range files {
+		if raw, err := templateFS.ReadFile(f); err == nil {
+			out = append(out, string(raw))
+		}
+	}
+	return out
 }
 
 // Each built-in is a folder under templates/: template.json (metadata,

@@ -188,6 +188,10 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		result = snapshotFindResult(t, ok, kvs, out)
 	case ActionFileRestore:
 		result, err = applyFileRestore(ctx, tx, t, ok, kvs, out)
+	case ActionProxySync:
+		result, err = applyProxySync(ctx, tx, t, ok, kvs, out)
+	case ActionReconfigure:
+		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
 	default:
 		if isMigrationAction(t.Action) {
 			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)
@@ -195,6 +199,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 	}
 	if err != nil {
 		return nil, err
+	}
+	switch t.Action {
+	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionReconfigure:
+		if err := recordAccess(ctx, tx, t, ok); err != nil {
+			return nil, err
+		}
 	}
 	switch t.Action {
 	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionManifest:
