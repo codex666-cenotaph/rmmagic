@@ -299,9 +299,10 @@ glob_escape() { local s="$1"; s=${s//\[/\\[}; s=${s//\*/\\*}; s=${s//\?/\\?}; pr
 # run_hook DIR NAME B64: run a template hook (base64 bash) as root in the
 # tenant folder. Its environment: the stack's .env (ports, variables,
 # images; secrets marked "in .env"), TENANT, DATA_PATH and, for deploy
-# hooks (HOOK_SECRETS=1), every SECRET_<KEY> as <KEY>. Its output can't
-# forge result lines. Returns the hook's exit status (0 when there is no
-# hook).
+# hooks (HOOK_SECRETS=1), every template SECRET_<KEY> as <KEY>. The
+# backup destination's credentials (restic password, S3 keys, SSH key)
+# never reach a hook, whatever task runs it. Its output can't forge result
+# lines. Returns the hook's exit status (0 when there is no hook).
 run_hook() {
 	local dir="$1" name="$2" b64="$3" f rc
 	[ -n "$b64" ] || return 0
@@ -311,13 +312,20 @@ run_hook() {
 	echo "==> Running the $name hook"
 	(
 		cd "$dir" || exit 1
+		# restic_setup's environment stays with restic (a stack's own .env
+		# may still set AWS_* for the app, e.g. S3 object storage).
+		unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_REGION \
+			RESTIC_PASSWORD_FILE RESTIC_PASSWORD RESTIC_REPOSITORY RESTIC_CACHE_DIR RESTIC_TMP RESTIC_OPTS
 		if [ -f .env ]; then set -a; . ./.env 2>/dev/null; set +a; fi
 		export TENANT="$(param NAME)" DATA_PATH="$dir"
 		[ -n "$(param PUBLIC_HOST)" ] && export PUBLIC_HOST="$(param PUBLIC_HOST)"
 		[ -n "$(param ADMIN_EMAIL)" ] && export ADMIN_EMAIL="$(param ADMIN_EMAIL)"
 		for v in $(compgen -A variable RMM_PARAM_VAR_ || true); do export "${v#RMM_PARAM_VAR_}=${!v}"; done
 		if [ "${HOOK_SECRETS:-0}" = 1 ]; then
-			for v in $(compgen -A variable RMM_PARAM_SECRET_ || true); do export "${v#RMM_PARAM_SECRET_}=${!v}"; done
+			for v in $(compgen -A variable RMM_PARAM_SECRET_ || true); do
+				case "$v" in RMM_PARAM_SECRET_RESTIC_PASSWORD | RMM_PARAM_SECRET_BACKUP_SSH_KEY | RMM_PARAM_SECRET_AWS_*) continue ;; esac
+				export "${v#RMM_PARAM_SECRET_}=${!v}"
+			done
 		fi
 		for v in $(compgen -A variable RMM_PARAM_ || true); do unset "$v"; done
 		exec bash "$f"

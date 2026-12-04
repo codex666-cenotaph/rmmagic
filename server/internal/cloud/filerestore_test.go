@@ -319,3 +319,34 @@ func TestCleanRestorePaths(t *testing.T) {
 		t.Fatal("bad mode accepted")
 	}
 }
+
+// The backup destination's credentials are for restic only: template
+// hooks never see them, in any task (a backup's pre-backup hook, the
+// deploy hooks a restore runs with HOOK_SECRETS, a file restore's hook).
+func TestHooksDontSeeBackupCredentials(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "acme")
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The stack's own .env may set AWS_* for the app: that stays.
+	_ = os.WriteFile(filepath.Join(p, ".env"), []byte("AWS_DEFAULT_REGION='app-region'\n"), 0o600)
+	hook := base64.StdEncoding.EncodeToString([]byte(
+		`echo "seen: key=${AWS_ACCESS_KEY_ID:-} secret=${AWS_SECRET_ACCESS_KEY:-} pwfile=${RESTIC_PASSWORD_FILE:-}` +
+			` repo=${RESTIC_REPOSITORY:-} ssh=${BACKUP_SSH_KEY:-} pw=${RESTIC_PASSWORD:-} region=$AWS_DEFAULT_REGION db=${DB_PASSWORD:-}"`))
+	cmd := exec.Command("bash", "-c", `source scripts/common.sh
+export AWS_ACCESS_KEY_ID=AKIA-LEAK AWS_SECRET_ACCESS_KEY=s3-secret-leak RESTIC_PASSWORD_FILE=/tmp/pw-leak RESTIC_REPOSITORY=s3:leak
+HOOK_SECRETS=1
+run_hook "$1" post-install "$2"`, "x", p, hook)
+	cmd.Env = append(os.Environ(),
+		"RMM_PARAM_NAME=acme",
+		"RMM_PARAM_SECRET_AWS_ACCESS_KEY_ID=AKIA-LEAK", "RMM_PARAM_SECRET_AWS_SECRET_ACCESS_KEY=s3-secret-leak",
+		"RMM_PARAM_SECRET_RESTIC_PASSWORD=restic-leak", "RMM_PARAM_SECRET_BACKUP_SSH_KEY=ssh-leak",
+		"RMM_PARAM_SECRET_DB_PASSWORD=db-ok")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hook: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "seen: key= secret= pwfile= repo= ssh= pw= region=app-region db=db-ok") {
+		t.Fatalf("backup credentials reached the hook:\n%s", out)
+	}
+}
