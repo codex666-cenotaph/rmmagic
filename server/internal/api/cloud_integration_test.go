@@ -639,6 +639,8 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		t.Fatal("expected a proxy_remove task")
 	}
 	reply(cmd, true, "PROXY_REMOVE_OK\n")
+	// An agent resending a result (outbox after a reconnect) changes nothing.
+	reply(cmd, false, "ERROR: late duplicate\n")
 
 	// --- cross-tenant isolation ---
 	beta.get(t, "/api/v1/cloud/servers/"+serverID, 404)
