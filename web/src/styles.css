@@ -1629,6 +1629,30 @@ pre.details {
   max-width: none;
 }
 
+/* Long unbroken content (a badge holding a long value, a URL, a line of
+   code) must never make a dialog's content wider than the dialog: in a
+   grid or flex layout its min-content width stretches every sibling, so
+   text and code end up cut off at the right edge behind a horizontal
+   scrollbar. Let it wrap instead. */
+.modal-body > * {
+  min-width: 0;
+}
+.modal-body .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.modal-body p,
+.modal-body li,
+.modal-body .hint,
+.modal-body code {
+  overflow-wrap: anywhere;
+}
+.modal-body pre {
+  max-width: 100%;
+  overflow: auto;
+}
+
 .cmdk {
   width: 620px;
   max-width: 100%;
