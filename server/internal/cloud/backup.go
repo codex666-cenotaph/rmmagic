@@ -233,8 +233,8 @@ func BackupParams(t store.CloudTenant, spec TemplateSpec, pol store.BackupPolicy
 }
 
 // BackupDue reports whether a tenant's policy calls for a backup now.
-// Interval is counted from the last attempt (failed ones too, so a broken
-// destination isn't hammered); with run_at_hour the run waits for that
+// Interval is counted from the last scheduled attempt (failed ones too, so
+// a broken destination isn't hammered; manual runs don't count); with run_at_hour the run waits for that
 // UTC hour.
 func BackupDue(pol store.BackupPolicy, last *time.Time, now time.Time) bool {
 	interval := time.Duration(pol.IntervalHours) * time.Hour

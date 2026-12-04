@@ -259,13 +259,15 @@ func InsertFailedCloudBackup(ctx context.Context, tx pgx.Tx, tenantID, cloudTena
 	return err
 }
 
-// LastCloudBackupAttempt returns when the tenant's last backup started
-// (nil if never) and whether a backup or restore is in flight.
+// LastCloudBackupAttempt returns when the tenant's last scheduled backup
+// started (nil if never; manual runs don't move the schedule) and whether
+// a backup or restore is in flight.
 func LastCloudBackupAttempt(ctx context.Context, tx pgx.Tx, cloudTenantID uuid.UUID) (*time.Time, bool, error) {
 	var last *time.Time
 	var running bool
 	err := tx.QueryRow(ctx, `
-		SELECT (SELECT max(started_at) FROM cloud_backups WHERE cloud_tenant_id = $1 AND kind = 'backup'),
+		SELECT (SELECT max(started_at) FROM cloud_backups
+		         WHERE cloud_tenant_id = $1 AND kind = 'backup' AND trigger = 'schedule'),
 		       EXISTS (SELECT 1 FROM cloud_backups WHERE cloud_tenant_id = $1 AND status = 'running')`,
 		cloudTenantID).Scan(&last, &running)
 	return last, running, err
@@ -348,7 +350,10 @@ type BackupSchedule struct {
 func ListBackupSchedules(ctx context.Context, tx pgx.Tx) ([]BackupSchedule, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT t.id, t.server_id, t.status, p.id,
-		       (SELECT max(b.started_at) FROM cloud_backups b WHERE b.cloud_tenant_id = t.id AND b.kind = 'backup'),
+		       -- Only scheduled runs set the rhythm: a manual "Back up now"
+		       -- must not push the next nightly run back a day.
+		       (SELECT max(b.started_at) FROM cloud_backups b
+		         WHERE b.cloud_tenant_id = t.id AND b.kind = 'backup' AND b.trigger = 'schedule'),
 		       EXISTS (SELECT 1 FROM cloud_backups b WHERE b.cloud_tenant_id = t.id AND b.status = 'running')
 		FROM cloud_tenants t
 		JOIN cloud_backup_policies p ON p.id = t.backup_policy_id

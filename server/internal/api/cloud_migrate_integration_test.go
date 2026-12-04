@@ -694,6 +694,18 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		next.Before(time.Now().Add(50*time.Minute)) || next.After(time.Now().Add(61*time.Minute)) || sched["waiting"] != nil {
 		t.Fatalf("schedule after a run = %v", sched)
 	}
+	// A manual backup since then doesn't move the schedule.
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO cloud_backups (tenant_id, cloud_tenant_id, tenant_name, kind, trigger, status, started_at, finished_at)
+			SELECT tenant_id, id, name, 'backup', 'manual', 'succeeded', now() + interval '10 minutes', now() FROM cloud_tenants WHERE id = $1`, tid)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sched2 := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["schedule"].(map[string]any)
+	if sched2["next_at"] != sched["next_at"] {
+		t.Fatalf("a manual backup moved the schedule: %v -> %v", sched["next_at"], sched2["next_at"])
+	}
 
 	// A scheduled backup that can't even be queued (here: destination
 	// secrets that no longer open) shows up as a failed run, once per
