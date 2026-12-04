@@ -5619,3 +5619,11 @@ button.tag-filter-chip.on {
 .tag-input input::-webkit-calendar-picker-indicator {
   display: none !important;
 }
+
+/* Tables inside dialogs: a dialog is ~520px wide, so the page-table
+   padding pushes the last column (usually the actions) out of view. */
+.modal table.data th,
+.modal table.data td {
+  padding-left: 10px;
+  padding-right: 10px;
+}

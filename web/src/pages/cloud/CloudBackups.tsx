@@ -166,7 +166,7 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                     {b.total_bytes != null ? fmtBytes(b.total_bytes) : "—"}
                     {b.added_bytes != null && <div className="muted">+{fmtBytes(b.added_bytes)}</div>}
                   </td>
-                  <td className="muted" style={{ fontSize: 12.5, whiteSpace: "nowrap" }}>
+                  <td className="muted" style={{ fontSize: 12.5 }}>
                     {b.destination_name ?? "—"}
                     <div>from {b.server_name ?? "—"}</div>
                   </td>
