@@ -117,7 +117,8 @@ if [ -n "$VIP" ] && [ -n "$vconf" ]; then
 	fi
 	mkdir -p "$DIR/vrrp"
 	printf '%s\n' "$vconf" | sed "s/__IFACE__/$iface/g" >"$DIR/vrrp/keepalived.conf.new"
-	if ! out=$(docker run --rm -v "$DIR/vrrp:/etc/keepalived:ro" "$IMAGE" keepalived -t -f /etc/keepalived/keepalived.conf.new 2>&1); then
+	# host network: the check needs to see the interface
+	if ! out=$(docker run --rm --network host -v "$DIR/vrrp:/etc/keepalived:ro" "$IMAGE" keepalived -t -f /etc/keepalived/keepalived.conf.new 2>&1); then
 		rm -f "$DIR/vrrp/keepalived.conf.new"
 		echo "$out" | tail -n 5
 		die "the keepalived config does not validate"

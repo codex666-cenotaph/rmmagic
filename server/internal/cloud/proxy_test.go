@@ -311,7 +311,8 @@ case "$*" in
   "build "*) cat > "$B/Dockerfile"
              tag=$(echo "$*" | sed 's/.* -t \([^ ]*\).*/\1/' | tr '/:' '__'); touch "$B/built-$tag"; exit 0 ;;
   *"caddy validate"*) [ -n "${FAIL_VALIDATE:-}" ] && { echo "bad config"; exit 1; }; exit 0 ;;
-  *"keepalived -t"*) exit 0 ;;
+  *"--network host"*"keepalived -t"*) exit 0 ;;
+  *"keepalived -t"*) echo "interface eth7 doesn't exist"; exit 1 ;;
   *"{{.State.Running}}"*) [ -f "$B/started" ] && echo true || exit 1; exit 0 ;;
   *"{{.RestartCount}}"*) echo 0; exit 0 ;;
   "run -d"*) touch "$B/started"
