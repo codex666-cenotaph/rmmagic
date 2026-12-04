@@ -33,7 +33,7 @@ export function ProxyStatusBadge({ cluster }: { cluster: api.CloudCluster }) {
   }
 }
 
-function ClusterFormModal({
+export function ClusterFormModal({
   cluster,
   onClose,
   onSaved,
@@ -252,7 +252,7 @@ export function CloudClustersPage() {
               {list.map((c) => (
                 <tr key={c.id}>
                   <td>
-                    {c.name}
+                    <Link to={`/cloud/clusters/${c.id}`}>{c.name}</Link>
                     <div className="muted mono" style={{ fontSize: 12 }}>
                       *.{c.base_domain}
                     </div>
@@ -325,8 +325,8 @@ export function CloudClustersPage() {
             IP.
           </li>
           <li>
-            Add the servers to the cluster (server → Edit). If the proxy reaches a server on another address than
-            its public host, set its private address.
+            Open the cluster and add its servers (Servers tab → Add server). If the proxy reaches a server on
+            another address than its public host, set its private address there.
           </li>
           <li>
             Tenants get <span className="mono">https://&lt;tenant&gt;.&lt;base domain&gt;</span> automatically;

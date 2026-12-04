@@ -178,6 +178,7 @@ func (s *Server) handleGetCloudCluster(w http.ResponseWriter, r *http.Request) {
 	}
 	var out cloudClusterJSON
 	servers := []cloudServerJSON{}
+	domains := []cloudClusterDomainJSON{}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		c, err := store.GetCloudCluster(ctx, tx, id)
 		if err != nil {
@@ -192,15 +193,30 @@ func (s *Server) handleGetCloudCluster(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		visible := map[uuid.UUID]bool{}
 		for _, cs := range list {
 			if !cloudServerVisible(ctx, tx, auth.PermCloudRead, cs) {
 				continue
 			}
+			visible[cs.ID] = true
 			n, err := store.CountCloudTenants(ctx, tx, cs.ID)
 			if err != nil {
 				return err
 			}
 			servers = append(servers, toCloudServerJSON(cs, set, n))
+		}
+		ds, err := store.ListCloudClusterDomains(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		for _, d := range ds {
+			if visible[d.ServerID] {
+				domains = append(domains, cloudClusterDomainJSON{
+					cloudDomainJSON: toCloudDomainJSON(d.CloudTenantDomain, &c),
+					TenantID:        d.CloudTenantID, TenantName: d.TenantName,
+					ServerID: d.ServerID, ServerName: d.ServerName,
+				})
+			}
 		}
 		return nil
 	})
@@ -208,7 +224,188 @@ func (s *Server) handleGetCloudCluster(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cluster": out, "servers": servers})
+	writeJSON(w, http.StatusOK, map[string]any{"cluster": out, "servers": servers, "domains": domains,
+		"dns01_available": cloud.ACMEDNS.Enabled()})
+}
+
+// cloudClusterDomainJSON is a host name the cluster's proxy serves, with
+// the tenant and server it routes to.
+type cloudClusterDomainJSON struct {
+	cloudDomainJSON
+	TenantID   uuid.UUID `json:"tenant_id"`
+	TenantName string    `json:"tenant_name"`
+	ServerID   uuid.UUID `json:"server_id"`
+	ServerName string    `json:"server_name"`
+}
+
+// clusterLogActions are the tasks that make up a cluster's history: proxy
+// config pushes and tenant stacks being told their new addresses.
+var clusterLogActions = []string{cloud.ActionProxySync, cloud.ActionReconfigure}
+
+func (s *Server) handleListCloudClusterTasks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	out := []cloudTaskJSON{}
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if _, err := store.GetCloudCluster(ctx, tx, id); err != nil {
+			return err
+		}
+		tasks, err := store.ListCloudClusterTasks(ctx, tx, id, clusterLogActions, 200)
+		if err != nil {
+			return err
+		}
+		seen := map[uuid.UUID]bool{}
+		for _, t := range tasks {
+			ok, known := seen[t.ServerID]
+			if !known {
+				_, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudRead, t.ServerID)
+				ok = err == nil
+				seen[t.ServerID] = ok
+			}
+			if ok {
+				out = append(out, toCloudTaskJSON(t, false))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+// --- cluster membership ---
+
+type cloudClusterServerReq struct {
+	ServerID uuid.UUID `json:"server_id"`
+	// Address the proxy reaches the server's tenant ports at ("" = its
+	// public host). Absent keeps the server's current private address.
+	PrivateAddress *string `json:"private_address"`
+}
+
+// setServerCluster moves a server into a cluster (nil: out of any) and
+// optionally sets its private address, keeping its other settings.
+func setServerCluster(ctx context.Context, tx pgx.Tx, cs store.CloudServer, clusterID *uuid.UUID, private *string) error {
+	addr := cs.PrivateAddress
+	if private != nil {
+		addr = strings.TrimSpace(*private)
+		if addr != "" && !cloud.HostRe.MatchString(addr) && net.ParseIP(addr) == nil {
+			return errBadRequest{"private_address must be a hostname or IP address"}
+		}
+	}
+	return store.UpdateCloudServer(ctx, tx, cs.ID, store.CloudServerInput{
+		Name: cs.Name, PublicHost: cs.PublicHost, DataRoot: cs.DataRoot, Notes: cs.Notes, Tags: cs.Tags,
+		ClusterID: clusterID, PrivateAddress: addr})
+}
+
+// handleAddCloudClusterServer puts a server in the cluster, or updates the
+// private address of one already in it. A server in another cluster moves
+// over, unless it is that cluster's proxy.
+func (s *Server) handleAddCloudClusterServer(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req cloudClusterServerReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		c, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, req.ServerID)
+		if errors.Is(err, store.ErrNotFound) {
+			return errBadRequest{"server not found"}
+		} else if err != nil {
+			return err
+		}
+		if cs.DeviceStatus != "active" {
+			return errCloudConflict{"the server's RMM device is decommissioned"}
+		}
+		if cs.ClusterID != nil && *cs.ClusterID != id {
+			other, err := store.GetCloudCluster(ctx, tx, *cs.ClusterID)
+			if err != nil {
+				return err
+			}
+			if other.ProxyServerID != nil && *other.ProxyServerID == cs.ID {
+				return errCloudConflict{cs.Name + " is the proxy of cluster " + other.Name +
+					"; pick another proxy there first"}
+			}
+		}
+		if err := setServerCluster(ctx, tx, cs, &id, req.PrivateAddress); err != nil {
+			return err
+		}
+		if err := recordAudit(ctx, tx, "cloud.cluster.server_add", "cloud_cluster", id,
+			map[string]any{"cluster": c.Name, "server": cs.Name, "server_id": cs.ID,
+				"from_cluster_id": cs.ClusterID, "private_address": req.PrivateAddress}); err != nil {
+			return err
+		}
+		// Both the old and the new cluster's proxy change.
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleRemoveCloudClusterServer takes a server out of the cluster; its
+// tenants lose their generated host names. The proxy server stays until
+// the cluster gets another proxy.
+func (s *Server) handleRemoveCloudClusterServer(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	serverID, ok := pathUUID(w, r, "serverId")
+	if !ok {
+		return
+	}
+	var tasks []cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		c, err := store.GetCloudCluster(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, serverID)
+		if err != nil {
+			return err
+		}
+		if cs.ClusterID == nil || *cs.ClusterID != id {
+			return errCloudConflict{cs.Name + " is not in this cluster"}
+		}
+		if c.ProxyServerID != nil && *c.ProxyServerID == cs.ID {
+			return errCloudConflict{cs.Name + " is the cluster's proxy; pick another proxy server first"}
+		}
+		if err := setServerCluster(ctx, tx, cs, nil, nil); err != nil {
+			return err
+		}
+		if err := recordAudit(ctx, tx, "cloud.cluster.server_remove", "cloud_cluster", id,
+			map[string]any{"cluster": c.Name, "server": cs.Name, "server_id": cs.ID}); err != nil {
+			return err
+		}
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
+		return err
+	})
+	if s.writeCloudTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleCreateCloudCluster(w http.ResponseWriter, r *http.Request) {

@@ -529,6 +529,47 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		t.Fatalf("removed name still served: %q", spec.Parameters["HOSTS"])
 	}
 	reply(cmd, true, "PROXY_SYNC_OK\n")
+
+	// The cluster page: its servers, every name it serves with the tenant
+	// it routes to, and the proxy's task history.
+	cd := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)
+	if sv := cd["servers"].([]any); len(sv) != 1 || sv[0].(map[string]any)["id"] != serverID {
+		t.Fatalf("cluster servers: %v", cd["servers"])
+	}
+	cdoms := cd["domains"].([]any)
+	if len(cdoms) != 4 || cdoms[0].(map[string]any)["tenant_name"] != "acme" ||
+		cdoms[3].(map[string]any)["tenant_name"] != "globex" ||
+		cdoms[0].(map[string]any)["server_id"] != serverID {
+		t.Fatalf("cluster domains: %v", cdoms)
+	}
+	ctasks := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID+"/tasks", 200)["tasks"].([]any)
+	if len(ctasks) < 3 {
+		t.Fatalf("cluster log has %d tasks", len(ctasks))
+	}
+	for _, x := range ctasks {
+		if a := x.(map[string]any)["action"]; a != "proxy_sync" && a != "reconfigure" {
+			t.Fatalf("unexpected task in the cluster log: %v", a)
+		}
+	}
+	beta.get(t, "/api/v1/cloud/clusters/"+clusterID+"/tasks", 404)
+	// Membership from the cluster: the proxy can't leave while it is the
+	// proxy; setting a member's private address re-routes the proxy.
+	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID+"/servers/"+serverID, nil, 409)
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": "bad address!"}, 400)
+	beta.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID}, 404)
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": "10.9.9.9"}, 200)
+	cmd, spec = nextCommand("proxy_sync after setting a private address")
+	if cfg, _ := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_CONFIG_B64"]); !strings.Contains(string(cfg), `"dial": "10.9.9.9:8100"`) {
+		t.Fatalf("proxy not routed to the private address:\n%s", cfg)
+	}
+	reply(cmd, true, "PROXY_SYNC_OK\n")
+	if s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200); s["private_address"] != "10.9.9.9" || s["name"] == "" {
+		t.Fatalf("server after setting its private address: %v", s)
+	}
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": ""}, 200)
+	cmd, _ = nextCommand("proxy_sync after clearing the private address")
+	reply(cmd, true, "PROXY_SYNC_OK\n")
+
 	// Leaving the cluster: no generated names any more, the proxy empties.
 	alpha.req(t, "DELETE", "/api/v1/cloud/clusters/"+clusterID, nil, 409) // still has servers
 	alpha.req(t, "PATCH", "/api/v1/cloud/servers/"+serverID, obj{"cluster_id": ""}, 200)

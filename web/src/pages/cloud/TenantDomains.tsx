@@ -6,7 +6,7 @@ import { useAuth } from "../../auth";
 import { CopyButton, ErrorText, fmtRelative, IconActions, IconButton } from "../../components/ui";
 import { RedoIcon, TrashIcon } from "../../components/icons";
 
-function DomainStatusBadge({ d }: { d: api.CloudDomain }) {
+export function DomainStatusBadge({ d }: { d: api.CloudDomain }) {
   if (d.status === "active") return <span className="badge badge-ok">active</span>;
   if (d.status === "verified") return <span className="badge badge-warn">being configured</span>;
   return <span className="badge badge-warn">waiting for DNS</span>;

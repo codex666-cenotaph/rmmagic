@@ -679,10 +679,13 @@ back to DNS verification; moves within a cluster keep every URL.
 |---|---|---|
 | GET /cloud/clusters | cloud.read | `{clusters: [...], dns01_available}`; each with `proxy_status` (`in_sync`, `pending`, `error`, `no_proxy`), `proxy_error`, `caddy_version`, `applied_at` |
 | POST /cloud/clusters | cloud.manage | `{name, public_ip, base_domain, proxy_server_id?, default_backup_policy_id?, acme_email?, acme_ca?, notes?}` → `201 {id}`; the proxy server joins the cluster. `acme_ca` empty = Let's Encrypt production (e.g. the staging directory for tests). 409 when the base domain or proxy server is taken |
-| GET /cloud/clusters/{id} | cloud.read | `{cluster, servers}` |
+| GET /cloud/clusters/{id} | cloud.read | `{cluster, servers, domains, dns01_available}`; `domains` lists every host name on the cluster's servers with `tenant_id`, `tenant_name`, `server_id`, `server_name` |
+| GET /cloud/clusters/{id}/tasks | cloud.read | `{tasks}`: `proxy_sync` and `reconfigure` tasks on the cluster's servers, newest first (max 200) |
 | PATCH /cloud/clusters/{id} | cloud.manage | same body as create |
 | DELETE /cloud/clusters/{id} | cloud.manage | 409 while servers remain |
 | POST /cloud/clusters/{id}/sync | cloud.manage | push the proxy config again → `202 {task_ids}` |
+| POST /cloud/clusters/{id}/servers | cloud.manage | `{server_id, private_address?}`: add a server (moving it out of another cluster), or set a member's private address (omitted: kept, `""`: use its public host). 409 when the server is another cluster's proxy or its device is decommissioned |
+| DELETE /cloud/clusters/{id}/servers/{serverId} | cloud.manage | take a server out of the cluster; its tenants lose their generated host names. 409 for the cluster's proxy server (pick another proxy first) |
 | PATCH /cloud/servers/{id} | cloud.manage | also `{cluster_id, private_address}` (absent: unchanged; `""`: leave the cluster / use `public_host`) |
 | GET /cloud/tenants/{id}/domains | cloud.read | `{domains: [{id, hostname, url, port_key, kind, validation, status, dns: [{name, type, value, note}], last_error, ...}], cluster, dns01_available}`; `status` is `pending_dns`, `verified` (in the proxy's next config) or `active` |
 | POST /cloud/tenants/{id}/domains | cloud.manage | `{hostname, port_key?, validation?: http01\|dns01}` → `201` domain with the DNS records the customer must create; 409 when the name is in use (by any tenant) or the server isn't in a cluster |

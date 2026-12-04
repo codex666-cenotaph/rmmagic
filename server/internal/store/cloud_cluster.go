@@ -363,3 +363,63 @@ func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
+
+// CloudClusterDomain is a host name served by a cluster's proxy, with the
+// tenant and server it routes to.
+type CloudClusterDomain struct {
+	CloudTenantDomain
+	TenantName string
+	ServerID   uuid.UUID
+	ServerName string
+}
+
+// ListCloudClusterDomains lists the host names of every tenant on the
+// cluster's servers, by tenant then host name.
+func ListCloudClusterDomains(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID) ([]CloudClusterDomain, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT d.id, d.cloud_tenant_id, d.port_key, d.hostname, d.kind, d.validation, d.status,
+		       d.acmedns_sealed, d.acmedns_target, d.last_checked_at, d.last_error, d.verified_at,
+		       d.active_at, d.created_at, t.name, s.id, s.name
+		FROM cloud_tenant_domains d
+		JOIN cloud_tenants t ON t.id = d.cloud_tenant_id
+		JOIN cloud_servers s ON s.id = t.server_id
+		WHERE s.cluster_id = $1
+		ORDER BY t.name, d.kind DESC, d.hostname`, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CloudClusterDomain{}
+	for rows.Next() {
+		var d CloudClusterDomain
+		if err := rows.Scan(&d.ID, &d.CloudTenantID, &d.PortKey, &d.Hostname, &d.Kind, &d.Validation, &d.Status,
+			&d.ACMEDNSSealed, &d.ACMEDNSTarget, &d.LastCheckedAt, &d.LastError, &d.VerifiedAt,
+			&d.ActiveAt, &d.CreatedAt, &d.TenantName, &d.ServerID, &d.ServerName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ListCloudClusterTasks lists the given actions' tasks on the cluster's
+// servers (proxy syncs, tenant reconfigures), newest first.
+func ListCloudClusterTasks(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, actions []string, limit int) ([]CloudTask, error) {
+	rows, err := tx.Query(ctx, cloudTaskSelect+`
+		WHERE ct.server_id IN (SELECT id FROM cloud_servers WHERE cluster_id = $1)
+		  AND ct.action = ANY($2)
+		ORDER BY ct.created_at DESC LIMIT $3`, clusterID, actions, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CloudTask
+	for rows.Next() {
+		t, err := scanCloudTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

@@ -2243,8 +2243,32 @@ export interface CloudDomain {
 
 export const listCloudClusters = () =>
   request<{ clusters: CloudCluster[]; dns01_available: boolean }>("GET", "/cloud/clusters");
+/** A host name the cluster's proxy serves, with the tenant and server it routes to. */
+export interface CloudClusterDomain extends CloudDomain {
+  tenant_id: string;
+  tenant_name: string;
+  server_id: string;
+  server_name: string;
+}
+
 export const getCloudCluster = (id: string) =>
-  request<{ cluster: CloudCluster; servers: CloudServer[] }>("GET", `/cloud/clusters/${id}`);
+  request<{
+    cluster: CloudCluster;
+    servers: CloudServer[];
+    domains: CloudClusterDomain[];
+    dns01_available: boolean;
+  }>("GET", `/cloud/clusters/${id}`);
+/** Proxy syncs and tenant reconfigures on the cluster's servers, newest first. */
+export const listCloudClusterTasks = (id: string) =>
+  request<{ tasks: CloudTask[] }>("GET", `/cloud/clusters/${id}/tasks`);
+/**
+ * Put a server in the cluster (moving it out of another one), or update the
+ * private address of a member. Omit private_address to keep the current one.
+ */
+export const addCloudClusterServer = (id: string, body: { server_id: string; private_address?: string }) =>
+  request<{ ok: true }>("POST", `/cloud/clusters/${id}/servers`, body);
+export const removeCloudClusterServer = (id: string, serverId: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/clusters/${id}/servers/${serverId}`);
 export const createCloudCluster = (body: CloudClusterBody) =>
   request<{ id: string }>("POST", "/cloud/clusters", body);
 export const updateCloudCluster = (id: string, body: CloudClusterBody) =>
