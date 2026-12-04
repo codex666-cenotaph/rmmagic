@@ -10,11 +10,11 @@ import (
 )
 
 type Device struct {
-	ID           uuid.UUID
-	SiteID       uuid.UUID
-	CustomerID   uuid.UUID // joined from sites for scope checks/UI
-	SiteName     string
-	CustomerName string
+	ID            uuid.UUID
+	SiteID        uuid.UUID
+	CustomerID    uuid.UUID // joined from sites for scope checks/UI
+	SiteName      string
+	CustomerName  string
 	Hostname      string
 	OS            string
 	Arch          string

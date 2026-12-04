@@ -5,7 +5,8 @@ import * as api from "../../api/client";
 import { useAuth } from "../../auth";
 import { ErrorText, fmtBytes, fmtRelative, fmtTime, IconActions, IconButton } from "../../components/ui";
 import { MIGRATION_ACTIVE, MigrationModal, MigrationStatusBadge } from "./CloudMigrations";
-import { HistoryIcon } from "../../components/icons";
+import { FolderSearchIcon, HistoryIcon } from "../../components/icons";
+import { SnapshotBrowser } from "./SnapshotBrowser";
 
 /** Human schedule of a policy: "daily at 02:00 UTC", "every 6 h". */
 export function policySchedule(p: Pick<api.BackupPolicy, "interval_hours" | "run_at_hour">): string {
@@ -64,6 +65,7 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
     onSettled: invalidate,
   });
 
+  const [browse, setBrowse] = useState<api.CloudBackup | null>(null);
   const list = backups.data?.backups ?? [];
   const sched = backups.data?.schedule;
   const pol = policies.data?.policies.find((p) => p.id === tenant.backup_policy_id);
@@ -138,7 +140,7 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                   <td style={{ whiteSpace: "nowrap" }}>
                     <div>{fmtTime(b.snapshot_time ?? b.started_at)}</div>
                     <div className="muted" style={{ fontSize: 12 }}>
-                      {b.kind === "restore" ? "restore" : b.trigger}
+                      {b.kind === "restore" ? "restore" : b.kind === "file_restore" ? "file restore" : b.trigger}
                     </div>
                   </td>
                   <td>
@@ -150,11 +152,34 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                       </span>
                     ) : b.kind === "restore" ? (
                       <span className="badge badge-ok">restored {b.source_snapshot?.slice(0, 8)}</span>
+                    ) : b.kind === "file_restore" ? (
+                      <span
+                        className="badge badge-ok"
+                        title={`From snapshot ${b.source_snapshot?.slice(0, 8)}:\n${(b.paths ?? []).join("\n")}`}
+                      >
+                        {b.paths?.length ?? 0} item{b.paths?.length === 1 ? "" : "s"}
+                        {b.restore_mode === "overwrite" ? " · overwritten" : " · beside"}
+                      </span>
                     ) : (
                       <span className={`badge ${b.pruned ? "" : "badge-ok"}`} title={b.pruned ? "removed by retention" : undefined}>
                         <span className="mono">{b.snapshot_id?.slice(0, 8)}</span>
                         {b.pruned ? " · pruned" : ""}
                       </span>
+                    )}
+                    {b.status === "succeeded" && b.error && (
+                      <div className="muted" style={{ fontSize: 12, margin: "4px 0 0", maxWidth: 220 }} title={b.error}>
+                        ⚠ {b.error.length > 90 ? `${b.error.slice(0, 90)}…` : b.error}
+                      </div>
+                    )}
+                    {b.kind === "file_restore" && b.status !== "failed" && (b.paths?.length ?? 0) > 0 && (
+                      <div
+                        className="muted"
+                        style={{ fontSize: 12, margin: "4px 0 0", maxWidth: 220, overflowWrap: "anywhere" }}
+                        title={(b.paths ?? []).join("\n")}
+                      >
+                        {b.paths![0].split("/").pop()}
+                        {b.paths!.length > 1 ? ` +${b.paths!.length - 1}` : ""}
+                      </div>
                     )}
                     {b.status === "failed" && b.error && (
                       <div className="error" style={{ fontSize: 12, margin: "4px 0 0", maxWidth: 260 }} title={b.error}>
@@ -173,6 +198,12 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
                   <td>
                     {canManage && b.kind === "backup" && b.status === "succeeded" && !b.pruned && (
                       <IconActions>
+                        <IconButton
+                          label="Browse and restore files"
+                          icon={<FolderSearchIcon />}
+                          disabled={!canBackup}
+                          onClick={() => setBrowse(b)}
+                        />
                         <IconButton
                           label="Restore this snapshot"
                           icon={<HistoryIcon />}
@@ -196,6 +227,9 @@ export function TenantBackups({ tenant }: { tenant: api.CloudTenant }) {
             </tbody>
           </table>
         </div>
+      )}
+      {browse && (
+        <SnapshotBrowser tenant={tenant} backup={browse} onClose={() => setBrowse(null)} onStarted={invalidate} />
       )}
     </div>
   );

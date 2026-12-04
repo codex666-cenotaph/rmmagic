@@ -267,6 +267,34 @@ fatal() { check "$1" fail "$2" "$3"; die "$3"; }
 check_value() { cm check_value "$1|$2"; }
 human_kb() { awk -v k="$1" 'BEGIN{ if (k>=1048576) printf "%.1f GB", k/1048576; else printf "%.0f MB", k/1024 }'; }
 
+# --- snapshots ---
+# snapshot_src SNAP: sets SRC to the folder the snapshot was taken of (it
+# may be another server's data root, after a move).
+snapshot_src() {
+	SRC=$(rs snapshots --json "$1" 2>/dev/null | sed -n 's/.*"paths":\["\([^"]*\)".*/\1/p' | head -n 1)
+	[ -n "$SRC" ] || die "snapshot ${1:0:8} not found in $RESTIC_REPOSITORY"
+	case "$SRC" in /*/*) ;; *) die "unexpected snapshot path $SRC" ;; esac
+}
+
+# valid_rel PATH: a path relative to a tenant folder, with no "." or ".."
+# segments, no leading "-" and no backslashes or control characters.
+valid_rel() {
+	local r="$1"
+	case "$r" in "" | /* | -* | *\\*) return 1 ;; esac
+	case "/$r/" in */../* | */./* | *//*) return 1 ;; esac
+	[[ "$r" =~ [[:cntrl:]] ]] && return 1
+	return 0
+}
+
+# Folders a file restore never touches: what the deploy itself manages.
+managed_rel() {
+	case "${1%%/*}" in .env | docker-compose.yml | secrets | rmmagic-tenant.json | rmmagic-template.json) return 0 ;; esac
+	return 1
+}
+
+# glob_escape: a literal path as a restic include pattern.
+glob_escape() { local s="$1"; s=${s//\[/\\[}; s=${s//\*/\\*}; s=${s//\?/\\?}; printf '%s' "$s"; }
+
 # --- template hooks ---
 # run_hook DIR NAME B64: run a template hook (base64 bash) as root in the
 # tenant folder. Its environment: the stack's .env (ports, variables,

@@ -58,6 +58,11 @@ const (
 	ActionBackup      = "backup"
 	ActionBackupCheck = "backup_check"
 	ActionRestore     = "restore"
+	// Single files/folders: list or search a snapshot, restore a selection
+	// into the live stack.
+	ActionSnapshotList = "snapshot_ls"
+	ActionSnapshotFind = "snapshot_find"
+	ActionFileRestore  = "file_restore"
 
 	// Images and manifests, see images.go.
 	ActionUpgrade  = "upgrade"  // redeploy on the template's current version
@@ -92,6 +97,10 @@ var actions = map[string]actionSpec{
 	ActionBackup:      {[]string{"backup.sh"}, 6 * 3600, 6 * time.Hour},
 	ActionBackupCheck: {[]string{"backup_check.sh"}, 300, time.Hour},
 	ActionRestore:     {[]string{"restore.sh", "provision.sh"}, 6 * 3600, 24 * time.Hour},
+
+	ActionSnapshotList: {[]string{"snapshot_ls.sh"}, 180, 10 * time.Minute},
+	ActionSnapshotFind: {[]string{"snapshot_find.sh"}, 600, 10 * time.Minute},
+	ActionFileRestore:  {[]string{"file_restore.sh"}, 6 * 3600, 24 * time.Hour},
 
 	ActionUpgrade:  {[]string{"provision.sh"}, 3600, 24 * time.Hour},
 	ActionManifest: {[]string{"manifest.sh"}, 120, time.Hour},

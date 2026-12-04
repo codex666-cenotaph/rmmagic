@@ -89,6 +89,14 @@ type TemplateSpec struct {
 	// (PreBackup made them consistent some other way, e.g. a dump). A
 	// restore recreates them empty.
 	BackupExcludes []string `json:"backup_excludes"`
+	// PostFileRestore runs after single files or folders were restored
+	// into the stack from a snapshot (e.g. Nextcloud's files:scan), with
+	// RESTORED_PATHS (one per line, relative to the tenant folder) and
+	// STACK_RUNNING (1/0) set. A failure is a warning, not a failed restore.
+	PostFileRestore string `json:"post_file_restore,omitempty"`
+	// FileRoot is the folder, relative to the tenant folder, the snapshot
+	// browser opens in (e.g. nextcloud-data/data); "" is the tenant folder.
+	FileRoot string `json:"file_root,omitempty"`
 	// FreezeFirst are services a move stops before the rest of the stack.
 	FreezeFirst []string       `json:"freeze_first"`
 	Variables   []TemplateVar  `json:"variables"`
@@ -201,7 +209,7 @@ func (t *Template) Validate() error {
 // Validate checks the deployable part of a template.
 func (s *TemplateSpec) Validate() error {
 	s.Compose = strings.ReplaceAll(s.Compose, "\r\n", "\n")
-	for _, h := range []*string{&s.PreStart, &s.PostInstall, &s.PreBackup, &s.PostBackup} {
+	for _, h := range []*string{&s.PreStart, &s.PostInstall, &s.PreBackup, &s.PostBackup, &s.PostFileRestore} {
 		*h = strings.ReplaceAll(*h, "\r\n", "\n")
 		if len(*h) > maxHookBytes {
 			return fmt.Errorf("hooks are limited to 16 KB each")
@@ -216,7 +224,7 @@ func (s *TemplateSpec) Validate() error {
 	if len(s.Compose) > maxComposeBytes {
 		return fmt.Errorf("the compose file is too large (max 32 KB)")
 	}
-	if len(s.Compose)+len(s.PreStart)+len(s.PostInstall)+len(s.PreBackup)+len(s.PostBackup) > maxStackBytes {
+	if len(s.Compose)+len(s.PreStart)+len(s.PostInstall)+len(s.PreBackup)+len(s.PostBackup)+len(s.PostFileRestore) > maxStackBytes {
 		return fmt.Errorf("the compose file and hooks together are limited to 48 KB")
 	}
 	if !strings.Contains(s.Compose, "services:") {
@@ -252,6 +260,10 @@ func (s *TemplateSpec) Validate() error {
 			return fmt.Errorf("backup exclude %q must be a relative folder (letters, digits, . _ - /)", d)
 		}
 		s.BackupExcludes[i] = d
+	}
+	if s.FileRoot = strings.Trim(strings.TrimSpace(s.FileRoot), "/"); s.FileRoot != "" &&
+		(!DataDirRe.MatchString(s.FileRoot) || strings.Contains(s.FileRoot, "..")) {
+		return fmt.Errorf("file browser root %q must be a relative folder (letters, digits, . _ - /)", s.FileRoot)
 	}
 	for i, svc := range s.FreezeFirst {
 		svc = strings.TrimSpace(svc)
@@ -491,9 +503,9 @@ func (s TemplateSpec) clone() TemplateSpec {
 }
 
 // Each built-in is a folder under templates/: template.json (metadata,
-// ports, variables, data_dirs, backup_excludes, freeze_first),
+// ports, variables, data_dirs, backup_excludes, freeze_first, file_root),
 // docker-compose.yml and optional hooks pre-start.sh, post-install.sh,
-// pre-backup.sh and post-backup.sh.
+// pre-backup.sh, post-backup.sh and post-file-restore.sh.
 func mustLoadBuiltins() []Builtin {
 	dirs, err := fs.ReadDir(templateFS, "templates")
 	if err != nil {
@@ -521,6 +533,7 @@ func mustLoadBuiltins() []Builtin {
 		for file, dst := range map[string]*string{
 			"pre-start.sh": &t.PreStart, "post-install.sh": &t.PostInstall,
 			"pre-backup.sh": &t.PreBackup, "post-backup.sh": &t.PostBackup,
+			"post-file-restore.sh": &t.PostFileRestore,
 		} {
 			if hook, err := templateFS.ReadFile(path.Join(dir, file)); err == nil {
 				*dst = string(hook)

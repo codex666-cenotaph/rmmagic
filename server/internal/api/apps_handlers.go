@@ -24,7 +24,7 @@ const maxPackagesPerJob = 50
 
 type deployAppReq struct {
 	// Operation is "install" or "remove".
-	Operation string `json:"operation"`
+	Operation string   `json:"operation"`
 	Packages  []string `json:"packages"`
 	// DeviceID is the single-device shorthand for Target.
 	DeviceID     uuid.UUID       `json:"device_id"`

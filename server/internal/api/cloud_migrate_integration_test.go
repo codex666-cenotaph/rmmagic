@@ -334,6 +334,90 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	dst.reply(rs, true, "CM:restored="+snap+"\nPROVISIONED_OK\nCM:post_install=ok\nPOST_INSTALL_OK\n")
 	waitFor("restored", func() bool { return tenant(tid)["status"] == "running" })
 
+	// --- single files from that snapshot, into the running stack ---
+	sbase := "/api/v1/cloud/tenants/" + tid + "/backups/" + backupID
+	taskResult := func(id string) map[string]any {
+		var res map[string]any
+		waitFor("task "+id, func() bool {
+			res, _ = alpha.get(t, "/api/v1/cloud/tasks/"+id, 200)["result"].(map[string]any)
+			return res != nil
+		})
+		return res
+	}
+	src0 := "/srv/a/initech" // the snapshot was taken on the first server
+	lsr := alpha.post(t, sbase+"/ls", obj{"path": nil}, 202)
+	ls := dst.next("snapshot ls", "snapshot_ls")
+	if ls.Params["SNAPSHOT"] != snap || ls.Params["BACKUP_REPO"] != repo || ls.Params["HOST_TAG"] != tid ||
+		ls.Params["REL"] != "nextcloud-data/data" || ls.Params["FALLBACK_ROOT"] != "1" {
+		t.Fatalf("ls params: %v", ls.Params)
+	}
+	dst.reply(ls, true, "CM:src="+src0+"\nCM:listed=nextcloud-data/data\n"+
+		`CM:node={"name":"data","type":"dir","path":"`+src0+`/nextcloud-data/data","message_type":"node"}`+"\n"+
+		`CM:node={"name":"x.txt","type":"file","path":"`+src0+`/nextcloud-data/data/x.txt","size":3,"mtime":"2026-11-30T01:00:00Z"}`+"\n"+
+		`CM:node={"name":"alice","type":"dir","path":"`+src0+`/nextcloud-data/data/alice"}`+"\n"+
+		`CM:node={"name":"deep","type":"file","path":"`+src0+`/nextcloud-data/data/alice/deep"}`+"\n")
+	lres := taskResult(lsr["task_id"].(string))
+	if es, _ := lres["entries"].([]any); lres["ok"] != true || lres["path"] != "nextcloud-data/data" || len(es) != 2 ||
+		es[0].(map[string]any)["path"] != "nextcloud-data/data/alice" || es[1].(map[string]any)["size"] != float64(3) {
+		t.Fatalf("ls result: %v", lres)
+	}
+	alpha.post(t, sbase+"/ls", obj{"path": "../etc"}, 400)
+	alpha.post(t, sbase+"/find", obj{"query": "*"}, 400)
+	fdr := alpha.post(t, sbase+"/find", obj{"query": "report"}, 202)
+	fd := dst.next("snapshot find", "snapshot_find")
+	if fd.Params["QUERY"] != "report" || fd.Params["SNAPSHOT"] != snap {
+		t.Fatalf("find params: %v", fd.Params)
+	}
+	dst.reply(fd, true, "CM:src="+src0+"\n"+
+		`CM:match={"path":"`+src0+`/nextcloud-data/data/alice/files/Report.odt","type":"file","size":9}],"hits":1}]`+"\n")
+	fres := taskResult(fdr["task_id"].(string))
+	if ms, _ := fres["matches"].([]any); fres["query"] != "report" || len(ms) != 1 ||
+		ms[0].(map[string]any)["name"] != "Report.odt" {
+		t.Fatalf("find result: %v", fres)
+	}
+
+	// Refused: managed files, the database folder in overwrite mode, a
+	// failed backup, a bad stamp.
+	alpha.post(t, sbase+"/restore-files", obj{"paths": []string{".env"}, "mode": "beside"}, 400)
+	alpha.post(t, sbase+"/restore-files", obj{"paths": []string{"x"}, "mode": "beside", "stamp": "now"}, 400)
+	bs := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any)
+	var failedID string
+	for _, b := range bs {
+		if b.(map[string]any)["status"] == "failed" {
+			failedID = b.(map[string]any)["id"].(string)
+		}
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backups/"+failedID+"/restore-files",
+		obj{"paths": []string{"x"}, "mode": "beside"}, 409)
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backups/"+failedID+"/ls", obj{}, 409)
+
+	alpha.post(t, sbase+"/restore-files", obj{"mode": "beside", "stamp": "2026-12-04 10.15",
+		"paths": []string{"nextcloud-data/data/alice/files/Docs", "nextcloud-data/data/alice/files/Docs/a.txt", "nextcloud-data/data/bob/files/b.txt"}}, 202)
+	fr := dst.next("file restore", "FILE_RESTORE_OK")
+	if fr.Params["PATHS"] != "nextcloud-data/data/alice/files/Docs\nnextcloud-data/data/bob/files/b.txt" ||
+		fr.Params["MODE"] != "beside" || fr.Params["STAMP"] != "2026-12-04 10.15" || fr.Params["SNAPSHOT"] != snap ||
+		fr.Params["DATA_PATH"] != "/srv/b/initech" || fr.Params["POST_FILE_RESTORE_B64"] == "" {
+		t.Fatalf("file restore params: %v", fr.Params)
+	}
+	if tenant(tid)["status"] != "running" {
+		t.Fatal("a file restore must leave the stack running")
+	}
+	alpha.post(t, sbase+"/restore-files", obj{"paths": []string{"x"}, "mode": "beside"}, 409) // one at a time
+	alpha.post(t, "/api/v1/cloud/tenants/"+tid+"/backup", obj{}, 409)
+	dst.reply(fr, true, "CM:restored_path=nextcloud-data/data/alice/files/Restored 2026-12-04 10.15/Docs\n"+
+		"CM:restored_count=1\nCM:missing=1\nCM:post_file_restore=ok\nFILE_RESTORE_OK\n")
+	waitFor("file restore recorded", func() bool {
+		b := alpha.get(t, "/api/v1/cloud/tenants/"+tid+"/backups", 200)["backups"].([]any)[0].(map[string]any)
+		ps, _ := b["paths"].([]any)
+		return b["kind"] == "file_restore" && b["status"] == "succeeded" && b["restore_mode"] == "beside" &&
+			b["source_snapshot"] == snap && len(ps) == 1 &&
+			ps[0] == "nextcloud-data/data/alice/files/Restored 2026-12-04 10.15/Docs" &&
+			strings.Contains(fmt.Sprint(b["error"]), "1 selected item(s) were not in the snapshot")
+	})
+	if tenant(tid)["status"] != "running" {
+		t.Fatal("tenant status changed by a file restore")
+	}
+
 	// --- copy dst → src with manual cutover, copy left stopped ---
 	cp := alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID,
 		"mode": "copy", "auto_cutover": false, "target_names": obj{tid: "initech-dr"}}, 202)

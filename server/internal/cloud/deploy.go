@@ -24,7 +24,8 @@ func FromStore(st store.CloudTemplate) (Template, error) {
 	t := Template{Slug: st.Slug, Name: st.Name, Description: st.Description,
 		TemplateSpec: TemplateSpec{Compose: st.Compose, PreStart: st.PreStart, PostInstall: st.PostInstall,
 			PreBackup: st.PreBackup, PostBackup: st.PostBackup, BackupExcludes: st.BackupExcludes,
-			FreezeFirst: st.FreezeFirst, DataDirs: st.DataDirs}}
+			FreezeFirst: st.FreezeFirst, DataDirs: st.DataDirs,
+			PostFileRestore: st.PostFileRestore, FileRoot: st.FileRoot}}
 	if err := json.Unmarshal(st.Variables, &t.Variables); err != nil {
 		return t, fmt.Errorf("template %s variables: %w", st.Slug, err)
 	}
@@ -56,6 +57,7 @@ func ToStore(t Template, builtinKey *string) (store.CloudTemplateInput, error) {
 		Compose: t.Compose, PreStart: t.PreStart, PostInstall: t.PostInstall, PreBackup: t.PreBackup,
 		PostBackup: t.PostBackup, BackupExcludes: t.BackupExcludes, FreezeFirst: t.FreezeFirst,
 		Variables: vars, Ports: ports, DataDirs: t.DataDirs,
+		PostFileRestore: t.PostFileRestore, FileRoot: t.FileRoot,
 	}, nil
 }
 
@@ -68,6 +70,17 @@ func ToStore(t Template, builtinKey *string) (store.CloudTemplateInput, error) {
 // called by the worker and by the template/tenant handlers.
 func EnsureBuiltinTemplates(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
 	for _, b := range builtins {
+		// Built-ins seeded before file restores existed get the hook and
+		// browser root once (a later edit by the MSP is kept).
+		if b.PostFileRestore != "" || b.FileRoot != "" {
+			if claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key+"#file-restore"); err != nil {
+				return err
+			} else if claimed {
+				if err := store.FillCloudTemplateFileRestore(ctx, tx, b.Key, b.PostFileRestore, b.FileRoot); err != nil {
+					return err
+				}
+			}
+		}
 		claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key)
 		if err != nil {
 			return err

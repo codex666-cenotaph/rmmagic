@@ -85,5 +85,6 @@
   ],
   "freeze_first": [
     "nextcloud"
-  ]
+  ],
+  "file_root": "nextcloud-data/data"
 }

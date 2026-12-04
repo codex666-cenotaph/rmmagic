@@ -182,6 +182,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		}
 	case ActionBackupCheck:
 		result, err = applyBackupCheck(ctx, tx, tenantID, t, ok, kvs, out)
+	case ActionSnapshotList:
+		result = snapshotListResult(t, ok, kvs, out)
+	case ActionSnapshotFind:
+		result = snapshotFindResult(t, ok, kvs, out)
+	case ActionFileRestore:
+		result, err = applyFileRestore(ctx, tx, t, ok, kvs, out)
 	default:
 		if isMigrationAction(t.Action) {
 			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)

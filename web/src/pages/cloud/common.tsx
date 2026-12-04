@@ -198,6 +198,9 @@ export const ACTION_LABEL: Record<api.CloudTaskAction, string> = {
   upgrade: "Upgrade images",
   manifest: "Write manifest",
   discover: "Find stacks on disk",
+  snapshot_ls: "Browse snapshot",
+  snapshot_find: "Search snapshot",
+  file_restore: "Restore files",
 };
 
 export function TaskStatusBadge({ status }: { status: api.JobStatus }) {

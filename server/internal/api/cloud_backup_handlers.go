@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -35,8 +37,13 @@ func (s *Server) writeBackupTxError(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusForbidden, err.Error())
 		return true
 	}
-	if errors.Is(err, cloud.ErrNoBackupPolicy) {
+	if errors.Is(err, cloud.ErrNoBackupPolicy) || errors.Is(err, cloud.ErrNotRestorable) {
 		writeError(w, http.StatusConflict, err.Error())
+		return true
+	}
+	var ie cloud.InputError
+	if errors.As(err, &ie) {
+		writeError(w, http.StatusBadRequest, ie.Msg)
 		return true
 	}
 	return s.writeCloudTxError(w, err)
@@ -678,4 +685,111 @@ func (s *Server) handleRestoreCloudTenant(w http.ResponseWriter, r *http.Request
 	}
 	s.deliverCloudTasks(ctx, p.TenantID, []cloud.Task{task})
 	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": task.JobID})
+}
+
+// --- single files and folders from a snapshot ---
+
+// snapshotTask runs one of the snapshot browser's tasks on a tenant's
+// snapshot: start builds it once the tenant and the backup record are
+// loaded (and the backup is known to belong to the tenant).
+func (s *Server) snapshotTask(w http.ResponseWriter, r *http.Request, body any,
+	start func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, cs store.CloudServer, b store.CloudBackup) (cloud.Task, error)) {
+	ctx := r.Context()
+	p, _ := auth.PrincipalFrom(ctx)
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	backupID, ok := pathUUID(w, r, "backupId")
+	if !ok {
+		return
+	}
+	if !decodeJSON(w, r, body) {
+		return
+	}
+	var task cloud.Task
+	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		// Listing shows a customer's file names: cloud.manage, like restoring.
+		t, cs, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, id, false)
+		if err != nil {
+			return err
+		}
+		b, err := store.GetCloudBackup(ctx, tx, backupID)
+		if err != nil {
+			return err
+		}
+		if b.CloudTenantID == nil || *b.CloudTenantID != id {
+			return store.ErrNotFound
+		}
+		task, err = start(ctx, tx, t, cs, b)
+		return err
+	})
+	if s.writeBackupTxError(w, err) {
+		return
+	}
+	s.deliverCloudTasks(ctx, p.TenantID, []cloud.Task{task})
+	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": task.JobID})
+}
+
+// handleListSnapshotFolder lists one folder of a snapshot. Without a
+// path it opens the template's browser root.
+func (s *Server) handleListSnapshotFolder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path *string `json:"path"`
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	s.snapshotTask(w, r, &req, func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, _ store.CloudServer, b store.CloudBackup) (cloud.Task, error) {
+		return cloud.StartSnapshotList(ctx, tx, s.Box, p.TenantID, t, b, req.Path, userIDPtr(p))
+	})
+}
+
+func (s *Server) handleFindInSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Query string `json:"query"`
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	s.snapshotTask(w, r, &req, func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, _ store.CloudServer, b store.CloudBackup) (cloud.Task, error) {
+		return cloud.StartSnapshotFind(ctx, tx, s.Box, p.TenantID, t, b, req.Query, userIDPtr(p))
+	})
+}
+
+// handleRestoreFiles restores selected files and folders from a snapshot
+// into the live tenant, beside the originals or over them.
+func (s *Server) handleRestoreFiles(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+		Mode  string   `json:"mode"`
+		// Stamp names the "Restored <stamp>" folder, in the user's local
+		// time (2026-12-04 10.15); UTC when left out.
+		Stamp string `json:"stamp"`
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	s.snapshotTask(w, r, &req, func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, cs store.CloudServer, b store.CloudBackup) (cloud.Task, error) {
+		// The tenant row is locked so a restore can't race another one.
+		if _, err := store.GetCloudTenantForUpdate(ctx, tx, t.ID); err != nil {
+			return cloud.Task{}, err
+		}
+		if t.Status != "running" && t.Status != "stopped" {
+			return cloud.Task{}, errCloudConflict{"the tenant is " + t.Status + "; files can be restored into a running or stopped tenant"}
+		}
+		if err := notMigrating(ctx, tx, t); err != nil {
+			return cloud.Task{}, err
+		}
+		if busy, err := store.HasRunningCloudBackup(ctx, tx, t.ID); err != nil {
+			return cloud.Task{}, err
+		} else if busy {
+			return cloud.Task{}, errCloudConflict{"a backup or restore is already running"}
+		}
+		task, err := cloud.StartFileRestore(ctx, tx, s.Box, p.TenantID, t, b, req.Paths, req.Mode, req.Stamp, userIDPtr(p))
+		if err != nil {
+			return task, err
+		}
+		paths := req.Paths
+		if len(paths) > 20 {
+			paths = append(paths[:20:20], fmt.Sprintf("... and %d more", len(req.Paths)-20))
+		}
+		return task, recordAudit(ctx, tx, "cloud.tenant.file_restore", "cloud_tenant", t.ID,
+			map[string]any{"name": t.Name, "server": cs.Name, "snapshot": b.SnapshotID, "mode": req.Mode,
+				"paths": paths, "job_id": task.JobID})
+	})
 }

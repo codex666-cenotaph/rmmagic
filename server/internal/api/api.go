@@ -270,6 +270,9 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/cloud/tenants/{id}/backup-policy", Perm: auth.PermCloudManage, Handler: s.handleSetCloudTenantBackupPolicy},
 		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/backups", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenantBackups},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backup", Perm: auth.PermCloudManage, Handler: s.handleRunCloudTenantBackup},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/ls", Perm: auth.PermCloudManage, Handler: s.handleListSnapshotFolder},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/find", Perm: auth.PermCloudManage, Handler: s.handleFindInSnapshot},
+		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/restore-files", Perm: auth.PermCloudManage, Handler: s.handleRestoreFiles},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/restore", Perm: auth.PermCloudManage, Handler: s.handleRestoreCloudTenant},
 
 		// Agent-facing: no user session; each handler authenticates the

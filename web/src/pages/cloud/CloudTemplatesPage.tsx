@@ -36,6 +36,8 @@ function blankTemplate(): api.CloudTemplateDef {
     post_install: "",
     pre_backup: "",
     post_backup: "",
+    post_file_restore: "",
+    file_root: "",
     backup_excludes: [],
     freeze_first: [],
     variables: [{ key: "APP_IMAGE", label: "Image", kind: "constant", type: "image", default: "nginx:1.27" }],
@@ -54,6 +56,8 @@ function defOf(t: api.CloudTemplateDef): api.CloudTemplateDef {
     post_install: t.post_install ?? "",
     pre_backup: t.pre_backup ?? "",
     post_backup: t.post_backup ?? "",
+    post_file_restore: t.post_file_restore ?? "",
+    file_root: t.file_root ?? "",
     backup_excludes: [...(t.backup_excludes ?? [])],
     freeze_first: [...(t.freeze_first ?? [])],
     variables: t.variables.map((v) => ({ ...v })),
@@ -606,6 +610,21 @@ export function CloudTemplateEditPage() {
                   Services stopped first when a move freezes the stack
                   <input className="mono" value={form.freeze_first.join(" ")} placeholder="app"
                     onChange={(e) => set("freeze_first", e.target.value.split(/[\s,]+/).filter(Boolean))} />
+                </label>
+                <label>
+                  Folder the file browser opens in
+                  <input className="mono" value={form.file_root} placeholder="data"
+                    onChange={(e) => set("file_root", e.target.value.trim())} />
+                  <span className="hint">
+                    Relative to the tenant folder; restoring single files starts here. Empty opens the tenant folder.
+                  </span>
+                </label>
+                <label>
+                  Post-file-restore hook
+                  <textarea className="mono" rows={4} spellCheck={false} value={form.post_file_restore}
+                    onChange={(e) => set("post_file_restore", e.target.value)}
+                    placeholder={"# runs after single files are restored; RESTORED_PATHS lists them, one per line\n# e.g. tell the app to rescan its files"}
+                    style={{ fontFamily: "monospace", fontSize: 12.5 }} />
                 </label>
               </div>
             </div>

@@ -112,7 +112,7 @@ type scriptBody struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	// Category groups scripts in the dashboard; nil on update keeps it.
-	Category   *string         `json:"category"`
+	Category *string `json:"category"`
 	// Tags filter the script list; nil on update keeps them.
 	Tags       *[]string       `json:"tags"`
 	Language   string          `json:"language"`

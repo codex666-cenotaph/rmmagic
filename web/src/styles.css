@@ -5627,3 +5627,100 @@ button.tag-filter-chip.on {
   padding-left: 10px;
   padding-right: 10px;
 }
+
+/* Restoring single files from a snapshot. */
+.snapshot-browser {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.modal form.snapshot-search {
+  display: flex;
+  max-width: none;
+  gap: 8px;
+  align-items: center;
+}
+.snapshot-search input {
+  flex: 1;
+  min-width: 0;
+}
+.snapshot-crumbs {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.snapshot-table {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+}
+.snapshot-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.snapshot-table[aria-busy="true"] tbody {
+  opacity: 0.55;
+}
+.snapshot-table table.data th,
+.snapshot-table table.data td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.snapshot-table tr.selected td {
+  background: var(--accent-soft);
+}
+.snapshot-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.snapshot-name svg {
+  flex: none;
+  color: var(--muted);
+}
+.snapshot-footer {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.snapshot-selected-list {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snapshot-mode {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.snapshot-mode label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.snapshot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.snapshot-actions .hint {
+  margin: 0 auto 0 0;
+}
+.modal.modal-resizable:has(.snapshot-browser) {
+  width: 860px;
+  height: min(720px, calc(90vh - 16px));
+}

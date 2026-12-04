@@ -1645,6 +1645,11 @@ export interface CloudTemplateDef {
   post_install: string;
   pre_backup: string;
   post_backup: string;
+  /** Run after single files are restored into a live stack, with
+   * RESTORED_PATHS (one per line) set: e.g. tell the app to rescan. */
+  post_file_restore: string;
+  /** Folder the snapshot browser opens in, relative to the tenant folder. */
+  file_root: string;
   /** Folders left out of a running stack's snapshot (dumped by pre_backup). */
   backup_excludes: string[];
   /** Services a move stops before the rest of the stack. */
@@ -1688,7 +1693,10 @@ export type CloudTaskAction =
   | "restore"
   | "upgrade"
   | "manifest"
-  | "discover";
+  | "discover"
+  | "snapshot_ls"
+  | "snapshot_find"
+  | "file_restore";
 
 export interface CloudTask {
   id: string;
@@ -2017,12 +2025,15 @@ export interface CloudBackup {
   server_id: string | null;
   server_name: string | null;
   task_id: string | null;
-  kind: "backup" | "restore";
+  kind: "backup" | "restore" | "file_restore";
   trigger: "schedule" | "manual";
   status: "running" | "succeeded" | "failed";
   snapshot_id: string | null;
   snapshot_time: string | null;
   source_snapshot: string | null;
+  /** file_restore: what was restored (final paths, relative to the tenant folder). */
+  paths: string[] | null;
+  restore_mode: "beside" | "overwrite" | null;
   added_bytes: number | null;
   total_bytes: number | null;
   pruned: boolean;
@@ -2066,6 +2077,39 @@ export const runCloudTenantBackup = (id: string) =>
   request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backup`, {});
 export const restoreCloudTenant = (id: string, backupId: string) =>
   request<{ task_id: string }>("POST", `/cloud/tenants/${id}/restore`, { backup_id: backupId });
+
+/** A file or folder in a snapshot; path is relative to the tenant folder. */
+export interface SnapshotEntry {
+  name: string;
+  path: string;
+  type: "dir" | "file" | "symlink" | string;
+  size: number;
+  mtime?: string;
+}
+export interface SnapshotListResult {
+  ok: boolean;
+  path: string;
+  entries: SnapshotEntry[];
+  truncated: boolean;
+  error: string | null;
+}
+export interface SnapshotFindResult {
+  ok: boolean;
+  query: string;
+  matches: SnapshotEntry[];
+  truncated: boolean;
+  error: string | null;
+}
+/** List a snapshot folder; null opens the template's file root. */
+export const listSnapshotFolder = (id: string, backupId: string, path: string | null) =>
+  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backups/${backupId}/ls`, { path });
+export const findInSnapshot = (id: string, backupId: string, query: string) =>
+  request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backups/${backupId}/find`, { query });
+export const restoreSnapshotFiles = (
+  id: string,
+  backupId: string,
+  body: { paths: string[]; mode: "beside" | "overwrite"; stamp?: string },
+) => request<{ task_id: string }>("POST", `/cloud/tenants/${id}/backups/${backupId}/restore-files`, body);
 
 // ---- CloudManager: pinned images, discovery / import ----
 

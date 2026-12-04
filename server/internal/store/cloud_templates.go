@@ -31,16 +31,20 @@ type CloudTemplate struct {
 	Variables      json.RawMessage
 	Ports          json.RawMessage
 	DataDirs       []string
-	Version        int
-	TenantCount    int
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// PostFileRestore runs after single files were restored into the
+	// stack; FileRoot is where the snapshot browser opens.
+	PostFileRestore string
+	FileRoot        string
+	Version         int
+	TenantCount     int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 const cloudTemplateSelect = `
 	SELECT ct.id, ct.slug, ct.name, ct.description, ct.builtin_key, ct.compose,
 	       ct.pre_start, ct.post_install, ct.pre_backup, ct.post_backup, ct.backup_excludes, ct.freeze_first,
-	       ct.variables, ct.ports, ct.data_dirs, ct.version,
+	       ct.variables, ct.ports, ct.data_dirs, ct.post_file_restore, ct.file_root, ct.version,
 	       (SELECT count(*) FROM cloud_tenants t WHERE t.template_id = ct.id),
 	       ct.created_at, ct.updated_at
 	FROM cloud_templates ct`
@@ -49,7 +53,7 @@ func scanCloudTemplate(row pgx.Row) (CloudTemplate, error) {
 	var t CloudTemplate
 	err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Description, &t.BuiltinKey, &t.Compose,
 		&t.PreStart, &t.PostInstall, &t.PreBackup, &t.PostBackup, &t.BackupExcludes, &t.FreezeFirst,
-		&t.Variables, &t.Ports, &t.DataDirs, &t.Version, &t.TenantCount, &t.CreatedAt, &t.UpdatedAt)
+		&t.Variables, &t.Ports, &t.DataDirs, &t.PostFileRestore, &t.FileRoot, &t.Version, &t.TenantCount, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -99,6 +103,10 @@ type CloudTemplateInput struct {
 	Variables      json.RawMessage
 	Ports          json.RawMessage
 	DataDirs       []string
+	// PostFileRestore runs after single files were restored into the
+	// stack; FileRoot is where the snapshot browser opens.
+	PostFileRestore string
+	FileRoot        string
 }
 
 func (in *CloudTemplateInput) normalize() {
@@ -119,11 +127,11 @@ func CreateCloudTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in 
 	err := tx.QueryRow(ctx, `
 		INSERT INTO cloud_templates (tenant_id, slug, name, description, builtin_key, compose,
 		                             pre_start, post_install, pre_backup, post_backup, backup_excludes, freeze_first,
-		                             variables, ports, data_dirs)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+		                             variables, ports, data_dirs, post_file_restore, file_root)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
 		tenantID, in.Slug, in.Name, in.Description, in.BuiltinKey, in.Compose,
 		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
-		in.Variables, in.Ports, in.DataDirs).Scan(&id)
+		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot).Scan(&id)
 	return id, err
 }
 
@@ -134,14 +142,26 @@ func UpdateCloudTemplate(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudT
 	tag, err := tx.Exec(ctx, `
 		UPDATE cloud_templates SET slug=$2, name=$3, description=$4, compose=$5,
 		       pre_start=$6, post_install=$7, pre_backup=$8, post_backup=$9, backup_excludes=$10, freeze_first=$11,
-		       variables=$12, ports=$13, data_dirs=$14, version = version + 1, updated_at = now()
+		       variables=$12, ports=$13, data_dirs=$14, post_file_restore=$15, file_root=$16,
+		       version = version + 1, updated_at = now()
 		WHERE id = $1`,
 		id, in.Slug, in.Name, in.Description, in.Compose,
 		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
-		in.Variables, in.Ports, in.DataDirs)
+		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	return err
+}
+
+// FillCloudTemplateFileRestore gives a built-in template seeded before
+// file restores existed its file-restore hook and browser root. Only the
+// two new fields change (no version bump: deploys are unaffected), and
+// only where both are still empty.
+func FillCloudTemplateFileRestore(ctx context.Context, tx pgx.Tx, builtinKey, hook, root string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_templates SET post_file_restore = $2, file_root = $3
+		WHERE builtin_key = $1 AND post_file_restore = '' AND file_root = ''`, builtinKey, hook, root)
 	return err
 }
 

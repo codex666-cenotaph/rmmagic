@@ -549,3 +549,22 @@ export function ScreenIcon(p: IconProps) {
     </Svg>
   );
 }
+
+/** A folder. */
+export function FolderIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1z" />
+    </Svg>
+  );
+}
+
+/** A file. */
+export function FileIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z" />
+      <path d="M14 3v5h5" />
+    </Svg>
+  );
+}

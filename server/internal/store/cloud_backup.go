@@ -211,12 +211,17 @@ type CloudBackup struct {
 	Error           *string    `json:"error"`
 	StartedAt       time.Time  `json:"started_at"`
 	FinishedAt      *time.Time `json:"finished_at"`
+	// file_restore: the paths restored (relative to the tenant folder;
+	// where they ended up once finished) and 'beside' or 'overwrite'.
+	Paths       []string `json:"paths"`
+	RestoreMode *string  `json:"restore_mode"`
 }
 
 const cloudBackupSelect = `
 	SELECT b.id, b.cloud_tenant_id, b.tenant_name, b.policy_id, b.destination_id, d.name, b.server_id, s.name,
 	       b.job_id, b.kind, b.trigger, b.status, b.snapshot_id, b.snapshot_time, b.source_snapshot,
-	       b.added_bytes, b.total_bytes, b.pruned, b.error, b.started_at, b.finished_at
+	       b.added_bytes, b.total_bytes, b.pruned, b.error, b.started_at, b.finished_at,
+	       b.paths, b.restore_mode
 	FROM cloud_backups b
 	LEFT JOIN cloud_backup_destinations d ON d.id = b.destination_id
 	LEFT JOIN cloud_servers s ON s.id = b.server_id`
@@ -225,7 +230,8 @@ func scanCloudBackup(row pgx.Row) (CloudBackup, error) {
 	var b CloudBackup
 	err := row.Scan(&b.ID, &b.CloudTenantID, &b.TenantName, &b.PolicyID, &b.DestinationID, &b.DestinationName,
 		&b.ServerID, &b.ServerName, &b.JobID, &b.Kind, &b.Trigger, &b.Status, &b.SnapshotID, &b.SnapshotTime,
-		&b.SourceSnapshot, &b.AddedBytes, &b.TotalBytes, &b.Pruned, &b.Error, &b.StartedAt, &b.FinishedAt)
+		&b.SourceSnapshot, &b.AddedBytes, &b.TotalBytes, &b.Pruned, &b.Error, &b.StartedAt, &b.FinishedAt,
+		&b.Paths, &b.RestoreMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return b, ErrNotFound
 	}
@@ -236,10 +242,10 @@ func InsertCloudBackup(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, b Clo
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO cloud_backups (tenant_id, cloud_tenant_id, tenant_name, policy_id, destination_id, server_id,
-		                           job_id, kind, trigger, source_snapshot)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		                           job_id, kind, trigger, source_snapshot, paths, restore_mode)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 		tenantID, b.CloudTenantID, b.TenantName, b.PolicyID, b.DestinationID, b.ServerID,
-		b.JobID, b.Kind, b.Trigger, b.SourceSnapshot).Scan(&id)
+		b.JobID, b.Kind, b.Trigger, b.SourceSnapshot, b.Paths, b.RestoreMode).Scan(&id)
 	return id, err
 }
 
@@ -307,6 +313,9 @@ type CloudBackupResult struct {
 	AddedBytes   *int64
 	TotalBytes   *int64
 	Error        *string
+	// Paths, when set, replaces the recorded paths (a file restore reports
+	// where the items ended up).
+	Paths []string
 }
 
 func FinishCloudBackup(ctx context.Context, tx pgx.Tx, id uuid.UUID, r CloudBackupResult) error {
@@ -316,8 +325,9 @@ func FinishCloudBackup(ctx context.Context, tx pgx.Tx, id uuid.UUID, r CloudBack
 	}
 	_, err := tx.Exec(ctx, `
 		UPDATE cloud_backups SET status=$2, snapshot_id=COALESCE($3, snapshot_id),
-			snapshot_time=COALESCE($4, snapshot_time), added_bytes=$5, total_bytes=$6, error=$7, finished_at=now()
-		WHERE id=$1`, id, status, r.SnapshotID, r.SnapshotTime, r.AddedBytes, r.TotalBytes, r.Error)
+			snapshot_time=COALESCE($4, snapshot_time), added_bytes=$5, total_bytes=$6, error=$7, finished_at=now(),
+			paths=COALESCE($8, paths)
+		WHERE id=$1`, id, status, r.SnapshotID, r.SnapshotTime, r.AddedBytes, r.TotalBytes, r.Error, r.Paths)
 	return err
 }
 

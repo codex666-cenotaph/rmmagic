@@ -17,9 +17,7 @@ restic_setup || die "could not set up restic"
 restic_reachable || die "backup destination unreachable"
 
 # The snapshot may come from another server (different data root).
-SRC=$(rs snapshots --json "$SNAP" 2>/dev/null | sed -n 's/.*"paths":\["\([^"]*\)".*/\1/p' | head -n 1)
-[ -n "$SRC" ] || die "snapshot $SNAP not found in $RESTIC_REPOSITORY"
-case "$SRC" in /*/*) ;; *) die "unexpected snapshot path $SRC" ;; esac
+snapshot_src "$SNAP"
 echo "==> Restoring snapshot ${SNAP:0:8} (taken from $SRC)"
 
 STAGE="$P.restore-$$"
