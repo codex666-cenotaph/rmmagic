@@ -731,6 +731,18 @@ func (s *Server) snapshotTask(w http.ResponseWriter, r *http.Request, body any,
 	writeJSON(w, http.StatusAccepted, map[string]any{"task_id": task.JobID})
 }
 
+// Browsing and searching a snapshot shows a customer's personal files:
+// every folder opened and every search is in the audit log (who, which
+// tenant and snapshot, which folder or search term).
+func snapshotAudit(ctx context.Context, tx pgx.Tx, action string, t store.CloudTenant, b store.CloudBackup,
+	task cloud.Task, details map[string]any) error {
+	details["name"] = t.Name
+	details["snapshot"] = b.SnapshotID
+	details["snapshot_time"] = b.SnapshotTime
+	details["job_id"] = task.JobID
+	return recordAudit(ctx, tx, action, "cloud_tenant", t.ID, details)
+}
+
 // handleListSnapshotFolder lists one folder of a snapshot. Without a
 // path it opens the template's browser root.
 func (s *Server) handleListSnapshotFolder(w http.ResponseWriter, r *http.Request) {
@@ -739,7 +751,17 @@ func (s *Server) handleListSnapshotFolder(w http.ResponseWriter, r *http.Request
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
 	s.snapshotTask(w, r, &req, func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, _ store.CloudServer, b store.CloudBackup) (cloud.Task, error) {
-		return cloud.StartSnapshotList(ctx, tx, s.Box, p.TenantID, t, b, req.Path, userIDPtr(p))
+		task, err := cloud.StartSnapshotList(ctx, tx, s.Box, p.TenantID, t, b, req.Path, userIDPtr(p))
+		if err != nil {
+			return task, err
+		}
+		var folder string
+		if req.Path != nil {
+			folder = strings.Trim(*req.Path, "/")
+		} else if spec, err := cloud.FileRestoreSpec(ctx, tx, t); err == nil {
+			folder = spec.FileRoot // or the tenant folder, if the snapshot lacks it
+		}
+		return task, snapshotAudit(ctx, tx, "cloud.tenant.snapshot_browse", t, b, task, map[string]any{"path": folder})
 	})
 }
 
@@ -749,7 +771,12 @@ func (s *Server) handleFindInSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
 	s.snapshotTask(w, r, &req, func(ctx context.Context, tx pgx.Tx, t store.CloudTenant, _ store.CloudServer, b store.CloudBackup) (cloud.Task, error) {
-		return cloud.StartSnapshotFind(ctx, tx, s.Box, p.TenantID, t, b, req.Query, userIDPtr(p))
+		task, err := cloud.StartSnapshotFind(ctx, tx, s.Box, p.TenantID, t, b, req.Query, userIDPtr(p))
+		if err != nil {
+			return task, err
+		}
+		return task, snapshotAudit(ctx, tx, "cloud.tenant.snapshot_search", t, b, task,
+			map[string]any{"query": strings.TrimSpace(req.Query)})
 	})
 }
 

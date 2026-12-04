@@ -31,6 +31,9 @@ export function SnapshotBrowser({
   onClose: () => void;
   onStarted: () => void;
 }) {
+  // Nothing is read from the snapshot until the user has acknowledged
+  // that they are about to see personal data and that it is logged.
+  const [agreed, setAgreed] = useState(false);
   const [listTask, setListTask] = useState<string | null>(null);
   const [findTask, setFindTask] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -59,9 +62,9 @@ export function SnapshotBrowser({
   });
 
   useEffect(() => {
-    ls.mutate(null);
+    if (agreed) ls.mutate(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [agreed]);
 
   const lt = useCloudTask(listTask);
   const ft = useCloudTask(findTask);
@@ -116,9 +119,42 @@ export function SnapshotBrowser({
     if (confirm(msg)) restore.mutate();
   };
 
+  if (!agreed) {
+    return (
+      <Modal title="Personal data ahead" onClose={onClose}>
+        <div className="snapshot-consent">
+          <p className="notice warn">
+            <b>You are about to look inside the files of {tenant.display_name || tenant.name}.</b> This backup holds
+            the personal data of its users: their documents, photos and file names (snapshot of{" "}
+            {fmtTime(backup.snapshot_time)}).
+          </p>
+          <ul>
+            <li>Only open what you need for this restore, and only with the customer's request or consent.</li>
+            <li>
+              <b>Every folder you open and every search is logged</b> in the audit log with your name, the tenant, the
+              snapshot and the folder or search term. So is every restore.
+            </li>
+            <li>File contents are not shown here: you see names, sizes and dates, and can put items back.</li>
+          </ul>
+          <div className="snapshot-actions">
+            <button type="button" onClick={onClose} style={{ marginLeft: "auto" }}>
+              Cancel
+            </button>
+            <button type="button" className="primary" onClick={() => setAgreed(true)} autoFocus>
+              I understand, open the snapshot
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <Modal title={`Restore files — snapshot of ${fmtTime(backup.snapshot_time)}`} onClose={onClose} resizable>
       <div className="snapshot-browser">
+        <p className="notice warn snapshot-logged" role="note">
+          Personal data — every folder you open and every search is recorded in the audit log under your name.
+        </p>
         <form
           className="snapshot-search"
           onSubmit={(e) => {

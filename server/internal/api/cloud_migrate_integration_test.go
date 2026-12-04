@@ -417,6 +417,32 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	if tenant(tid)["status"] != "running" {
 		t.Fatal("tenant status changed by a file restore")
 	}
+	// Looking into a customer's files is audited: who opened which folder
+	// and searched for what, in which snapshot.
+	seen := map[string]bool{}
+	for _, e := range alpha.get(t, "/api/v1/audit?limit=200", 200)["entries"].([]any) {
+		m := e.(map[string]any)
+		d, _ := m["details"].(map[string]any)
+		if m["target_id"] != tid || m["actor_name"] == "" || d["snapshot"] != snap {
+			continue
+		}
+		switch m["action"] {
+		case "cloud.tenant.snapshot_browse":
+			seen["browse "+fmt.Sprint(d["path"])] = true
+		case "cloud.tenant.snapshot_search":
+			seen["search "+fmt.Sprint(d["query"])] = true
+		case "cloud.tenant.file_restore":
+			seen["restore "+fmt.Sprint(d["mode"])] = true
+		}
+	}
+	for _, want := range []string{"browse nextcloud-data/data", "search report", "restore beside"} {
+		if !seen[want] {
+			t.Errorf("audit log has no %q: %v", want, seen)
+		}
+	}
+	if seen["browse ../etc"] || seen["search *"] {
+		t.Error("refused requests must not be audited as views")
+	}
 
 	// --- copy dst → src with manual cutover, copy left stopped ---
 	cp := alpha.post(t, "/api/v1/cloud/migrations", obj{"tenant_ids": []string{tid}, "target_server_id": srcID,
