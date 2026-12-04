@@ -502,3 +502,28 @@ func TestSupersededHooks(t *testing.T) {
 		t.Fatal("unexpected superseded hooks")
 	}
 }
+
+func TestStuckAfterCancel(t *testing.T) {
+	now := time.Now()
+	seen := now.Add(-10 * time.Second)
+	sent := now.Add(-10 * time.Minute)
+	job := &store.JobProgress{Status: "sent", TimeoutS: 86400, CreatedAt: sent, SentAt: &sent,
+		DeviceStatus: "active", DeviceLastSeen: &seen}
+	jid := uuid.New()
+	m := store.CloudMigration{Status: "running", Stage: StageSync, ActiveJobID: &jid, UpdatedAt: now.Add(-5 * time.Minute)}
+	if r := StuckReason(m, job, now); r != "" {
+		t.Fatalf("a running copy is not stuck: %q", r)
+	}
+	m.CancelRequested = true
+	if r := StuckReason(m, job, now); r == "" {
+		t.Fatal("a cancelled copy that doesn't stop can't be aborted")
+	}
+	m.UpdatedAt = now.Add(-30 * time.Second)
+	if r := StuckReason(m, job, now); r != "" {
+		t.Fatalf("aborted before the grace period: %q", r)
+	}
+	m.UpdatedAt, m.Stage = now.Add(-5*time.Minute), StageFinal
+	if r := StuckReason(m, job, now); r != "" {
+		t.Fatalf("frozen step abortable after cancel: %q", r)
+	}
+}
