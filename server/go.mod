@@ -1,6 +1,6 @@
 module github.com/codex666-cenotaph/rmmagic/server
 
-go 1.25.11
+go 1.26.11
 
 require github.com/codex666-cenotaph/rmmagic/shared v0.0.0
 
