@@ -19,8 +19,9 @@ const PHASE_CLASS: Record<api.DeviceUpdate["phase"], string> = {
 // UpdatesPage manages the signed agent-release catalog: register releases,
 // roll one out to a target, and watch each device's update phase.
 export function UpdatesPage() {
-  const { can } = useAuth();
+  const { can, hasTenantWide } = useAuth();
   const canManage = can("agent.update");
+  const isTenantWide = hasTenantWide("agent.update");
   const qc = useQueryClient();
 
   const releases = useQuery({ queryKey: ["agent-releases"], queryFn: () => api.listReleases() });
@@ -156,6 +157,8 @@ export function UpdatesPage() {
           </tbody>
         </table>
       )}
+
+      <RollingUpdatePanel canManage={canManage && isTenantWide} hostByID={hostByID} />
 
       <SectionHeader title="Rollout status" description="Devices currently being offered an update." />
       {canManage && stuck.length > 0 && (
@@ -582,5 +585,196 @@ function UpgradeDialog({ devices, onClose }: { devices: api.Device[]; onClose: (
         </div>
       </div>
     </Modal>
+  );
+}
+
+const ROLLOUT_CLASS: Record<api.AgentRollout["status"], string> = {
+  running: "on",
+  paused: "badge-warn",
+  completed: "",
+  cancelled: "",
+};
+
+// RollingUpdatePanel runs the rolling update job: every outdated agent
+// gets the newest release for its OS, one at a time. A failure pauses the
+// job; resuming continues with the agents that are still outdated.
+function RollingUpdatePanel({
+  canManage,
+  hostByID,
+}: {
+  canManage: boolean;
+  hostByID: Map<string, api.Device>;
+}) {
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["agent-rollout"],
+    queryFn: api.getAgentRollout,
+    refetchInterval: 5_000,
+  });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["agent-rollout"] });
+    void qc.invalidateQueries({ queryKey: ["device-updates"] });
+  };
+  const startMut = useMutation({ mutationFn: api.startAgentRollout, onSuccess: refresh });
+  const actMut = useMutation({
+    mutationFn: (v: { id: string; action: "pause" | "resume" | "cancel"; skip?: boolean }) =>
+      api.agentRolloutAction(v.id, v.action, { skip_failed: v.skip }),
+    onSuccess: refresh,
+  });
+
+  const ro = q.data?.rollout ?? null;
+  const outdated = q.data?.outdated ?? [];
+  const offline = outdated.filter((d) => !d.online).length;
+  const active = ro && (ro.status === "running" || ro.status === "paused");
+  const skipped = new Set(ro && active ? ro.skipped_device_ids : []);
+  const host = (id: string | null) =>
+    (id && (hostByID.get(id)?.hostname ?? outdated.find((d) => d.device_id === id)?.hostname)) ||
+    id ||
+    "";
+  const busy = startMut.isPending || actMut.isPending;
+
+  return (
+    <>
+      <SectionHeader
+        title="Rolling update"
+        description="Updates every outdated agent to the newest release for its OS, one at a time. A failed update pauses the job; offline agents are updated when they come back online."
+        actions={
+          canManage &&
+          !active && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || outdated.length === 0}
+              title={outdated.length === 0 ? "All agents are up to date" : undefined}
+              onClick={() => {
+                if (
+                  confirm(
+                    `Start a rolling update of ${outdated.length} outdated agent${outdated.length === 1 ? "" : "s"}?`,
+                  )
+                )
+                  startMut.mutate();
+              }}
+            >
+              Start rolling update
+            </button>
+          )
+        }
+      />
+      {q.error && <ErrorText error={q.error} />}
+      <ErrorText error={startMut.error ?? actMut.error} />
+      {ro && (
+        <div className="card">
+          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+            <span className={`badge ${ROLLOUT_CLASS[ro.status]}`}>{ro.status}</span>
+            <span>
+              {ro.updated_count} updated · {outdated.length} outdated
+              {offline > 0 && ` (${offline} offline)`} · {q.data?.up_to_date ?? 0} up to date
+            </span>
+            <span className="muted">
+              {ro.finished_at
+                ? `ended ${fmtRelative(ro.finished_at)}`
+                : `started ${fmtRelative(ro.created_at)}`}
+            </span>
+            {canManage && active && (
+              <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+                {ro.status === "running" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => actMut.mutate({ id: ro.id, action: "pause" })}
+                  >
+                    Pause
+                  </button>
+                )}
+                {ro.status === "paused" && (
+                  <>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      onClick={() => actMut.mutate({ id: ro.id, action: "resume" })}
+                    >
+                      Resume
+                    </button>
+                    {ro.paused_device_id && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        title="Resume, leaving this agent out of the rolling update"
+                        onClick={() => actMut.mutate({ id: ro.id, action: "resume", skip: true })}
+                      >
+                        Resume, skip {host(ro.paused_device_id)}
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm("Cancel the rolling update?")) actMut.mutate({ id: ro.id, action: "cancel" });
+                  }}
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+          </div>
+          {ro.status === "running" && ro.current_device_id && (
+            <p style={{ margin: "8px 0 0" }}>
+              Updating <strong>{host(ro.current_device_id)}</strong> to {ro.current_version}
+              {ro.current_started_at && ` (since ${fmtRelative(ro.current_started_at)})`}
+            </p>
+          )}
+          {ro.status === "running" && !ro.current_device_id && offline > 0 && (
+            <p className="muted" style={{ margin: "8px 0 0" }}>
+              Waiting for {offline} offline agent{offline === 1 ? "" : "s"} to come back online.
+            </p>
+          )}
+          {ro.status === "paused" && ro.paused_reason && (
+            <p className="error" style={{ margin: "8px 0 0" }}>
+              {ro.paused_reason}
+            </p>
+          )}
+        </div>
+      )}
+      {outdated.length === 0 ? (
+        <p className="muted">All agents run the newest release for their platform.</p>
+      ) : (
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Platform</th>
+              <th>Running</th>
+              <th>Newest</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {outdated.map((d) => (
+              <tr key={d.device_id}>
+                <td>{d.hostname}</td>
+                <td>{d.platform}</td>
+                <td>{d.agent_version || "unknown"}</td>
+                <td>{d.target_version}</td>
+                <td>
+                  {ro?.status === "running" && ro.current_device_id === d.device_id ? (
+                    <span className="badge on">updating{d.phase ? ` · ${d.phase.replace("_", " ")}` : ""}</span>
+                  ) : skipped.has(d.device_id) ? (
+                    <span className="badge">skipped</span>
+                  ) : d.online ? (
+                    <span className="badge">online</span>
+                  ) : (
+                    <span className="badge off">offline</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
   );
 }

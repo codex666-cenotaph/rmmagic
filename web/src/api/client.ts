@@ -1478,6 +1478,48 @@ export const rolloutRelease = (
 export const listDeviceUpdates = () =>
   request<{ updates: DeviceUpdate[] }>("GET", "/device-updates");
 
+// Rolling update: walks every outdated agent one at a time; pauses when
+// one fails. Offline agents are updated when they reconnect.
+export type AgentRollout = {
+  id: string;
+  status: "running" | "paused" | "completed" | "cancelled";
+  current_device_id: string | null;
+  current_version?: string;
+  current_started_at: string | null;
+  paused_device_id: string | null;
+  paused_reason?: string;
+  skipped_device_ids: string[];
+  updated_count: number;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+};
+
+export type OutdatedAgent = {
+  device_id: string;
+  hostname: string;
+  platform: string;
+  agent_version: string;
+  target_version: string;
+  online: boolean;
+  phase?: DeviceUpdate["phase"];
+};
+
+export const getAgentRollout = () =>
+  request<{ rollout: AgentRollout | null; outdated: OutdatedAgent[]; up_to_date: number }>(
+    "GET",
+    "/agent-rollout",
+  );
+
+export const startAgentRollout = () =>
+  request<{ rollout: AgentRollout }>("POST", "/agent-rollout", {});
+
+export const agentRolloutAction = (
+  id: string,
+  action: "pause" | "resume" | "cancel",
+  body: { skip_failed?: boolean } = {},
+) => request<{ rollout: AgentRollout }>("POST", `/agent-rollout/${id}/${action}`, body);
+
 export const setUpdateChannel = (deviceId: string, channel: ReleaseChannel) =>
   request<unknown>("POST", `/devices/${deviceId}/update-channel`, { channel });
 

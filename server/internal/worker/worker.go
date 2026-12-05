@@ -62,6 +62,7 @@ func (w *Worker) Run(ctx context.Context) {
 	t := time.NewTicker(w.Interval)
 	defer t.Stop()
 	w.Log.Info("worker started", "interval", w.Interval.String())
+	go w.runRollouts(ctx)
 	for {
 		select {
 		case <-ctx.Done():

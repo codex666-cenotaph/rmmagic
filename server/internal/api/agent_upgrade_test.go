@@ -18,9 +18,11 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/api/agentupgrade"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/bootstrap"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
 )
 
 func TestAgentUpgradeScripts(t *testing.T) {
@@ -218,5 +220,105 @@ func TestAgentUpgradeIntegration(t *testing.T) {
 	})
 	if final.Phase != "applied" || final.Error != "" || final.Version != "0.1.0-70-gabcdef1" {
 		t.Fatalf("newer build should clear the stale failure: %+v", final)
+	}
+}
+
+func TestRollingUpdateIntegration(t *testing.T) {
+	dsn := os.Getenv("RMM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("RMM_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	priv, err := store.Open(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer priv.Close()
+	applyMigrations(t, ctx, priv)
+	if _, err := bootstrap.Run(ctx, priv, bootstrap.Input{
+		TenantName: "MSP Alpha", Slug: "alpha", Email: "owner@alpha.test", Password: "alpha-owner-pass-1"}); err != nil {
+		t.Fatal(err)
+	}
+	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appStore.Close()
+	box, _ := secrets.NewBox(strings.Repeat("0badc0de", 8))
+	srv := NewServer(appStore, box, slog.New(slog.NewTextHandler(io.Discard, nil)), false)
+	if srv.Blobs, err = storage.NewFS(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	pub, key, _ := ed25519.GenerateKey(nil)
+	dir, _ := writeBundle(t, "2.0.0", base64.StdEncoding.EncodeToString(pub))
+	if err := srv.RegisterBundledAgents(ctx, dir, base64.StdEncoding.EncodeToString(key.Seed()), "stable"); err != nil {
+		t.Fatal(err)
+	}
+
+	gw := gateway.New(appStore, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv.Gateway = gw
+	wk := worker.New(appStore, slog.New(slog.NewTextHandler(io.Discard, nil)), gw)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	if r, err := http.Post(ts.URL+"/api/v1/agent-upgrades", "application/json", strings.NewReader(`{"device_ids":[]}`)); err != nil || r.StatusCode != 401 {
+		t.Fatalf("anonymous upgrade: %v %v", r.StatusCode, err)
+	}
+
+	c := newClient(t, ts.URL)
+	c.post(t, "/api/v1/auth/login", obj{"email": "owner@alpha.test", "password": "alpha-owner-pass-1"}, 200)
+	cust := c.post(t, "/api/v1/customers", obj{"name": "Acme"}, 201)
+	site := c.post(t, "/api/v1/customers/"+cust["id"].(string)+"/sites", obj{"name": "HQ"}, 201)
+	tok := c.post(t, "/api/v1/enrollment-tokens", obj{"site_id": site["id"], "max_uses": 10}, 201)
+	enroll := func(host, goos, arch string) string {
+		pk, _, _ := ed25519.GenerateKey(nil)
+		res := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
+			"token": tok["token"], "hostname": host, "os": goos, "arch": arch,
+			"agent_version": "0.1.0", "pubkey": base64.StdEncoding.EncodeToString(pk),
+		}, 201)
+		return res["device_id"].(string)
+	}
+	lin := enroll("lin", "linux", "amd64")
+	win := enroll("win", "windows", "amd64")
+	enroll("arm", "linux", "arm64") // no release for its platform
+
+	st := c.get(t, "/api/v1/agent-rollout", 200)
+	if st["rollout"] != nil || len(st["outdated"].([]any)) != 2 {
+		t.Fatalf("before: %v", st)
+	}
+	ro := c.post(t, "/api/v1/agent-rollout", obj{}, 201)["rollout"].(map[string]any)
+	id := ro["id"].(string)
+	c.post(t, "/api/v1/agent-rollout", obj{}, 409)
+
+	// Both outdated agents are offline: nothing is offered, the job waits.
+	wk.TickRollouts(ctx)
+	st = c.get(t, "/api/v1/agent-rollout", 200)
+	if r := st["rollout"].(map[string]any); r["status"] != "running" || r["current_device_id"] != nil {
+		t.Fatalf("waiting: %v", r)
+	}
+
+	c.post(t, "/api/v1/agent-rollout/"+id+"/pause", obj{}, 200)
+	c.post(t, "/api/v1/agent-rollout/"+id+"/pause", obj{}, 409)
+	c.post(t, "/api/v1/agent-rollout/"+id+"/resume", obj{"skip_failed": true}, 200)
+
+	// Once no agent is outdated anymore, the job completes.
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE devices SET agent_version='2.0.0' WHERE id = ANY($1::uuid[])`,
+			[]string{lin, win})
+		return err
+	})
+	wk.TickRollouts(ctx)
+	st = c.get(t, "/api/v1/agent-rollout", 200)
+	if r := st["rollout"].(map[string]any); r["status"] != "completed" || r["finished_at"] == nil ||
+		len(st["outdated"].([]any)) != 0 || st["up_to_date"].(float64) != 2 {
+		t.Fatalf("completed: %v", st)
+	}
+	c.post(t, "/api/v1/agent-rollout/"+id+"/cancel", obj{}, 409)
+
+	// A new job can start once the old one ended, and be cancelled.
+	id2 := c.post(t, "/api/v1/agent-rollout", obj{}, 201)["rollout"].(map[string]any)["id"].(string)
+	if r := c.post(t, "/api/v1/agent-rollout/"+id2+"/cancel", obj{}, 200)["rollout"].(map[string]any); r["status"] != "cancelled" {
+		t.Fatalf("cancel: %v", r)
 	}
 }
