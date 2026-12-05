@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-GO_VERSION="1.24.4"
+GO_VERSION="1.27.4"
 NODE_MAJOR="22"
 
 # ── helpers ──────────────────────────────────────────────────────────────────

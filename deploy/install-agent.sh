@@ -228,7 +228,7 @@ fi
 
 if [[ "${BIN_DONE:-0}" == 0 ]]; then
   in_checkout || die "--build needs a source checkout of rmmagic (agent/go.mod not found under $REPO_ROOT)"
-  GO="$(find_go)" || die "go toolchain not found. (sudo resets PATH, so a go under /usr/local/go or your home may be hidden — try: sudo env \"PATH=\$PATH\" ./install-agent.sh). Install Go 1.24+, or pass --bin PATH to use a prebuilt binary."
+  GO="$(find_go)" || die "go toolchain not found. (sudo resets PATH, so a go under /usr/local/go or your home may be hidden — try: sudo env \"PATH=\$PATH\" ./install-agent.sh). Install Go 1.27+, or pass --bin PATH to use a prebuilt binary."
   log "Building rmmagent from source (go: $GO)"
 
   VERSION="$(as_builder git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
