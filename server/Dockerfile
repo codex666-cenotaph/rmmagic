@@ -76,9 +76,9 @@ RUN --mount=type=secret,id=codesign_client_secret,required=false \
 # Install golang-migrate for the entrypoint
 RUN apk add --no-cache curl && \
     ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
-    curl -fsSL "https://github.com/golang-migrate/migrate/releases/download/v4.18.3/migrate.linux-${ARCH}.tar.gz" | tar -xz -C /usr/local/bin migrate
+    curl -fsSL "https://github.com/golang-migrate/migrate/releases/download/v4.20.1/migrate.linux-${ARCH}.tar.gz" | tar -xz -C /usr/local/bin migrate
 
-FROM alpine:3.20
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tzdata && \
     adduser -D -u 1000 rmm

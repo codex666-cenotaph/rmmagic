@@ -2,7 +2,7 @@
 set -euo pipefail
 
 GO_VERSION="1.27.4"
-NODE_MAJOR="22"
+NODE_MAJOR="26"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 

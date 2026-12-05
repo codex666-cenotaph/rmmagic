@@ -18,7 +18,7 @@ Management) platform for MSPs. Go control plane + Go endpoint agent
 
 ## Development
 
-Requirements: Go 1.27+, Docker, Node 22+ (dashboard), and optionally
+Requirements: Go 1.27+, Docker, Node 26+ (dashboard), and optionally
 `buf`, `golang-migrate`, `staticcheck`.
 
 ```sh
