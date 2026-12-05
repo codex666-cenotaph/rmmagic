@@ -1373,6 +1373,8 @@ export interface DeviceOSStatus {
   last_install_count: number;
   scan_in_flight: boolean;
   install_in_flight: boolean;
+  reboot_in_flight: boolean;
+  last_reboot_at: string | null;
   state: OSUpdateState;
 }
 
@@ -1429,6 +1431,10 @@ export const installOSUpdates = (body: {
   confirm_token?: string;
 }) =>
   request<{ results: OSUpdateRunResult[]; queued: number }>("POST", "/os-updates/install", body);
+
+// Restart devices now (only online ones; never one that is installing).
+export const rebootDevices = (body: { device_ids: string[]; confirm_token?: string }) =>
+  request<{ results: OSUpdateRunResult[]; queued: number }>("POST", "/os-updates/reboot", body);
 
 export type OSPolicyScheduleKind = "maintenance_window" | "daily";
 export type OSPolicyClass = "all" | "server" | "workstation";

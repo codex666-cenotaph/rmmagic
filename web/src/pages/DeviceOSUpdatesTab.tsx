@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, fmtRelative, fmtTime } from "../components/ui";
-import { OSStateBadge, osTitle, UpdateOSButton } from "../components/OSUpdate";
+import { OSStateBadge, osTitle, RebootButton, UpdateOSButton } from "../components/OSUpdate";
 import { JobStatusBadge, jobLabel } from "./JobsPage";
 
 const CLASS_LABEL: Record<api.DeviceClass, string> = {
@@ -62,6 +62,7 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
               {s.source && ` via ${s.source}`}
               {s.scan_in_flight && " · scan running…"}
               {s.install_in_flight && " · installing updates…"}
+              {s.reboot_in_flight && " · restarting…"}
             </p>
           </div>
           <div className="page-actions">
@@ -70,7 +71,16 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
                 {s.scan_in_flight ? "Scanning…" : "Scan now"}
               </button>
             )}
-            {device.status !== "decommissioned" && <UpdateOSButton device={device} />}
+            {device.status !== "decommissioned" && (
+              <>
+                <UpdateOSButton device={device} />
+                <RebootButton
+                  device={device}
+                  rebootPending={s.reboot_required}
+                  busy={s.reboot_in_flight || s.install_in_flight}
+                />
+              </>
+            )}
           </div>
         </div>
         <ErrorText error={scan.error} />
@@ -103,7 +113,16 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
             {s.pending_count} ({s.security_count} security)
           </dd>
           <dt>Restart</dt>
-          <dd>{s.reboot_required ? <span className="badge badge-warn">restart pending</span> : "not required"}</dd>
+          <dd>
+            {s.reboot_in_flight ? (
+              <span className="badge badge-warn">restarting…</span>
+            ) : s.reboot_required ? (
+              <span className="badge badge-warn">restart pending</span>
+            ) : (
+              "not required"
+            )}
+            {s.last_reboot_at && <span className="muted"> · last restarted {fmtRelative(s.last_reboot_at)}</span>}
+          </dd>
           <dt>Device class</dt>
           <dd>
             {CLASS_LABEL[s.class]}

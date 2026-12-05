@@ -18,7 +18,7 @@ import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
 import { DeviceLogTab } from "./DeviceLogTab";
 import { DeviceOSUpdatesTab } from "./DeviceOSUpdatesTab";
-import { UpdateOSButton } from "../components/OSUpdate";
+import { RebootButton, UpdateOSButton } from "../components/OSUpdate";
 import { TrashIcon, CheckIcon } from "../components/icons";
 
 type Tab = "stats" | "inventory" | "software" | "os-updates" | "health" | "alerts" | "log";
@@ -56,6 +56,15 @@ export function DeviceDetailPage() {
     queryFn: () => api.getDeviceHealth(id),
     refetchInterval: 30_000,
     enabled: tab === "health",
+  });
+
+  // Pending restart / in-flight state for the hero's Restart button
+  // (shared with the OS Updates tab's query).
+  const osStatus = useQuery({
+    queryKey: ["device-os-updates", id],
+    queryFn: () => api.getDeviceOSUpdates(id),
+    refetchInterval: 30_000,
+    enabled: can("osupdates.install"),
   });
 
   const decommissionMut = useMutation({
@@ -121,6 +130,11 @@ export function DeviceDetailPage() {
           <div className="hero-actions">
             <RemoteControlButton device={d} />
             <UpdateOSButton device={d} />
+            <RebootButton
+              device={d}
+              rebootPending={osStatus.data?.status.reboot_required}
+              busy={osStatus.data?.status.reboot_in_flight || osStatus.data?.status.install_in_flight}
+            />
             {canManage && (
               <>
                 <label className="inline-label">

@@ -9,7 +9,7 @@ exit /b %ERRORLEVEL%
 # (the same source Settings > Windows Update and WSUS use).
 #
 # Parameters (set by the server):
-#   RMM_PARAM_ACTION   scan | install
+#   RMM_PARAM_ACTION   scan | install | reboot
 #   RMM_PARAM_INCLUDE  all | security   (install: security = security,
 #                                        critical and definition updates)
 #   RMM_PARAM_UPGRADE  0 | 1            (install: also feature updates,
@@ -126,6 +126,15 @@ function Invoke-Scan {
 switch ($action) {
     'scan' {
         $null = Invoke-Scan
+        exit 0
+    }
+    'reboot' {
+        if (Test-RebootPending) { Log 'a restart was pending' }
+        Log 'restarting in 1 minute'
+        # A minute's grace so this result reaches the server first.
+        Emit 'rebooting' 1
+        & shutdown.exe /r /f /t 60 /c "rmmagic: restart requested from the dashboard" | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail ("shutdown.exe failed with exit code $LASTEXITCODE") }
         exit 0
     }
     'install' {

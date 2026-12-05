@@ -261,6 +261,15 @@ version in the fleet, so devices behind on cumulative updates stand out.
 | GET /devices/{id}/os-updates | devices.read | → `{status: DeviceOSStatus, updates: [{id, title, version?, current?, security, category, reboot}], jobs: [Job]}` (`jobs` only with scripts.read) |
 | POST /os-updates/scan | osupdates.install | `{device_ids: [uuid], confirm_token?}` → 201 `{results: [{device_id, hostname, job_id?, skipped?}], queued}` |
 | POST /os-updates/install | osupdates.install | `{device_ids, include?: all\|security, allow_upgrade?: bool, reboot?: never\|if_required\|always, confirm_token?}` → 201 as above |
+| POST /os-updates/reboot | osupdates.install | `{device_ids, confirm_token?}` → 201 as above. Restarts the devices about a minute after they receive the request |
+
+A restart (`/os-updates/reboot`, an `os_update` job with
+`parameters.ACTION` = `reboot`) only goes to devices whose agent is
+connected and that aren't installing updates, and expires after 10 minutes,
+so a device that comes back later is not restarted unexpectedly. Once the
+device has scheduled the restart its pending restart is cleared,
+`last_reboot_at` is set, and it is rescanned 15 minutes later.
+`DeviceOSStatus` also carries `reboot_in_flight`.
 
 `DeviceOSStatus.state` is one of `unsupported`, `not_scanned`, `error`,
 `security_updates`, `reboot_required`, `updates_available`, `up_to_date`.

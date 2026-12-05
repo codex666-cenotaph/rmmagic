@@ -23,6 +23,7 @@ import (
 var (
 	osUpdateScanActionID    = uuid.NewSHA1(uuid.NameSpaceOID, []byte("rmmagic.os_update.scan"))
 	osUpdateInstallActionID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("rmmagic.os_update.install"))
+	osUpdateRebootActionID  = uuid.NewSHA1(uuid.NameSpaceOID, []byte("rmmagic.os_update.reboot"))
 )
 
 // Overall OS update state of a device, worst first.
@@ -74,9 +75,11 @@ type deviceOSJSON struct {
 	LastInstallAt     *time.Time `json:"last_install_at"`
 	LastInstallStatus string     `json:"last_install_status"`
 	LastInstallCount  int        `json:"last_install_count"`
+	LastRebootAt      *time.Time `json:"last_reboot_at"`
 
 	ScanInFlight    bool   `json:"scan_in_flight"`
 	InstallInFlight bool   `json:"install_in_flight"`
+	RebootInFlight  bool   `json:"reboot_in_flight"`
 	State           string `json:"state"`
 }
 
@@ -91,6 +94,7 @@ func toDeviceOSJSON(d store.Device, st *store.DeviceOSStatus, busy map[string]bo
 		Online:     d.Status == "active" && d.LastSeenAt != nil && time.Since(*d.LastSeenAt) < onlineWindow,
 		LastSeenAt: d.LastSeenAt, Supported: osupdate.Supported(d.OS),
 		ScanInFlight: busy[osupdate.ActionScan], InstallInFlight: busy[osupdate.ActionInstall],
+		RebootInFlight: busy[osupdate.ActionReboot],
 	}
 	detected := ""
 	if st != nil {
@@ -102,6 +106,7 @@ func toDeviceOSJSON(d store.Device, st *store.DeviceOSStatus, busy map[string]bo
 		j.PendingCount, j.SecurityCount = st.PendingCount, st.SecurityCount
 		j.RebootRequired, j.Error, j.ScannedAt = st.RebootRequired, st.Error, st.ScannedAt
 		j.LastInstallAt, j.LastInstallStatus, j.LastInstallCount = st.LastInstallAt, st.LastInstallStatus, st.LastInstallCount
+		j.LastRebootAt = st.LastRebootAt
 	}
 	j.Class = osupdate.EffectiveClass(tags, detected)
 	j.State = osState(j)
@@ -387,8 +392,16 @@ func (s *Server) handleOSUpdateInstall(w http.ResponseWriter, r *http.Request) {
 	s.runOSUpdate(w, r, osupdate.ActionInstall)
 }
 
-// runOSUpdate queues a scan or an install on each requested device (the
-// device page's "Update OS" button sends one device). Devices that already
+// handleOSUpdateReboot restarts devices (e.g. to finish a pending restart
+// after updates). Only online devices are restarted, never one mid-install,
+// and the request expires within minutes so a device that comes back later
+// isn't restarted unexpectedly.
+func (s *Server) handleOSUpdateReboot(w http.ResponseWriter, r *http.Request) {
+	s.runOSUpdate(w, r, osupdate.ActionReboot)
+}
+
+// runOSUpdate queues a scan, an install or a restart on each requested
+// device (the device page's buttons send one device). Devices that already
 // have the same action queued or running are skipped.
 func (s *Server) runOSUpdate(w http.ResponseWriter, r *http.Request, action string) {
 	ctx := r.Context()
@@ -420,6 +433,9 @@ func (s *Server) runOSUpdate(w http.ResponseWriter, r *http.Request, action stri
 		}
 		params.Include, params.AllowUpgrade, params.Reboot = req.Include, req.AllowUpgrade, req.Reboot
 		timeoutS, expiry, actionID = osupdate.InstallTimeoutS, osupdate.ManualInstallExpiry, osUpdateInstallActionID
+	}
+	if action == osupdate.ActionReboot {
+		timeoutS, expiry, actionID = osupdate.RebootTimeoutS, osupdate.RebootExpiry, osUpdateRebootActionID
 	}
 	target := store.JobTarget{DeviceIDs: req.DeviceIDs}
 	expiresAt := time.Now().Add(expiry)
@@ -458,8 +474,23 @@ func (s *Server) runOSUpdate(w http.ResponseWriter, r *http.Request, action stri
 			}
 			if busy[action] {
 				res.Skipped = "an OS update " + action + " is already queued or running"
+				if action == osupdate.ActionReboot {
+					res.Skipped = "a restart is already queued"
+				}
 				results = append(results, res)
 				continue
+			}
+			if action == osupdate.ActionReboot {
+				if busy[osupdate.ActionInstall] {
+					res.Skipped = "updates are being installed; it restarts afterwards if they need it"
+					results = append(results, res)
+					continue
+				}
+				if !s.deviceConnected(dev) {
+					res.Skipped = "the device is offline"
+					results = append(results, res)
+					continue
+				}
 			}
 			jobID, commandID, err := store.CreateOSUpdateJob(ctx, tx, p.TenantID, dev.ID,
 				&p.UserID, nil, timeoutS, expiresAt, raw, body, lang)
@@ -491,6 +522,18 @@ func (s *Server) runOSUpdate(w http.ResponseWriter, r *http.Request, action stri
 	}
 	s.deliverJobs(ctx, p.TenantID, jobs)
 	writeJSON(w, http.StatusCreated, map[string]any{"results": results, "queued": len(jobs)})
+}
+
+// deviceConnected reports whether the device's agent is connected now
+// (by its last check-in when this server runs no gateway).
+func (s *Server) deviceConnected(d store.Device) bool {
+	if d.Status != "active" {
+		return false
+	}
+	if s.Gateway != nil {
+		return s.Gateway.Connected(d.ID)
+	}
+	return d.LastSeenAt != nil && time.Since(*d.LastSeenAt) < onlineWindow
 }
 
 // --- policies ------------------------------------------------------------------

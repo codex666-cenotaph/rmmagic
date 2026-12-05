@@ -592,6 +592,16 @@ export function OSUpdateIcon(p: IconProps) {
   );
 }
 
+/** Restart a device: a power symbol. */
+export function RestartIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <path d="M12 2v10" />
+      <path d="M18.4 6.6a9 9 0 1 1-12.8 0" />
+    </Svg>
+  );
+}
+
 /** OS patching section: a shield with a down arrow. */
 export function PatchIcon(p: IconProps) {
   return (

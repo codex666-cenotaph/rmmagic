@@ -16,7 +16,7 @@ import {
   usePageSize,
 } from "../components/ui";
 import { StatCard } from "../components/charts";
-import { OSStateBadge, OSUpdateDialog, osTitle, OS_LABEL, RunResults } from "../components/OSUpdate";
+import { OSStateBadge, OSUpdateDialog, RebootButton, RebootDialog, osTitle, OS_LABEL, RunResults } from "../components/OSUpdate";
 import { OSUpdateIcon, RedoIcon } from "../components/icons";
 
 type Filter = "all" | "attention" | api.OSUpdateState | "upgrade" | "behind";
@@ -62,6 +62,7 @@ export function OSUpdatesPage() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [installFor, setInstallFor] = useState<api.DeviceOSStatus[] | null>(null);
+  const [restartFor, setRestartFor] = useState<api.DeviceOSStatus[] | null>(null);
   const [scanResults, setScanResults] = useState<api.OSUpdateRunResult[] | null>(null);
   const [scanConfirm, setScanConfirm] = useState<api.DispatchConfirmation | null>(null);
   const [page, setPage] = useState(0);
@@ -137,6 +138,16 @@ export function OSUpdatesPage() {
                     ? `Scan ${selectedRows.length} selected`
                     : "Scan shown devices"}
               </button>
+              {selectedRows.length > 0 && (
+                <button
+                  type="button"
+                  className="danger"
+                  title="Restart the selected devices (asks for confirmation)"
+                  onClick={() => setRestartFor(selectedRows)}
+                >
+                  Restart {selectedRows.length} selected
+                </button>
+              )}
               <button
                 type="button"
                 className="primary"
@@ -378,6 +389,7 @@ export function OSUpdatesPage() {
                     <td>
                       <OSStateBadge state={d.state} />
                       {d.install_in_flight && <div className="muted">installing…</div>}
+                      {!d.install_in_flight && d.reboot_in_flight && <div className="muted">restarting…</div>}
                       {!d.install_in_flight && d.scan_in_flight && <div className="muted">scanning…</div>}
                       {d.error && (
                         <div className="muted" title={d.error}>
@@ -405,6 +417,11 @@ export function OSUpdatesPage() {
                               disabled={d.install_in_flight}
                               title={d.install_in_flight ? "An OS update is already running" : "Update OS"}
                               onClick={() => setInstallFor([d])}
+                            />
+                            <RebootButton
+                              device={{ id: d.device_id, hostname: d.hostname, os: d.os, online: d.online }}
+                              rebootPending={d.reboot_required}
+                              busy={d.reboot_in_flight || d.install_in_flight}
                             />
                           </IconActions>
                         )}
@@ -437,6 +454,16 @@ export function OSUpdatesPage() {
           devices={installFor.map((d) => ({ id: d.device_id, hostname: d.hostname, os: d.os }))}
           onClose={() => {
             setInstallFor(null);
+            setSelected(new Set());
+          }}
+        />
+      )}
+      {restartFor && (
+        <RebootDialog
+          devices={restartFor.map((d) => ({ id: d.device_id, hostname: d.hostname, os: d.os, online: d.online }))}
+          rebootPending={restartFor.length === 1 && restartFor[0].reboot_required}
+          onClose={() => {
+            setRestartFor(null);
             setSelected(new Set());
           }}
         />

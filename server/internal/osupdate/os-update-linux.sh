@@ -3,7 +3,7 @@
 # with the distribution's package manager (apt, dnf, yum or zypper).
 #
 # Parameters (set by the server):
-#   RMM_PARAM_ACTION   scan | install
+#   RMM_PARAM_ACTION   scan | install | reboot
 #   RMM_PARAM_INCLUDE  all | security        (install: which updates)
 #   RMM_PARAM_UPGRADE  0 | 1                 (install: also do a release
 #                                             upgrade where supported)
@@ -262,6 +262,17 @@ install_updates() {
 # --- main --------------------------------------------------------------------
 
 os_info
+
+if [ "$ACTION" = reboot ]; then
+	# A minute's grace so this result reaches the server first.
+	if reboot_needed 2>/dev/null; then echo "a restart was pending"; fi
+	echo "restarting in 1 minute"
+	out rebooting 1
+	shutdown -r +1 "rmmagic: restart requested from the dashboard" >/dev/null 2>&1 ||
+		(sleep 60 && systemctl reboot) >/dev/null 2>&1 &
+	exit 0
+fi
+
 [ -z "$PM" ] && fail "no supported package manager (apt, dnf, yum, zypper) found"
 
 case "$ACTION" in

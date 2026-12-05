@@ -5854,3 +5854,13 @@ button.tag-filter-chip.on {
   margin: 10px 0 4px;
   flex-wrap: wrap;
 }
+
+/* Icon action that needs attention (e.g. a restart is pending). */
+.icon-btn.icon-warn {
+  color: var(--warn);
+}
+
+.icon-btn.icon-warn:hover:not(:disabled) {
+  background: var(--warn-bg);
+  color: var(--warn);
+}

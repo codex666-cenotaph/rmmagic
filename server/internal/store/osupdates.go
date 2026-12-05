@@ -30,6 +30,7 @@ type DeviceOSStatus struct {
 	LastInstallStatus string
 	LastInstallCount  int
 	RescanAt          *time.Time
+	LastRebootAt      *time.Time
 	UpdatedAt         time.Time
 }
 
@@ -37,7 +38,7 @@ const osStatusSelect = `
 	SELECT device_id, os_name, os_version, os_build, detected_class, source,
 	       latest_version, upgrade_available, pending_count, security_count,
 	       reboot_required, updates, error, scanned_at, last_install_at,
-	       last_install_status, last_install_count, rescan_at, updated_at
+	       last_install_status, last_install_count, rescan_at, last_reboot_at, updated_at
 	FROM device_os_status`
 
 func scanOSStatus(row pgx.Row) (DeviceOSStatus, error) {
@@ -45,7 +46,7 @@ func scanOSStatus(row pgx.Row) (DeviceOSStatus, error) {
 	err := row.Scan(&s.DeviceID, &s.OSName, &s.OSVersion, &s.OSBuild, &s.DetectedClass, &s.Source,
 		&s.LatestVersion, &s.UpgradeAvailable, &s.PendingCount, &s.SecurityCount,
 		&s.RebootRequired, &s.Updates, &s.Error, &s.ScannedAt, &s.LastInstallAt,
-		&s.LastInstallStatus, &s.LastInstallCount, &s.RescanAt, &s.UpdatedAt)
+		&s.LastInstallStatus, &s.LastInstallCount, &s.RescanAt, &s.LastRebootAt, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, ErrNotFound
 	}
@@ -151,6 +152,21 @@ func RecordOSInstall(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUI
 		    last_install_count = EXCLUDED.last_install_count,
 		    rescan_at = EXCLUDED.rescan_at, updated_at = now()`,
 		deviceID, tenantID, at, status, count, rescanAt)
+	return err
+}
+
+// RecordOSReboot notes a restart the device has carried out: the pending
+// restart is cleared and the worker rescans at rescanAt, once the device is
+// back, to confirm it.
+func RecordOSReboot(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID,
+	at, rescanAt time.Time) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO device_os_status (device_id, tenant_id, last_reboot_at, rescan_at, updated_at)
+		VALUES ($1,$2,$3,$4,now())
+		ON CONFLICT (device_id) DO UPDATE SET
+		    reboot_required = false, last_reboot_at = EXCLUDED.last_reboot_at,
+		    rescan_at = EXCLUDED.rescan_at, updated_at = now()`,
+		deviceID, tenantID, at, rescanAt)
 	return err
 }
 

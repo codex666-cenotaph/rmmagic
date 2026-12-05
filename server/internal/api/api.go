@@ -198,6 +198,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/os-updates", Perm: auth.PermDevicesRead, Handler: s.handleListOSUpdates},
 		{Method: "POST", Pattern: "/api/v1/os-updates/scan", Perm: auth.PermOSUpdatesInstall, Handler: s.handleOSUpdateScan},
 		{Method: "POST", Pattern: "/api/v1/os-updates/install", Perm: auth.PermOSUpdatesInstall, Handler: s.handleOSUpdateInstall},
+		{Method: "POST", Pattern: "/api/v1/os-updates/reboot", Perm: auth.PermOSUpdatesInstall, Handler: s.handleOSUpdateReboot},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/os-updates", Perm: auth.PermDevicesRead, Handler: s.handleDeviceOSUpdates},
 		{Method: "GET", Pattern: "/api/v1/os-update-policies", Perm: auth.PermDevicesRead, Handler: s.handleListOSUpdatePolicies},
 		{Method: "POST", Pattern: "/api/v1/os-update-policies", Perm: auth.PermOSUpdatesManage, Handler: s.handleCreateOSUpdatePolicy},

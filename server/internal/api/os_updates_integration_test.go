@@ -244,6 +244,75 @@ func TestOSUpdatesIntegration(t *testing.T) {
 		t.Fatalf("periodic scans: %v (lin=%s lin2=%s)", scanned, lin, lin2)
 	}
 
+	// --- restart ---------------------------------------------------------------
+	// Only connected devices are restarted (mac is offline), never one that
+	// is installing updates, and a second request while one is queued is
+	// skipped.
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = now() - interval '1 hour' WHERE id=$1`, mac)
+		return err
+	})
+	rb := c.post(t, "/api/v1/os-updates/reboot", obj{"device_ids": []string{lin, mac, bsd}}, 201)
+	if rb["queued"].(float64) != 1 {
+		t.Fatalf("reboot queued: %v", rb)
+	}
+	var rebootJob string
+	for _, r := range rb["results"].([]any) {
+		m := r.(map[string]any)
+		switch m["hostname"] {
+		case "lin":
+			rebootJob, _ = m["job_id"].(string)
+		case "mac":
+			if m["skipped"] != "the device is offline" {
+				t.Fatalf("mac reboot: %v", m)
+			}
+		case "bsd":
+			if !strings.Contains(m["skipped"].(string), "freebsd") {
+				t.Fatalf("bsd reboot: %v", m)
+			}
+		}
+	}
+	if again := c.post(t, "/api/v1/os-updates/reboot", obj{"device_ids": []string{lin}}, 201); again["queued"].(float64) != 0 {
+		t.Fatalf("duplicate reboot queued: %v", again)
+	}
+	var rbParams json.RawMessage
+	var rbExpires time.Time
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT parameters, expires_at FROM jobs WHERE id=$1`, rebootJob).Scan(&rbParams, &rbExpires)
+	})
+	if osupdate.ParseParams(rbParams).Action != "reboot" || time.Until(rbExpires) > 15*time.Minute {
+		t.Fatalf("reboot job: params=%s expires=%v", rbParams, rbExpires)
+	}
+	if st := c.get(t, "/api/v1/devices/"+lin+"/os-updates", 200)["status"].(map[string]any); st["reboot_in_flight"] != true {
+		t.Fatalf("reboot in flight: %v", st)
+	}
+	winInst := c.post(t, "/api/v1/os-updates/install", obj{"device_ids": []string{win}}, 201)
+	if r := c.post(t, "/api/v1/os-updates/reboot", obj{"device_ids": []string{win}}, 201); r["queued"].(float64) != 0 ||
+		!strings.Contains(r["results"].([]any)[0].(map[string]any)["skipped"].(string), "being installed") {
+		t.Fatalf("reboot during install: %v", r)
+	}
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE jobs SET status='expired' WHERE id=$1`,
+			winInst["results"].([]any)[0].(map[string]any)["job_id"])
+		return err
+	})
+	complete(rebootJob, "succeeded", "OSU os_name=Ubuntu\nrestarting in 1 minute\nOSU rebooting=1\n", 0)
+	l = c.get(t, "/api/v1/devices/"+lin+"/os-updates", 200)["status"].(map[string]any)
+	if l["reboot_required"] != false || l["last_reboot_at"] == nil || l["reboot_in_flight"] != false ||
+		l["os_build"] != "5.15.0-105-generic" || l["pending_count"].(float64) != 1 {
+		t.Fatalf("after reboot: %v", l)
+	}
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT rescan_at FROM device_os_status WHERE device_id=$1`, lin).Scan(&rescanAt)
+	})
+	if rescanAt == nil || time.Until(*rescanAt) < 10*time.Minute {
+		t.Fatalf("rescan after restart: %v", rescanAt)
+	}
+	_ = priv.System(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = now()`)
+		return err
+	})
+
 	// --- policies ----------------------------------------------------------------
 	c.post(t, "/api/v1/os-update-policies", obj{"name": "bad", "scope_type": "tenant",
 		"schedule_kind": "maintenance_window", "start_time": "22:00"}, 400)

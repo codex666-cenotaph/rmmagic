@@ -38,6 +38,15 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, commandID string) error {
 	params := ParseParams(j.Parameters)
 	r := Parse(j.Output)
 
+	if params.Action == ActionReboot {
+		// A restart reports no scan; only a run that scheduled the restart
+		// changes the status. A failed one shows in the device's runs.
+		if j.Status != "succeeded" || !r.Rebooting {
+			return nil
+		}
+		return store.RecordOSReboot(ctx, tx, j.TenantID, j.DeviceID, at, at.Add(RescanDelay))
+	}
+
 	if r.Scanned {
 		updates, _ := json.Marshal(nonNil(r.Updates))
 		if err := store.RecordOSScan(ctx, tx, j.TenantID, j.DeviceID, store.OSScan{
@@ -158,6 +167,9 @@ func PolicyTarget(p store.OSUpdatePolicy, dev store.Device, st *store.DeviceOSSt
 	}
 	if busy[ActionInstall] {
 		return "an install is already queued or running"
+	}
+	if busy[ActionReboot] {
+		return "a restart is queued or running"
 	}
 	// A fresh scan that found nothing to do: skip the run (no job noise),
 	// unless the policy reboots anyway or a reboot is still pending.

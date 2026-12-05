@@ -3,7 +3,7 @@
 # softwareupdate(8).
 #
 # Parameters (set by the server):
-#   RMM_PARAM_ACTION   scan | install
+#   RMM_PARAM_ACTION   scan | install | reboot
 #   RMM_PARAM_INCLUDE  all | security        (install: which updates)
 #   RMM_PARAM_UPGRADE  0 | 1                 (install: also install a new
 #                                             major macOS version)
@@ -122,6 +122,13 @@ scan() {
 case "$ACTION" in
 scan)
 	scan
+	exit 0
+	;;
+reboot)
+	# A minute's grace so this result reaches the server first.
+	echo "restarting in 1 minute"
+	out rebooting 1
+	shutdown -r +1 >/dev/null 2>&1 &
 	exit 0
 	;;
 install)

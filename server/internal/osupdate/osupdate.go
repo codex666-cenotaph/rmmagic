@@ -36,6 +36,8 @@ var windowsScript string
 const (
 	ActionScan    = "scan"
 	ActionInstall = "install"
+	// ActionReboot restarts the device (a minute after reporting back).
+	ActionReboot = "reboot"
 )
 
 // Include values: which updates an install takes.
@@ -62,6 +64,12 @@ const (
 	// ManualInstallExpiry is how long a manually started install waits for
 	// an offline device.
 	ManualInstallExpiry = 24 * time.Hour
+	// RebootTimeoutS bounds a restart request; it only schedules the restart.
+	RebootTimeoutS = 300
+	// RebootExpiry is how long a restart waits for an offline device. Kept
+	// short so a device that comes back hours later isn't restarted
+	// unexpectedly.
+	RebootExpiry = 10 * time.Minute
 )
 
 // Supported reports whether OS updates are managed on goos.
@@ -89,7 +97,7 @@ func Script(goos string) (language, body string, ok bool) {
 // Params is what an os_update job does. It travels as the job's parameters
 // (RMM_PARAM_* in the script's environment).
 type Params struct {
-	Action string // scan | install
+	Action string // scan | install | reboot
 	// Install only:
 	Include      string // all | security
 	AllowUpgrade bool   // also feature / major-version upgrades
