@@ -22,6 +22,7 @@ import {
   EnrollIcon,
   HealthIcon,
   JobsIcon,
+  PatchIcon,
   PoliciesIcon,
   RmmIcon,
   RocketIcon,
@@ -89,6 +90,8 @@ const NAV: NavGroup[] = [
       { to: "/software", label: "Inventory", icon: LayersIcon },
       { to: "/deployments", label: "App Deployment", icon: AppsIcon, perm: "apps.read" },
       { to: "/apps", label: "Quick Deploy", icon: RocketIcon, perm: "apps.deploy" },
+      { to: "/os-updates", label: "OS Updates", icon: PatchIcon, perm: "devices.read" },
+      { to: "/os-update-automation", label: "OS Update Automation", icon: SchedulesIcon, perm: "devices.read" },
     ],
   },
   {

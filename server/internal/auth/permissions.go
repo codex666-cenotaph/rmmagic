@@ -32,6 +32,10 @@ const (
 	// root provisioning tasks on cloud servers through their agents.
 	PermCloudRead   Permission = "cloud.read"
 	PermCloudManage Permission = "cloud.manage"
+	// OS updates: osupdates.install scans for and installs OS updates on
+	// devices; osupdates.manage edits the OS update automation policies.
+	PermOSUpdatesInstall Permission = "osupdates.install"
+	PermOSUpdatesManage  Permission = "osupdates.manage"
 )
 
 // All enumerates every known permission; used for validation and for
@@ -47,6 +51,7 @@ func All() []Permission {
 		PermAlertsRead, PermAlertsManage,
 		PermShellConnect, PermAuditRead, PermTokensManage,
 		PermCloudRead, PermCloudManage,
+		PermOSUpdatesInstall, PermOSUpdatesManage,
 	}
 }
 
@@ -69,11 +74,12 @@ func BuiltinRolePermissions() map[string][]Permission {
 	technician := append([]Permission{
 		PermScriptsExecute, PermAppsDeploy, PermShellConnect,
 		PermDevicesManage, PermDevicesEnroll, PermAlertsManage,
+		PermOSUpdatesInstall,
 	}, readOnly...)
 	admin := append([]Permission{
 		PermUsersManage, PermOrgManage, PermScriptsManage,
 		PermPoliciesManage, PermAuditRead, PermAgentUpdate, PermAppsManage,
-		PermCloudManage,
+		PermCloudManage, PermOSUpdatesManage,
 	}, technician...)
 	owner := append([]Permission{PermTenantManage, PermTokensManage}, admin...)
 	return map[string][]Permission{

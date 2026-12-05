@@ -28,6 +28,7 @@ export function jobLabel(j: api.Job): string {
   }
   if (j.kind === "agent_upgrade") return "Upgrade agent";
   if (j.kind === "cloud_task") return "CloudManager task";
+  if (j.kind === "os_update") return j.parameters?.ACTION === "install" ? "OS update install" : "OS update scan";
   return j.script_name ?? "script";
 }
 

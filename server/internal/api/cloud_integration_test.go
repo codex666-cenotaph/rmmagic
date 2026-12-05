@@ -72,7 +72,7 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 			if err != nil {
 				t.Fatalf("no CommandRequest for %s: %v", what, err)
 			}
-			if cmd := env.GetCommandRequest(); cmd != nil {
+			if cmd := skipOSScan(env.GetCommandRequest()); cmd != nil {
 				if cmd.Kind != rmmpb.CommandKind_COMMAND_KIND_SCRIPT {
 					t.Fatalf("%s: cloud tasks must be script commands, got %v", what, cmd.Kind)
 				}

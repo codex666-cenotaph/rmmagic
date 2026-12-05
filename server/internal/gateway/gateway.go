@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/osupdate"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
@@ -253,6 +254,11 @@ func (g *Gateway) handleCommandResult(ctx context.Context, tenantID uuid.UUID, r
 		// If this job came from a health-check schedule, map its result to
 		// the device's health state. No-op for ordinary jobs.
 		if err := store.RecordJobHealth(ctx, tx, res.CommandId, exitCode, output); err != nil {
+			return err
+		}
+		// OS update scans/installs: record the device's OS status. No-op
+		// for other jobs.
+		if err := osupdate.ApplyResult(ctx, tx, res.CommandId); err != nil {
 			return err
 		}
 		// CloudManager tasks: apply the outcome (tenant status, server

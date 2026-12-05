@@ -146,6 +146,12 @@ func (w *Worker) tickTenant(ctx context.Context, tenantID uuid.UUID) {
 		w.Log.Error("worker: deployment reconciliation failed", "tenant_id", tenantID, "error", err)
 	}
 
+	// OS updates: keep device scans fresh and fire policies whose
+	// maintenance window (or daily slot) is open.
+	if err := w.reconcileOSUpdates(ctx, tenantID, time.Now()); err != nil {
+		w.Log.Error("worker: os update reconciliation failed", "tenant_id", tenantID, "error", err)
+	}
+
 	// CloudManager: apply stray task results, queue tenant health sweeps.
 	if err := w.reconcileCloud(ctx, tenantID); err != nil {
 		w.Log.Error("worker: cloud reconciliation failed", "tenant_id", tenantID, "error", err)

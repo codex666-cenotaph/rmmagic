@@ -580,3 +580,24 @@ export function FileIcon(p: IconProps) {
     </Svg>
   );
 }
+
+/** Update OS: a monitor with a download arrow. */
+export function OSUpdateIcon(p: IconProps) {
+  return (
+    <Svg size={p.size ?? 15}>
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+      <path d="M12 6v7M9 10l3 3 3-3" />
+    </Svg>
+  );
+}
+
+/** OS patching section: a shield with a down arrow. */
+export function PatchIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" />
+      <path d="M12 8v7M9 12l3 3 3-3" />
+    </Svg>
+  );
+}

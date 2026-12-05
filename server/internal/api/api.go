@@ -193,6 +193,18 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/agent-upgrades", Perm: auth.PermAgentUpdate, Handler: s.handleAgentUpgrade},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/update-channel", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceUpdateChannel},
 
+		// OS updates and upgrades: fleet build/version view, per-device
+		// status, manual scan/install, and the automation policies.
+		{Method: "GET", Pattern: "/api/v1/os-updates", Perm: auth.PermDevicesRead, Handler: s.handleListOSUpdates},
+		{Method: "POST", Pattern: "/api/v1/os-updates/scan", Perm: auth.PermOSUpdatesInstall, Handler: s.handleOSUpdateScan},
+		{Method: "POST", Pattern: "/api/v1/os-updates/install", Perm: auth.PermOSUpdatesInstall, Handler: s.handleOSUpdateInstall},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/os-updates", Perm: auth.PermDevicesRead, Handler: s.handleDeviceOSUpdates},
+		{Method: "GET", Pattern: "/api/v1/os-update-policies", Perm: auth.PermDevicesRead, Handler: s.handleListOSUpdatePolicies},
+		{Method: "POST", Pattern: "/api/v1/os-update-policies", Perm: auth.PermOSUpdatesManage, Handler: s.handleCreateOSUpdatePolicy},
+		{Method: "GET", Pattern: "/api/v1/os-update-policies/{id}", Perm: auth.PermDevicesRead, Handler: s.handleGetOSUpdatePolicy},
+		{Method: "PUT", Pattern: "/api/v1/os-update-policies/{id}", Perm: auth.PermOSUpdatesManage, Handler: s.handleUpdateOSUpdatePolicy},
+		{Method: "DELETE", Pattern: "/api/v1/os-update-policies/{id}", Perm: auth.PermOSUpdatesManage, Handler: s.handleDeleteOSUpdatePolicy},
+
 		{Method: "GET", Pattern: "/api/v1/jobs", Perm: auth.PermScriptsRead, Handler: s.handleListJobs},
 		{Method: "GET", Pattern: "/api/v1/jobs/{id}", Perm: auth.PermScriptsRead, Handler: s.handleGetJob},
 		{Method: "GET", Pattern: "/api/v1/jobs/{id}/output", Perm: auth.PermScriptsRead, Handler: s.handleGetJobOutput},

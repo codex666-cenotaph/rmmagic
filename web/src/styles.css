@@ -5830,3 +5830,17 @@ button.tag-filter-chip.on {
   width: 100%;
   box-sizing: border-box;
 }
+
+/* Label/value grid (device OS Updates tab). */
+.kv-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 20px;
+  margin: 12px 0 0;
+}
+.kv-grid dt {
+  color: var(--muted, #6b7280);
+}
+.kv-grid dd {
+  margin: 0;
+}

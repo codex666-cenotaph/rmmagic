@@ -238,6 +238,67 @@ Script installs require detection names, since without them the installer
 would rerun every hour. Deployment-created jobs carry no `created_by`
 (system actor) and appear in `/jobs` like any other job.
 
+## OS updates
+
+Operating system patching for Windows (Windows Update Agent), Linux
+(apt, dnf/yum, zypper) and macOS (`softwareupdate`). Scans and installs are
+jobs of `kind` = `os_update` that run a script built into the server, so
+they work with every deployed agent and appear in `/jobs`
+(`parameters.ACTION` is `scan` or `install`). The script's output is parsed
+when the result arrives and stored per device: OS name, version and
+**build**, the **latest version** the device's update source offers (Windows
+feature update, newer macOS, Ubuntu release, RPM `*-release`), pending
+updates (with the security ones flagged) and whether a restart is pending.
+
+The worker scans every device that was seen in the last 7 days and whose
+last scan is older than 12 hours, and rescans 15 minutes after an install
+restarts a device. The fleet view also reports the newest build of each OS
+version in the fleet, so devices behind on cumulative updates stand out.
+
+| Method/Path | Permission | Body / Response |
+|---|---|---|
+| GET /os-updates | devices.read | → `{devices: [DeviceOSStatus], os_versions: [{os_name, os_version, latest_build, devices, behind}], summary}` |
+| GET /devices/{id}/os-updates | devices.read | → `{status: DeviceOSStatus, updates: [{id, title, version?, current?, security, category, reboot}], jobs: [Job]}` (`jobs` only with scripts.read) |
+| POST /os-updates/scan | osupdates.install | `{device_ids: [uuid], confirm_token?}` → 201 `{results: [{device_id, hostname, job_id?, skipped?}], queued}` |
+| POST /os-updates/install | osupdates.install | `{device_ids, include?: all\|security, allow_upgrade?: bool, reboot?: never\|if_required\|always, confirm_token?}` → 201 as above |
+
+`DeviceOSStatus.state` is one of `unsupported`, `not_scanned`, `error`,
+`security_updates`, `reboot_required`, `updates_available`, `up_to_date`.
+Scan and install use the blast-radius 409 confirmation of script dispatch.
+Devices on another OS, or with an OS update job already in flight, come
+back with `skipped`. An install restarts the device one to two minutes
+after the run finishes (`if_required` by default), so its result is
+reported first. `allow_upgrade` also installs feature / major upgrades:
+Windows feature updates, new major macOS versions and Ubuntu release
+upgrades.
+
+### OS update automation
+
+Policies install updates on a schedule: a **maintenance window** on chosen
+weekdays (typical for servers) or **daily** (typical for workstations and
+other endpoints). When a window opens the worker queues one install job per
+matching device, once per window; jobs expire when the window closes, so
+devices that stay offline wait for the next window. Devices whose last
+scan (under 24 h old) found nothing to install are skipped.
+
+A device's class comes from its `server` or `workstation` tag, otherwise
+from the OS: Windows Server installation type, a Linux host without a
+graphical target, or (macOS) always workstation. Devices not scanned yet
+match only `device_class: all` policies.
+
+| Method/Path | Permission | Body / Response |
+|---|---|---|
+| GET /os-update-policies | devices.read | → `{policies: [OSUpdatePolicy]}` |
+| POST /os-update-policies | osupdates.manage | `{name, enabled, scope_type: tenant\|customer\|site\|device, scope_id?, device_class: all\|server\|workstation, os_filter?: [windows\|linux\|darwin], schedule_kind: maintenance_window\|daily, days_of_week?: [0-6, Sunday=0], start_time: "HH:MM", duration_minutes?: 30-1440 (180), timezone?: IANA (UTC), include?, allow_upgrades?, reboot?}` → 201 `{id}` |
+| GET /os-update-policies/{id} | devices.read | → `OSUpdatePolicy` (adds `next_window_at`, `window_open`, `last_window_at`, `last_job_count`) |
+| PUT /os-update-policies/{id} | osupdates.manage | same body as POST → 204 |
+| DELETE /os-update-policies/{id} | osupdates.manage | → 204 |
+
+`osupdates.install` is granted to Technician and above, `osupdates.manage`
+(tenant-wide) to Admin and above. Each window run writes an
+`os_update_policy.run` audit entry with the number of queued devices and
+the reasons others were skipped.
+
 ## Agent updates
 
 Signed auto-update. `agent_releases` is a **global** catalog (shared across

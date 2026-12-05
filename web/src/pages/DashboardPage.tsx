@@ -104,6 +104,7 @@ function jobTitle(j: Job) {
       package_install: "Install package",
       package_remove: "Remove package",
       agent_upgrade: "Upgrade agent",
+      os_update: "OS update",
       cloud_task: "CloudManager task",
     } as Record<string, string>)[j.kind] ||
     "Script run"

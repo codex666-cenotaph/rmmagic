@@ -323,6 +323,28 @@ func assistantTools() []assistantTool {
 			},
 		},
 		{
+			def: tool("list_os_updates", "List every device's operating system name, version and build, the newest OS version available to it, pending OS updates (and how many are security updates), pending reboots and the last OS update run, plus the newest build seen per OS version across the fleet.",
+				map[string]any{}, nil),
+			build: func(map[string]any) (string, string, []byte, error) {
+				return "GET", "/api/v1/os-updates", nil, nil
+			},
+		},
+		{
+			def: tool("get_device_os_updates", "Get a device's OS update status with its list of pending OS updates and recent OS update runs.",
+				map[string]any{"device_id": strProp("Device UUID.")}, []string{"device_id"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				id, err := argUUID(a, "device_id")
+				return "GET", "/api/v1/devices/" + id + "/os-updates", nil, err
+			},
+		},
+		{
+			def: tool("list_os_update_policies", "List the OS update automation policies: scope, device class (servers / workstations), maintenance window or daily schedule, what they install and reboot behaviour, and when each next runs.",
+				map[string]any{}, nil),
+			build: func(map[string]any) (string, string, []byte, error) {
+				return "GET", "/api/v1/os-update-policies", nil, nil
+			},
+		},
+		{
 			def: tool("list_software", "List devices with discovered software across the fleet (e.g. all Docker or Kubernetes hosts) with monitor status.",
 				map[string]any{"name": strProp("Software name filter, e.g. \"docker\" or \"kubernetes\" (optional).")}, nil),
 			build: func(a map[string]any) (string, string, []byte, error) {

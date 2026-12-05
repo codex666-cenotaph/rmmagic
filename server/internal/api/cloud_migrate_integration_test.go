@@ -83,7 +83,7 @@ func (a *fakeCloudAgent) next(what, marker string) fakeCmd {
 		if err != nil {
 			a.t.Fatalf("%s: no command for %s: %v", a.name, what, err)
 		}
-		cmd := env.GetCommandRequest()
+		cmd := skipOSScan(env.GetCommandRequest())
 		if cmd == nil {
 			continue
 		}

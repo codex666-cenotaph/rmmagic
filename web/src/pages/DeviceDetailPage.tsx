@@ -17,9 +17,11 @@ import { StatCard } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
 import { DeviceLogTab } from "./DeviceLogTab";
+import { DeviceOSUpdatesTab } from "./DeviceOSUpdatesTab";
+import { UpdateOSButton } from "../components/OSUpdate";
 import { TrashIcon, CheckIcon } from "../components/icons";
 
-type Tab = "stats" | "inventory" | "software" | "health" | "alerts" | "log";
+type Tab = "stats" | "inventory" | "software" | "os-updates" | "health" | "alerts" | "log";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -118,6 +120,7 @@ export function DeviceDetailPage() {
         {!decommissioned && (
           <div className="hero-actions">
             <RemoteControlButton device={d} />
+            <UpdateOSButton device={d} />
             {canManage && (
               <>
                 <label className="inline-label">
@@ -160,7 +163,7 @@ export function DeviceDetailPage() {
       <TagsEditor device={d} canManage={canManage} />
 
       <div className="tabs" role="tablist">
-        {(["stats", "inventory", "software", "health", "alerts", ...(can("scripts.read") ? ["log"] : [])] as Tab[]).map((t) => (
+        {(["stats", "inventory", "software", "os-updates", "health", "alerts", ...(can("scripts.read") ? ["log"] : [])] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -169,7 +172,7 @@ export function DeviceDetailPage() {
             className={tab === t ? "tab active" : "tab"}
             onClick={() => setTab(t)}
           >
-            {t.charAt(0).toUpperCase() + t.slice(1)}
+            {t === "os-updates" ? "OS Updates" : t.charAt(0).toUpperCase() + t.slice(1)}
           </button>
         ))}
       </div>
@@ -194,6 +197,8 @@ export function DeviceDetailPage() {
       )}
 
       {tab === "software" && <SoftwareTab device={d} canManage={canManage} />}
+
+      {tab === "os-updates" && <DeviceOSUpdatesTab device={d} />}
 
       {tab === "health" && (
         <HealthTab

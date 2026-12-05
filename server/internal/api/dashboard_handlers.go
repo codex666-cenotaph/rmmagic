@@ -168,6 +168,8 @@ func jobDisplayName(kind, script string) string {
 		return "Upgrade agent"
 	case "cloud_task":
 		return "CloudManager task"
+	case "os_update":
+		return "OS update"
 	}
 	return "Script run"
 }

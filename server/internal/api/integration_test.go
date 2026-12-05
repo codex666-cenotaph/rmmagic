@@ -375,7 +375,7 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 		if err != nil {
 			t.Fatalf("no package CommandRequest: %v", err)
 		}
-		cmd = env.GetCommandRequest()
+		cmd = skipOSScan(env.GetCommandRequest())
 	}
 	cancel()
 	if cmd.Kind != rmmpb.CommandKind_COMMAND_KIND_PACKAGE_INSTALL {
@@ -840,7 +840,7 @@ func testScriptsFlow(t *testing.T, baseURL string, alpha, beta *client, siteID s
 		if err != nil {
 			t.Fatalf("no CommandRequest received: %v", err)
 		}
-		cmdReq = env.GetCommandRequest()
+		cmdReq = skipOSScan(env.GetCommandRequest())
 	}
 	cancel()
 	if cmdReq.CommandId == "" {
@@ -934,7 +934,7 @@ func testScriptsFlow(t *testing.T, baseURL string, alpha, beta *client, siteID s
 		if err != nil {
 			t.Fatalf("no CommandRequest on reconnect: %v", err)
 		}
-		cmdReq2 = env.GetCommandRequest()
+		cmdReq2 = skipOSScan(env.GetCommandRequest())
 	}
 	cancel2()
 

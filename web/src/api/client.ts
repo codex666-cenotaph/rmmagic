@@ -498,7 +498,8 @@ export type JobKind =
   | "package_install"
   | "package_remove"
   | "agent_upgrade"
-  | "cloud_task";
+  | "cloud_task"
+  | "os_update";
 
 export interface Job {
   id: string;
@@ -1324,6 +1325,155 @@ export const updateDeploymentRule = (id: string, body: DeploymentRuleBody) =>
 
 export const deleteDeploymentRule = (id: string) =>
   request<void>("DELETE", `/deployment-rules/${id}`);
+
+// ---- OS updates & upgrades ----
+
+export type OSUpdateState =
+  | "unsupported"
+  | "not_scanned"
+  | "error"
+  | "security_updates"
+  | "reboot_required"
+  | "updates_available"
+  | "up_to_date";
+
+export type DeviceClass = "server" | "workstation" | "";
+
+export interface DeviceOSStatus {
+  device_id: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  customer_name: string;
+  site_name: string;
+  tags: string[];
+  online: boolean;
+  last_seen_at: string | null;
+  supported: boolean;
+  // The class policies use: the server/workstation tag, else detected.
+  class: DeviceClass;
+  detected_class: DeviceClass;
+  os_name: string;
+  os_version: string;
+  os_build: string;
+  source: string;
+  // Newest version the device's own update source offers ("" = none newer).
+  latest_version: string;
+  upgrade_available: boolean;
+  // Newest build any visible device on the same OS version reports.
+  fleet_latest_build: string;
+  behind_fleet: boolean;
+  pending_count: number;
+  security_count: number;
+  reboot_required: boolean;
+  error: string;
+  scanned_at: string | null;
+  last_install_at: string | null;
+  last_install_status: string;
+  last_install_count: number;
+  scan_in_flight: boolean;
+  install_in_flight: boolean;
+  state: OSUpdateState;
+}
+
+export interface OSUpdateItem {
+  id: string;
+  title: string;
+  version?: string;
+  current?: string;
+  security: boolean;
+  category: string;
+  reboot: boolean;
+}
+
+export interface OSVersionSummary {
+  os_name: string;
+  os_version: string;
+  latest_build: string;
+  devices: number;
+  behind: number;
+}
+
+export interface OSUpdatesFleet {
+  devices: DeviceOSStatus[];
+  os_versions: OSVersionSummary[];
+  summary: Partial<Record<OSUpdateState | "devices" | "upgrade_available", number>>;
+}
+
+export const listOSUpdates = () => request<OSUpdatesFleet>("GET", "/os-updates");
+
+export const getDeviceOSUpdates = (deviceId: string) =>
+  request<{ status: DeviceOSStatus; updates: OSUpdateItem[]; jobs: Job[] }>(
+    "GET",
+    `/devices/${deviceId}/os-updates`,
+  );
+
+export type OSUpdateInclude = "all" | "security";
+export type OSUpdateReboot = "never" | "if_required" | "always";
+
+export interface OSUpdateRunResult {
+  device_id: string;
+  hostname: string;
+  job_id?: string;
+  skipped?: string;
+}
+
+export const scanOSUpdates = (body: { device_ids: string[]; confirm_token?: string }) =>
+  request<{ results: OSUpdateRunResult[]; queued: number }>("POST", "/os-updates/scan", body);
+
+export const installOSUpdates = (body: {
+  device_ids: string[];
+  include: OSUpdateInclude;
+  allow_upgrade: boolean;
+  reboot: OSUpdateReboot;
+  confirm_token?: string;
+}) =>
+  request<{ results: OSUpdateRunResult[]; queued: number }>("POST", "/os-updates/install", body);
+
+export type OSPolicyScheduleKind = "maintenance_window" | "daily";
+export type OSPolicyClass = "all" | "server" | "workstation";
+
+export interface OSUpdatePolicyBody {
+  name: string;
+  enabled: boolean;
+  scope_type: DeployScopeType;
+  scope_id?: string | null;
+  device_class: OSPolicyClass;
+  os_filter: PackageOS[];
+  schedule_kind: OSPolicyScheduleKind;
+  // 0 = Sunday .. 6 = Saturday
+  days_of_week: number[];
+  start_time: string;
+  duration_minutes: number;
+  timezone: string;
+  include: OSUpdateInclude;
+  allow_upgrades: boolean;
+  reboot: OSUpdateReboot;
+}
+
+export interface OSUpdatePolicy extends OSUpdatePolicyBody {
+  id: string;
+  scope_id: string | null;
+  last_window_at: string | null;
+  last_run_at: string | null;
+  last_job_count: number;
+  next_window_at: string | null;
+  window_open: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export const listOSUpdatePolicies = () =>
+  request<{ policies: OSUpdatePolicy[] }>("GET", "/os-update-policies");
+
+export const createOSUpdatePolicy = (body: OSUpdatePolicyBody) =>
+  request<{ id: string }>("POST", "/os-update-policies", body);
+
+export const updateOSUpdatePolicy = (id: string, body: OSUpdatePolicyBody) =>
+  request<void>("PUT", `/os-update-policies/${id}`, body);
+
+export const deleteOSUpdatePolicy = (id: string) =>
+  request<void>("DELETE", `/os-update-policies/${id}`);
 
 // ---- Agent releases & auto-update ----
 
