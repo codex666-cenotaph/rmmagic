@@ -134,9 +134,11 @@ type jobHealthSource struct {
 }
 
 // RecordJobHealth maps a completed check-schedule job to a health state
-// and upserts it as the device's current result for that check. Jobs not
-// produced by a health-check schedule are ignored. Safe to call on
-// duplicate completions: the upsert just rewrites the same row.
+// and upserts it as the device's current result for that check. A warning
+// result marks the job succeeded: the check ran fine and the warning lives
+// on the device, not the job. Jobs not produced by a health-check schedule
+// are ignored. Safe to call on duplicate completions: the upsert just
+// rewrites the same row.
 func RecordJobHealth(ctx context.Context, tx pgx.Tx, commandID string, exitCode *int, output string) error {
 	var src jobHealthSource
 	err := tx.QueryRow(ctx, `
@@ -166,6 +168,18 @@ func RecordJobHealth(ctx context.Context, tx pgx.Tx, commandID string, exitCode 
 		DO UPDATE SET status = EXCLUDED.status, message = EXCLUDED.message,
 		              job_id = EXCLUDED.job_id, checked_at = now()`,
 		src.TenantID, src.DeviceID, src.ScheduleID, status, message, src.JobID)
+	if err != nil {
+		return err
+	}
+	// A warning is a successful check run that found something to look at:
+	// the device shows the warning, but the job itself did its work. The
+	// agent reports any non-zero exit as failed, so a warning exit code (or
+	// a HEALTH=warning script exiting non-zero) would otherwise leave a
+	// failed job behind. Checks that did not complete (exitCode nil) and
+	// critical results keep their status.
+	if status == HealthWarning && exitCode != nil {
+		_, err = tx.Exec(ctx, `UPDATE jobs SET status = 'succeeded' WHERE id = $1 AND status = 'failed'`, src.JobID)
+	}
 	return err
 }
 

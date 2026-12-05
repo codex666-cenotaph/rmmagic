@@ -412,6 +412,11 @@ devices with no check results report `unknown`.
   token on stdout (case-insensitive, `ok`/`pass`/`warn`/`fail` aliases
   accepted); the last match wins. No token yields `unknown`.
 
+A warning is a check that ran fine and found something to look at, so its
+job is recorded as `succeeded` even when the script exited non-zero; the
+warning shows on the device. Critical results keep the job `failed`, and
+checks that never completed stay `timed_out` / `expired`.
+
 Results are read via `GET /devices/{id}/health`.
 
 ## Audit log
