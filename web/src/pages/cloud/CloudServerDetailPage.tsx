@@ -22,7 +22,7 @@ import {
 
 type Tab = "tenants" | "metrics" | "log";
 
-function Meta({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
+export function Meta({ label, value, mono }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="meta-item">
       <span className="meta-label">{label}</span>
@@ -96,6 +96,19 @@ export function CloudServerDetailPage() {
             <Meta label="RMM device" value={<Link to={`/devices/${s.device_id}`}>{s.hostname}</Link>} />
             <Meta label="Customer / site" value={`${s.customer_name} / ${s.site_name}`} />
             <Meta label="Public host" value={s.public_host} mono />
+            <Meta
+              label="Cluster"
+              value={
+                s.cluster_id ? (
+                  <Link to={`/cloud/clusters/${s.cluster_id}`}>
+                    {s.cluster_name}
+                    {s.private_address ? ` · via ${s.private_address}` : ""}
+                  </Link>
+                ) : (
+                  "—"
+                )
+              }
+            />
             <Meta label="Data root" value={s.effective_data_root} mono />
             <Meta label="Operating system" value={s.os_info ?? "—"} />
             <Meta label="Kernel" value={s.kernel ?? "—"} mono />
@@ -270,7 +283,7 @@ function ServerTenants({ serverId }: { serverId: string }) {
   return <TenantTable tenants={list} showServer={false} />;
 }
 
-function ServerMetrics({ server, diskPct }: { server: api.CloudServer; diskPct: number | null }) {
+export function ServerMetrics({ server, diskPct }: { server: api.CloudServer; diskPct: number | null }) {
   const stats = useQuery({
     queryKey: ["devices", server.device_id, "stats"],
     queryFn: () => api.getDeviceStats(server.device_id),
@@ -418,7 +431,7 @@ function ServerLog({ serverId }: { serverId: string }) {
 const TASK_ACTIVE = ["pending", "sent", "running"];
 
 /** A task's output in a dialog, like a job's on the Jobs page. Polls while the task runs. */
-function TaskOutputDialog({ task, onClose }: { task: api.CloudTask; onClose: () => void }) {
+export function TaskOutputDialog({ task, onClose }: { task: api.CloudTask; onClose: () => void }) {
   const detail = useQuery({
     queryKey: ["cloud-task", task.id],
     queryFn: () => api.getCloudTask(task.id),

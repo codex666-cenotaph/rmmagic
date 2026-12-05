@@ -1526,6 +1526,11 @@ export interface CloudServer {
   site_name: string;
   customer_name: string;
   tenant_count: number;
+  /** Cluster (shared proxy + public IP) the server belongs to. */
+  cluster_id: string | null;
+  cluster_name: string | null;
+  /** Address the cluster's proxy reaches this server at ("" = public_host). */
+  private_address: string;
   created_at: string;
 }
 
@@ -1536,6 +1541,9 @@ export interface CloudServerBody {
   data_root: string | null;
   notes: string;
   tags: string[];
+  /** Omit to keep; "" removes the server from its cluster. */
+  cluster_id?: string;
+  private_address?: string;
 }
 
 export type CloudTenantStatus =
@@ -1632,6 +1640,8 @@ export interface CloudTemplatePort {
   base: number;
   public?: boolean;
   health_path?: string;
+  /** Label in generated host names: <tenant>-<subdomain>.<cluster domain>. */
+  subdomain?: string;
 }
 
 export interface CloudTemplateDef {
@@ -1696,7 +1706,10 @@ export type CloudTaskAction =
   | "discover"
   | "snapshot_ls"
   | "snapshot_find"
-  | "file_restore";
+  | "file_restore"
+  | "proxy_sync"
+  | "proxy_remove"
+  | "reconfigure";
 
 export interface CloudTask {
   id: string;
@@ -2163,3 +2176,162 @@ export const importCloudStacks = (id: string, taskId: string, folders: string[])
     task_id: taskId,
     folders,
   });
+
+// --- Cloud clusters & tenant domains ---
+// A cluster groups servers behind one public IP and a Caddy reverse proxy
+// that serves tenants on https://<host name> with Let's Encrypt
+// certificates.
+
+export type CloudProxyStatus = "in_sync" | "pending" | "error" | "no_proxy";
+
+/** keepalived's state on a proxy: MASTER holds the floating IP. */
+export type CloudVRRPState = "MASTER" | "BACKUP" | "FAULT" | "STOPPED" | string;
+
+export interface CloudClusterProxy {
+  server_id: string;
+  server_name: string;
+  /** 0 = primary; standbys follow in order. */
+  position: number;
+  priority: number;
+  status: Exclude<CloudProxyStatus, "no_proxy">;
+  error: string | null;
+  applied_at: string | null;
+  sync_at: string | null;
+  caddy_version: string | null;
+  /** null without a floating IP or before the first report. */
+  vrrp_state: CloudVRRPState | null;
+  vrrp_state_at: string | null;
+}
+
+export interface CloudCertStorage {
+  endpoint?: string;
+  bucket?: string;
+  prefix?: string;
+  region?: string;
+}
+
+export interface CloudCluster {
+  id: string;
+  name: string;
+  public_ip: string;
+  base_domain: string;
+  /** The primary proxy (first of proxies). */
+  proxy_server_id: string | null;
+  proxy_server_name: string | null;
+  /** Proxies in priority order. */
+  proxies: CloudClusterProxy[];
+  /** Floating IP the proxies share; "" = none. */
+  proxy_vip: string;
+  vrrp_id: number | null;
+  /** Shared S3 certificate storage ({} = each proxy keeps its own). */
+  cert_storage: CloudCertStorage;
+  cert_storage_keys_set: boolean;
+  /** The proxy holding the floating IP, as last reported. */
+  active_proxy_id: string | null;
+  default_backup_policy_id: string | null;
+  acme_email: string;
+  /** ACME directory; "" = Let's Encrypt production. */
+  acme_ca: string;
+  notes: string;
+  server_count: number;
+  proxy_status: CloudProxyStatus;
+  proxy_error: string | null;
+  applied_at: string | null;
+  sync_at: string | null;
+  caddy_version: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CloudClusterBody {
+  name: string;
+  public_ip: string;
+  base_domain: string;
+  /** Priority order; more than one needs proxy_vip and cert_storage. */
+  proxy_server_ids: string[];
+  proxy_vip: string;
+  cert_storage: CloudCertStorage;
+  /** Both empty keeps the stored keys. */
+  cert_storage_access_key?: string;
+  cert_storage_secret_key?: string;
+  default_backup_policy_id: string | null;
+  acme_email: string;
+  acme_ca: string;
+  notes: string;
+}
+
+export interface CloudDNSInstruction {
+  name: string;
+  type: string;
+  value: string;
+  note?: string;
+}
+
+export type CloudDomainStatus = "pending_dns" | "verified" | "active";
+
+export interface CloudDomain {
+  id: string;
+  port_key: string;
+  hostname: string;
+  url: string;
+  kind: "generated" | "custom";
+  validation: "http01" | "dns01";
+  status: CloudDomainStatus;
+  last_checked_at: string | null;
+  last_error: string | null;
+  verified_at: string | null;
+  active_at: string | null;
+  dns: CloudDNSInstruction[];
+  created_at: string;
+}
+
+export const listCloudClusters = () =>
+  request<{ clusters: CloudCluster[]; dns01_available: boolean }>("GET", "/cloud/clusters");
+/** A host name the cluster's proxy serves, with the tenant and server it routes to. */
+export interface CloudClusterDomain extends CloudDomain {
+  tenant_id: string;
+  tenant_name: string;
+  server_id: string;
+  server_name: string;
+}
+
+export const getCloudCluster = (id: string) =>
+  request<{
+    cluster: CloudCluster;
+    servers: CloudServer[];
+    domains: CloudClusterDomain[];
+    dns01_available: boolean;
+  }>("GET", `/cloud/clusters/${id}`);
+/** Proxy syncs and tenant reconfigures on the cluster's servers, newest first. */
+export const listCloudClusterTasks = (id: string) =>
+  request<{ tasks: CloudTask[] }>("GET", `/cloud/clusters/${id}/tasks`);
+/**
+ * Put a server in the cluster (moving it out of another one), or update the
+ * private address of a member. Omit private_address to keep the current one.
+ */
+export const addCloudClusterServer = (id: string, body: { server_id: string; private_address?: string }) =>
+  request<{ ok: true }>("POST", `/cloud/clusters/${id}/servers`, body);
+export const removeCloudClusterServer = (id: string, serverId: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/clusters/${id}/servers/${serverId}`);
+export const createCloudCluster = (body: CloudClusterBody) =>
+  request<{ id: string }>("POST", "/cloud/clusters", body);
+export const updateCloudCluster = (id: string, body: CloudClusterBody) =>
+  request<{ ok: true }>("PATCH", `/cloud/clusters/${id}`, body);
+export const deleteCloudCluster = (id: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/clusters/${id}`);
+export const syncCloudCluster = (id: string) =>
+  request<{ task_ids: string[] }>("POST", `/cloud/clusters/${id}/sync`, {});
+
+export const listCloudTenantDomains = (id: string) =>
+  request<{ domains: CloudDomain[]; cluster: CloudCluster | null; dns01_available: boolean }>(
+    "GET",
+    `/cloud/tenants/${id}/domains`,
+  );
+export const addCloudTenantDomain = (
+  id: string,
+  body: { hostname: string; port_key?: string; validation: "http01" | "dns01" },
+) => request<CloudDomain>("POST", `/cloud/tenants/${id}/domains`, body);
+export const verifyCloudTenantDomain = (id: string, domainId: string) =>
+  request<CloudDomain>("POST", `/cloud/tenants/${id}/domains/${domainId}/verify`, {});
+export const deleteCloudTenantDomain = (id: string, domainId: string) =>
+  request<{ ok: true }>("DELETE", `/cloud/tenants/${id}/domains/${domainId}`);

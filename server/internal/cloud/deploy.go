@@ -81,6 +81,20 @@ func EnsureBuiltinTemplates(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) 
 				}
 			}
 		}
+		// Built-ins seeded with a post-install hook that predates cluster
+		// access (URL_*, PUBLIC_DOMAINS, ...) get the current one once, if
+		// the MSP didn't change it.
+		if old := supersededHooks(b.Key, "post-install"); len(old) > 0 {
+			if claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key+"#cluster-access"); err != nil {
+				return err
+			} else if claimed {
+				for _, h := range old {
+					if err := store.ReplaceCloudTemplatePostInstall(ctx, tx, b.Key, h, b.PostInstall); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key)
 		if err != nil {
 			return err
@@ -304,6 +318,11 @@ func DeployParams(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uui
 	if err != nil {
 		return nil, "", err
 	}
+	access, err := AccessFor(ctx, tx, t, d.Server, spec, t.Ports)
+	if err != nil {
+		return nil, "", err
+	}
+	SetAccessParams(params, access)
 	if version != nil {
 		params["TEMPLATE_VERSION"] = strconv.Itoa(*version)
 	}
@@ -408,6 +427,10 @@ func ProvisionParams(t store.CloudTenant, srv store.CloudServer, spec TemplateSp
 	}
 	sort.Strings(envSecrets)
 	p["ENV_SECRETS"] = strings.Join(envSecrets, " ")
+	// Direct access; DeployParams replaces it for a server in a cluster.
+	for k, v := range DirectAccess(srv, spec, ports).Params() {
+		p[k] = v
+	}
 	p["PORT_KEYS"] = strings.Join(portKeys, " ")
 	p["INPUT_KEYS"] = strings.Join(inputKeys, " ")
 	return p, nil
@@ -466,7 +489,8 @@ type TenantPort struct {
 
 // TenantPorts lists a tenant's ports in template order (ports the
 // template no longer defines are listed last, by key).
-func TenantPorts(spec *TemplateSpec, ports map[string]int, publicHost string) []TenantPort {
+// urls are the public ports' base URLs (see TenantAccess).
+func TenantPorts(spec *TemplateSpec, ports map[string]int, urls map[string]string) []TenantPort {
 	out := []TenantPort{}
 	seen := map[string]bool{}
 	if spec != nil {
@@ -478,7 +502,7 @@ func TenantPorts(spec *TemplateSpec, ports map[string]int, publicHost string) []
 			seen[p.Key] = true
 			tp := TenantPort{Key: p.Key, Label: p.Label, Port: n, Public: p.Public}
 			if p.Public {
-				tp.URL = fmt.Sprintf("http://%s:%d", publicHost, n)
+				tp.URL = urls[p.Key]
 			}
 			out = append(out, tp)
 		}

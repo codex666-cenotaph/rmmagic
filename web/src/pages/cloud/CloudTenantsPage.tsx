@@ -8,6 +8,7 @@ import { EmptyState, ErrorText, fmtRelative, fmtTime, Modal, PageHeader, IconAct
 import { MetricCard } from "../DeviceDetailPage";
 import { primaryCheck, TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
 import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
+import { TenantDomains } from "./TenantDomains";
 import { MIGRATION_ACTIVE, MoveTenantsModal } from "./CloudMigrations";
 import { EyeIcon, PlayIcon, RedoIcon, StopIcon, TrashIcon, XCircleIcon } from "../../components/icons";
 
@@ -471,10 +472,11 @@ function slugify(s: string): string {
     .slice(0, 41);
 }
 
-type TenantTab = "overview" | "log" | "health" | "backups" | "moves";
+type TenantTab = "overview" | "domains" | "log" | "health" | "backups" | "moves";
 
 const TAB_LABEL: Record<TenantTab, string> = {
   overview: "Overview",
+  domains: "Domains",
   log: "Provisioning log",
   health: "Health",
   backups: "Backups",
@@ -497,7 +499,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
       {t && (
         <>
           <div className="tabs" role="tablist" style={{ marginTop: 0 }}>
-            {(["overview", "log", "health", "backups", "moves"] as TenantTab[]).map((x) => (
+            {(["overview", "domains", "log", "health", "backups", "moves"] as TenantTab[]).map((x) => (
               <button
                 key={x}
                 type="button"
@@ -611,6 +613,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                   : "No log yet.")}
             </pre>
           )}
+          {tab === "domains" && <TenantDomains tenant={t} />}
           {tab === "health" && <TenantHealth tenant={t} />}
           {tab === "backups" && <TenantBackups tenant={t} />}
           {tab === "moves" && <TenantMigrations tenant={t} />}

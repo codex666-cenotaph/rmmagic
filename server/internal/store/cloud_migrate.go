@@ -256,6 +256,17 @@ func SetCloudTenantStatus(ctx context.Context, tx pgx.Tx, id uuid.UUID, status s
 // RelocateCloudTenant points a tenant at its new server after a move.
 func RelocateCloudTenant(ctx context.Context, tx pgx.Tx, id, serverID uuid.UUID, ports map[string]int,
 	dataPath, status string, backupPolicyID *uuid.UUID) error {
+	// Leaving the cluster: the customer's names point at the old cluster's
+	// address, so they go back to DNS verification.
+	if _, err := tx.Exec(ctx, `
+		UPDATE cloud_tenant_domains d SET status = 'pending_dns', verified_at = NULL, active_at = NULL,
+		       last_checked_at = NULL
+		FROM cloud_tenants t, cloud_servers src, cloud_servers dst
+		WHERE d.cloud_tenant_id = $1 AND d.kind = 'custom' AND t.id = $1
+		  AND src.id = t.server_id AND dst.id = $2
+		  AND src.cluster_id IS DISTINCT FROM dst.cluster_id`, id, serverID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE cloud_tenants SET server_id = $2, data_path = $3, status = $4, last_error = NULL,
 			backup_policy_id = $5, updated_at = now()

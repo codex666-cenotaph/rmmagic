@@ -617,6 +617,101 @@ The worker queues due backups (interval counted from the last attempt;
 with `run_at_hour`, only in that UTC hour) for `running`/`stopped`
 tenants whose server is online.
 
+### Clusters, proxy and host names
+
+Without a cluster, tenants are reached at `http://<public_host>:<port>`,
+which usually only works on the local network. A **cluster** groups
+servers that share one public IP, one reverse proxy and a backup policy:
+
+- the **proxy servers** (one or more of the cluster's servers, in priority
+  order) run Caddy in Docker (`rmm-proxy`, host network, ports 80/443;
+  image `RMM_CADDY_IMAGE`, built from `server/internal/cloud/caddy.Dockerfile`
+  with the acme-dns DNS provider, S3 certificate storage and keepalived,
+  labelled `rmmagic.build=<first 12 hex of the Dockerfile's sha256>`; a
+  proxy server whose image can't be pulled or carries another build label
+  builds `rmmagic-caddy:<build>` locally from that Dockerfile);
+- every tenant on the cluster's servers gets a **generated host name** per
+  public port: `<tenant>.<base_domain>` for the primary port and
+  `<tenant>-<subdomain>.<base_domain>` for the others (`subdomain` on the
+  template port, default the key without `_PORT`, e.g. `acme-oo`). The MSP
+  points `*.<base_domain>` at the public IP once;
+- customers can add their **own domain** per tenant (custom domains);
+- Caddy routes on host name to `<server private_address or
+  public_host>:<port>` and obtains a Let's Encrypt certificate per name.
+  Its config lists every name explicitly (no on-demand TLS), so it never
+  requests certificates for names we don't serve.
+
+**Failover.** With a floating IP (`proxy_vip`, a free IPv4 address on the
+proxies' network) every proxy also runs keepalived (`rmm-vrrp`, host
+network): the healthiest proxy highest in the order holds the IP (VRRP,
+priority `200 - 10 × position`, router ID `vrrp_id` allocated per
+cluster); a proxy whose Caddy stops answering on its admin endpoint gives
+it up within seconds. The firewall forwards 80/443 to the floating IP, so
+it never changes when a proxy fails or is replaced. More than one proxy
+requires a floating IP and **shared certificate storage** (`cert_storage`,
+an S3 bucket with its own keys, sealed with the master key; never backup
+credentials, as proxies face the internet): certificates, ACME accounts,
+locks and HTTP-01 tokens live there, so a standby serves the same
+certificates when it takes over. Servers that stop being proxies (or whose
+cluster is deleted) get a `proxy_remove` task that removes both containers
+and `/opt/rmmagic-proxy`.
+
+The proxy's config is desired state: the server builds it from the
+cluster's servers, tenants and verified names and pushes it with a
+`proxy_sync` task whenever its hash differs from what the proxy last
+applied (on every relevant API change and on each worker tick; a sent
+config that didn't take is retried after 15 minutes). The config is
+validated with the image before it replaces the running one.
+
+When the way users reach a running tenant changes (it joins or leaves a
+cluster, a custom name is verified), the worker queues a `reconfigure`
+task: `.env` gets the new values and the template's `post_install` hook
+runs again, without restarting the stack. Deploy tasks and hooks get:
+
+| Variable | Value |
+|---|---|
+| `URL_<PORT_KEY>` | base URL of each public port, e.g. `URL_NC_PORT=https://acme.cloud.example.com` (direct: `http://<public_host>:<port>`) |
+| `PUBLIC_URL` | URL of the primary port |
+| `PUBLIC_SCHEME` | `https` behind the cluster proxy, else `http` |
+| `PUBLIC_DOMAINS` | every host name the tenant is served at (space-separated) |
+| `TRUSTED_PROXIES` | the proxy's address (for `X-Forwarded-*`) |
+
+A custom domain is served once its DNS checks out (checked when added,
+every 5 minutes by the worker, or on demand):
+
+- `http01` (default): every A/AAAA record of the name is the cluster's
+  public IP (a CNAME to such a name is fine). Caddy then validates over
+  HTTP / TLS-ALPN.
+- `dns01`: `_acme-challenge.<name>` is a CNAME to the name we registered
+  for it on our acme-dns server (`RMM_ACMEDNS_URL`); Caddy answers DNS-01
+  through acme-dns, so the certificate can be issued before the name
+  points at the cluster. A fixed TXT record can't work: Let's Encrypt asks
+  for a new token on every issuance and renewal. Credentials are sealed
+  with the master key.
+
+When a tenant moves to a server in another cluster its custom names go
+back to DNS verification; moves within a cluster keep every URL.
+
+| Method/Path | Permission | Notes |
+|---|---|---|
+| GET /cloud/clusters | cloud.read | `{clusters: [...], dns01_available}`; each with `proxies: [{server_id, server_name, position, priority, status, error, caddy_version, applied_at, sync_at, vrrp_state, vrrp_state_at}]` (`vrrp_state`: `MASTER`, `BACKUP`, `FAULT`, `STOPPED` or null), `proxy_vip`, `vrrp_id`, `active_proxy_id`, `cert_storage: {endpoint, bucket, prefix, region}`, `cert_storage_keys_set`, and over all proxies `proxy_status` (`in_sync`, `pending`, `error`, `no_proxy`), `proxy_error`; `proxy_server_id`/`proxy_server_name`/`caddy_version`/`applied_at` describe the primary |
+| POST /cloud/clusters | cloud.manage | `{name, public_ip, base_domain, proxy_server_ids?: [...], proxy_vip?, cert_storage?: {endpoint, bucket, prefix?, region?}, cert_storage_access_key?, cert_storage_secret_key?, default_backup_policy_id?, acme_email?, acme_ca?, notes?}` → `201 {id}`; proxy servers (max 4, priority order; `proxy_server_id` alone still works) join the cluster. More than one proxy needs `proxy_vip` and `cert_storage`. Storage keys are write-only (both empty on update: kept). `acme_ca` empty = Let's Encrypt production (e.g. the staging directory for tests). 409 when the base domain is taken or a proxy serves another cluster |
+| GET /cloud/clusters/{id} | cloud.read | `{cluster, servers, domains, dns01_available}`; `domains` lists every host name on the cluster's servers with `tenant_id`, `tenant_name`, `server_id`, `server_name` |
+| GET /cloud/clusters/{id}/tasks | cloud.read | `{tasks}`: `proxy_sync`, `proxy_remove` and `reconfigure` tasks on the cluster's servers, newest first (max 200) |
+| PATCH /cloud/clusters/{id} | cloud.manage | same body as create; proxies left out of `proxy_server_ids` get `proxy_remove` |
+| DELETE /cloud/clusters/{id} | cloud.manage | 409 while servers remain; its proxies get `proxy_remove` |
+| POST /cloud/clusters/{id}/sync | cloud.manage | push the proxy config again → `202 {task_ids}` |
+| POST /cloud/clusters/{id}/servers | cloud.manage | `{server_id, private_address?}`: add a server (moving it out of another cluster), or set a member's private address (omitted: kept, `""`: use its public host). 409 when the server is a proxy of another cluster or its device is decommissioned |
+| DELETE /cloud/clusters/{id}/servers/{serverId} | cloud.manage | take a server out of the cluster; its tenants lose their generated host names. 409 for the cluster's proxy servers (take it off the proxies first) |
+| PATCH /cloud/servers/{id} | cloud.manage | also `{cluster_id, private_address}` (absent: unchanged; `""`: leave the cluster / use `public_host`) |
+| GET /cloud/tenants/{id}/domains | cloud.read | `{domains: [{id, hostname, url, port_key, kind, validation, status, dns: [{name, type, value, note}], last_error, ...}], cluster, dns01_available}`; `status` is `pending_dns`, `verified` (in the proxy's next config) or `active` |
+| POST /cloud/tenants/{id}/domains | cloud.manage | `{hostname, port_key?, validation?: http01\|dns01}` → `201` domain with the DNS records the customer must create; 409 when the name is in use (by any tenant) or the server isn't in a cluster |
+| POST /cloud/tenants/{id}/domains/{domainId}/verify | cloud.manage | check the DNS now |
+| DELETE /cloud/tenants/{id}/domains/{domainId} | cloud.manage | custom names only |
+
+New tenants on a cluster's server get the cluster's backup policy
+(falling back to the global default).
+
 ## AI assistant
 
 | Method & path | Permission | Notes |

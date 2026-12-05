@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -95,11 +96,14 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string) error {
 
 // Agent is the running connection manager.
 type Agent struct {
-	ID       *identity.Identity
-	Key      ed25519.PrivateKey
-	Log      *slog.Logger
-	HTTP     *http.Client
-	Journal  *agentexec.Journal
+	ID      *identity.Identity
+	Key     ed25519.PrivateKey
+	Log     *slog.Logger
+	HTTP    *http.Client
+	Journal *agentexec.Journal
+	// Outbox keeps finished command results until the server has them,
+	// across reconnects and restarts. Nil sends results best-effort.
+	Outbox   *agentexec.Outbox
 	StateDir string
 	// Restart replaces the running process so a newly-swapped binary takes
 	// over (systemd Restart=always re-launches). Overridable for tests.
@@ -114,6 +118,12 @@ type Agent struct {
 	// rediscover is signalled to run a discovery pass now (inventory
 	// refresh command).
 	rediscover chan struct{}
+
+	// live is the authenticated gateway connection, nil between
+	// connections. Results go to whichever connection is live when a
+	// command finishes, not the one it arrived on.
+	liveMu sync.Mutex
+	live   *websocket.Conn
 }
 
 func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journal, stateDir string) (*Agent, error) {
@@ -121,7 +131,11 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 	if err != nil {
 		return nil, err
 	}
-	return &Agent{ID: id, Key: key, Log: log, Journal: journal, StateDir: stateDir,
+	outbox, err := agentexec.NewOutbox(stateDir)
+	if err != nil {
+		log.Warn("command result outbox unreadable; starting empty", "error", err)
+	}
+	return &Agent{ID: id, Key: key, Log: log, Journal: journal, Outbox: outbox, StateDir: stateDir,
 		HTTP:              &http.Client{Timeout: 30 * time.Second},
 		Restart:           func() { os.Exit(0) },
 		Discovery:         discovery.NewEngine(log, stateDir),
@@ -236,6 +250,12 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		update.ConfirmHealthy(a.StateDir)
 	}
 
+	a.setLive(ws)
+	defer a.setLive(nil)
+	// Results that finished while no connection was live (or whose send
+	// failed) go out first.
+	a.flushOutbox(ctx, ws)
+
 	// Heartbeat writer.
 	hbCtx, stopHB := context.WithCancel(ctx)
 	defer stopHB()
@@ -265,7 +285,7 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 			a.Log.Warn("decommissioned by server")
 			return ErrDecommissioned
 		case *rmmpb.Envelope_CommandRequest:
-			go a.executeCommand(ctx, ws, p.CommandRequest)
+			go a.executeCommand(ctx, p.CommandRequest)
 		case *rmmpb.Envelope_UpdateOffer:
 			go a.handleUpdateOffer(ctx, ws, p.UpdateOffer)
 		}
@@ -332,12 +352,20 @@ func (a *Agent) postStats(ctx context.Context, samples []collect.Sample, service
 
 // executeCommand runs a CommandRequest and sends back a CommandResult.
 // It is called in its own goroutine so the read loop keeps serving.
-func (a *Agent) executeCommand(ctx context.Context, ws *websocket.Conn, req *rmmpb.CommandRequest) {
+func (a *Agent) executeCommand(ctx context.Context, req *rmmpb.CommandRequest) {
 	if req == nil || req.CommandId == "" {
 		return
 	}
-	// Idempotency: skip if already completed.
+	// Idempotency: skip if already completed. The server only redelivers a
+	// command it has no result for, so resend a result still waiting.
 	if a.Journal != nil && a.Journal.Contains(req.CommandId) {
+		if a.Outbox != nil {
+			if data, ok := a.Outbox.Get(req.CommandId); ok {
+				a.Log.Info("resending the result of an already-executed command", "command_id", req.CommandId)
+				a.sendStored(ctx, req.CommandId, data)
+				return
+			}
+		}
 		a.Log.Info("skipping already-executed command", "command_id", req.CommandId)
 		return
 	}
@@ -345,18 +373,12 @@ func (a *Agent) executeCommand(ctx context.Context, ws *websocket.Conn, req *rmm
 	// server closes out the job.
 	if req.ExpiresAt != nil && time.Now().After(req.ExpiresAt.AsTime()) {
 		a.Log.Warn("command expired before execution", "command_id", req.CommandId)
-		if a.Journal != nil {
-			_ = a.Journal.Record(req.CommandId)
-		}
-		_ = write(ctx, ws, &rmmpb.Envelope{
-			MessageId: uuid.NewString(),
-			Payload: &rmmpb.Envelope_CommandResult{CommandResult: &rmmpb.CommandResult{
-				CommandId:  req.CommandId,
-				Status:     rmmpb.CommandStatus_COMMAND_STATUS_EXPIRED,
-				Output:     []byte("command expired before execution"),
-				StartedAt:  timestamppb.Now(),
-				FinishedAt: timestamppb.Now(),
-			}},
+		a.finishCommand(ctx, &rmmpb.CommandResult{
+			CommandId:  req.CommandId,
+			Status:     rmmpb.CommandStatus_COMMAND_STATUS_EXPIRED,
+			Output:     []byte("command expired before execution"),
+			StartedAt:  timestamppb.Now(),
+			FinishedAt: timestamppb.Now(),
 		})
 		return
 	}
@@ -375,14 +397,11 @@ func (a *Agent) executeCommand(ctx context.Context, ws *websocket.Conn, req *rmm
 			}
 		}()
 		a.TriggerDiscovery()
-		_ = write(ctx, ws, &rmmpb.Envelope{
-			MessageId: uuid.NewString(),
-			Payload: &rmmpb.Envelope_CommandResult{CommandResult: &rmmpb.CommandResult{
-				CommandId:  req.CommandId,
-				Status:     rmmpb.CommandStatus_COMMAND_STATUS_SUCCEEDED,
-				StartedAt:  timestamppb.Now(),
-				FinishedAt: timestamppb.Now(),
-			}},
+		a.finishCommand(ctx, &rmmpb.CommandResult{
+			CommandId:  req.CommandId,
+			Status:     rmmpb.CommandStatus_COMMAND_STATUS_SUCCEEDED,
+			StartedAt:  timestamppb.Now(),
+			FinishedAt: timestamppb.Now(),
 		})
 		return
 	} else if req.Kind == rmmpb.CommandKind_COMMAND_KIND_SCRIPT {
@@ -418,27 +437,94 @@ func (a *Agent) executeCommand(ctx context.Context, ws *websocket.Conn, req *rmm
 		pbStatus = rmmpb.CommandStatus_COMMAND_STATUS_FAILED
 	}
 
-	// Record in journal before sending the result so a crash after
-	// recording but before sending results in a duplicate send (which the
-	// server handles idempotently), not a duplicate execution.
-	if a.Journal != nil {
-		if err := a.Journal.Record(req.CommandId); err != nil {
-			a.Log.Warn("journal write failed", "command_id", req.CommandId, "error", err)
+	a.finishCommand(ctx, &rmmpb.CommandResult{
+		CommandId:  req.CommandId,
+		Status:     pbStatus,
+		ExitCode:   int32(result.ExitCode),
+		Output:     result.Output,
+		Truncated:  result.Truncated,
+		StartedAt:  timestamppb.New(result.StartedAt),
+		FinishedAt: timestamppb.New(result.FinishedAt),
+	})
+}
+
+// finishCommand stores a result in the outbox, journals the command, and
+// sends the result on the live connection. Outbox before journal: a crash
+// in between means a duplicate send (the server ignores it), never a lost
+// result or a second run.
+func (a *Agent) finishCommand(ctx context.Context, res *rmmpb.CommandResult) {
+	data, err := proto.Marshal(res)
+	if err != nil {
+		a.Log.Error("cannot encode command result", "command_id", res.CommandId, "error", err)
+		return
+	}
+	if a.Outbox != nil {
+		if err := a.Outbox.Put(res.CommandId, data); err != nil {
+			a.Log.Warn("outbox write failed", "command_id", res.CommandId, "error", err)
 		}
 	}
+	if a.Journal != nil {
+		if err := a.Journal.Record(res.CommandId); err != nil {
+			a.Log.Warn("journal write failed", "command_id", res.CommandId, "error", err)
+		}
+	}
+	a.sendStored(ctx, res.CommandId, data)
+}
 
-	_ = write(ctx, ws, &rmmpb.Envelope{
+// sendStored sends a marshaled result on the live connection and marks it
+// sent (kept for a redelivery, see agentexec.OutboxKeepSent). Without a
+// live connection it waits for the next one (flushOutbox).
+func (a *Agent) sendStored(ctx context.Context, commandID string, data []byte) {
+	ws := a.liveConn()
+	if ws == nil {
+		a.Log.Info("no connection; result kept for the next one", "command_id", commandID)
+		return
+	}
+	if err := a.writeResult(ctx, ws, data); err != nil {
+		a.Log.Warn("result not delivered; kept for the next connection", "command_id", commandID, "error", err)
+		return
+	}
+	if a.Outbox != nil {
+		_ = a.Outbox.MarkSent(commandID)
+	}
+}
+
+// flushOutbox sends every stored result on a new connection, oldest first.
+func (a *Agent) flushOutbox(ctx context.Context, ws *websocket.Conn) {
+	if a.Outbox == nil {
+		return
+	}
+	for _, e := range a.Outbox.Pending() {
+		if err := a.writeResult(ctx, ws, e.Data); err != nil {
+			a.Log.Warn("outbox flush stopped", "error", err)
+			return
+		}
+		_ = a.Outbox.MarkSent(e.CommandID)
+		a.Log.Info("delivered a stored command result", "command_id", e.CommandID)
+	}
+}
+
+func (a *Agent) writeResult(ctx context.Context, ws *websocket.Conn, data []byte) error {
+	var res rmmpb.CommandResult
+	if err := proto.Unmarshal(data, &res); err != nil {
+		return err
+	}
+	return write(ctx, ws, &rmmpb.Envelope{
 		MessageId: uuid.NewString(),
-		Payload: &rmmpb.Envelope_CommandResult{CommandResult: &rmmpb.CommandResult{
-			CommandId:  req.CommandId,
-			Status:     pbStatus,
-			ExitCode:   int32(result.ExitCode),
-			Output:     result.Output,
-			Truncated:  result.Truncated,
-			StartedAt:  timestamppb.New(result.StartedAt),
-			FinishedAt: timestamppb.New(result.FinishedAt),
-		}},
+		Payload:   &rmmpb.Envelope_CommandResult{CommandResult: &res},
 	})
+}
+
+func (a *Agent) setLive(ws *websocket.Conn) {
+	a.liveMu.Lock()
+	a.live = ws
+	a.liveMu.Unlock()
+}
+
+func (a *Agent) liveConn() *websocket.Conn {
+	a.liveMu.Lock()
+	defer a.liveMu.Unlock()
+	return a.live
 }
 
 const inventoryInterval = 12 * time.Hour

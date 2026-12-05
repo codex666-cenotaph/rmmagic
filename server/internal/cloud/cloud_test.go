@@ -252,6 +252,18 @@ exec env -i PATH="$PATH" "$@"
 		t.Fatalf("parameters lost in the escape: dirs=%v\n%s", dirs, out)
 	}
 
+	// A command that reads stdin (docker exec, ssh) must not swallow the
+	// rest of the script, which arrives on bash's stdin.
+	common, _ := scriptFS.ReadFile("scripts/common.sh")
+	f := filepath.Join(t.TempDir(), "stdin.sh")
+	body := "#!/usr/bin/env bash\n" + string(common) + "\nhead -c 100000 >/dev/null || true\necho STILL_RUNNING\n"
+	if err := os.WriteFile(f, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("bash", f).CombinedOutput(); err != nil || !strings.Contains(string(out), "STILL_RUNNING") {
+		t.Fatalf("stdin reader swallowed the escaped script: %v\n%s", err, out)
+	}
+
 	// Exit codes survive the escape.
 	out, err = runScript(t, ActionDeprovision, map[string]string{"NAME": "acme", "DATA_PATH": "/"})
 	if err == nil || !strings.Contains(out, "refusing unsafe tenant path") {

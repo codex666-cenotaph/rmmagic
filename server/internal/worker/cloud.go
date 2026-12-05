@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -30,6 +31,8 @@ const (
 //   - advance migrations with no task in flight (queued ones waiting for
 //     a slot, and any whose follow-up the gateway couldn't start);
 //   - queue backups that are due under each tenant's policy;
+//   - check custom host names' DNS, push changed configs to the cluster
+//     proxies and new addresses into running stacks;
 //   - prune old health history.
 func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 	var created []cloud.Task
@@ -94,6 +97,15 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		created = append(created, more...)
 	}
 
+	// Cluster proxies (the master key is only needed for acme-dns
+	// accounts and to reconfigure stacks). A proxy problem must not hold
+	// up health sweeps.
+	if more, err := w.reconcileCloudProxies(ctx, tenantID); err != nil {
+		w.Log.Error("cloud proxies not reconciled", "tenant_id", tenantID, "error", err)
+	} else {
+		created = append(created, more...)
+	}
+
 	err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		set, err := store.GetCloudSettings(ctx, tx)
 		if err != nil {
@@ -107,6 +119,16 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 		templates, err := cloud.TemplateSpecs(ctx, tx)
 		if err != nil {
 			return err
+		}
+		// Proxies get a health sweep even without tenants: it reports who
+		// holds the cluster's floating IP.
+		proxies, err := store.ListCloudClusterProxies(ctx, tx)
+		if err != nil {
+			return err
+		}
+		isProxy := map[uuid.UUID]bool{}
+		for _, p := range proxies {
+			isProxy[p.ServerID] = true
 		}
 		for _, cs := range servers {
 			if cs.DeviceStatus != "active" || cs.DeviceOS != "linux" {
@@ -133,7 +155,7 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 					checks = append(checks, cloud.HealthChecks(t.ID, *spec, t.Ports)...)
 				}
 			}
-			if len(stacks) == 0 {
+			if len(stacks) == 0 && !isProxy[cs.ID] {
 				continue
 			}
 			pending, err := store.HasPendingCloudTask(ctx, tx, cs.ID, cloud.ActionHealth)
@@ -263,6 +285,89 @@ func (w *Worker) backfillManifests(ctx context.Context, tenantID uuid.UUID) ([]c
 			}
 			created = append(created, task)
 		}
+		return nil
+	})
+	return created, err
+}
+
+// cloudDomainCheckEvery is how often a custom host name waiting for its
+// DNS records is checked.
+const cloudDomainCheckEvery = 5 * time.Minute
+
+// reconcileCloudProxies checks pending custom host names, then brings the
+// cluster proxies and the stacks' configured addresses up to date.
+func (w *Worker) reconcileCloudProxies(ctx context.Context, tenantID uuid.UUID) ([]cloud.Task, error) {
+	type pending struct {
+		d  store.CloudTenantDomain
+		ip string
+	}
+	var todo []pending
+	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		list, err := store.ListPendingCloudDomains(ctx, tx, time.Now().Add(-cloudDomainCheckEvery), 50)
+		if err != nil || len(list) == 0 {
+			return err
+		}
+		ips := map[uuid.UUID]string{}
+		clusters, err := store.ListCloudClusters(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, c := range clusters {
+			ips[c.ID] = c.PublicIP
+		}
+		for _, d := range list {
+			t, err := store.GetCloudTenant(ctx, tx, d.CloudTenantID)
+			if err != nil {
+				return err
+			}
+			cs, err := store.GetCloudServer(ctx, tx, t.ServerID)
+			if err != nil {
+				return err
+			}
+			if cs.ClusterID == nil {
+				continue
+			}
+			todo = append(todo, pending{d, ips[*cs.ClusterID]})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// DNS lookups outside any transaction.
+	type outcome struct {
+		id  uuid.UUID
+		err error
+	}
+	results := make([]outcome, 0, len(todo))
+	for _, p := range todo {
+		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		verr := cloud.VerifyDomain(lctx, net.DefaultResolver, p.d, p.ip)
+		cancel()
+		results = append(results, outcome{p.d.ID, verr})
+	}
+	var created []cloud.Task
+	err = w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		for _, r := range results {
+			var msg *string
+			if r.err != nil {
+				m := r.err.Error()
+				msg = &m
+			}
+			if err := store.RecordCloudDomainCheck(ctx, tx, r.id, r.err == nil, msg); err != nil {
+				return err
+			}
+		}
+		more, err := cloud.ReconcileProxies(ctx, tx, w.Box, tenantID, nil, false, nil)
+		if err != nil {
+			return fmt.Errorf("cluster proxies: %w", err)
+		}
+		created = append(created, more...)
+		more, err = cloud.ReconfigureTenants(ctx, tx, w.Box, tenantID)
+		if err != nil {
+			return fmt.Errorf("reconfigure tenants: %w", err)
+		}
+		created = append(created, more...)
 		return nil
 	})
 	return created, err

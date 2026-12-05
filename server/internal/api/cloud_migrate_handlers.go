@@ -206,7 +206,9 @@ func (s *Server) createCloudMigrations(w http.ResponseWriter, r *http.Request, p
 		root := cloud.DataRootFor(dst, set)
 		host := req.TransferHost
 		if host == "" {
-			host = dst.PublicHost
+			// Within a cluster the servers reach each other on their
+			// private addresses.
+			host = cloud.UpstreamAddress(dst)
 		}
 		for _, tid := range req.TenantIDs {
 			t, src, err := getAuthorizedCloudTenant(ctx, tx, auth.PermCloudManage, tid, true)

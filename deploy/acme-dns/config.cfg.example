@@ -1,0 +1,40 @@
+# acme-dns (https://github.com/joohoi/acme-dns) for DNS-01 validation of
+# customer domains. Copy to deploy/acme-dns/config.cfg, replace
+# auth.example.org / 198.51.100.1 with your own name and public IP, and
+# delegate the zone in your DNS:
+#   auth.example.org.      NS  auth.example.org.
+#   auth.example.org.      A   198.51.100.1        (glue at your registrar)
+# Then start it with: docker compose -f docker-compose.prod.yml --profile acmedns up -d
+# and set RMM_ACMEDNS_URL=https://auth.example.org:8443 for the server.
+[general]
+listen = "0.0.0.0:53"
+protocol = "both"
+domain = "auth.example.org"
+nsname = "auth.example.org"
+nsadmin = "hostmaster.example.org"
+records = [
+    "auth.example.org. A 198.51.100.1",
+    "auth.example.org. NS auth.example.org.",
+]
+debug = false
+
+[database]
+engine = "sqlite3"
+connection = "/var/lib/acme-dns/acme-dns.db"
+
+[api]
+ip = "0.0.0.0"
+port = "8443"
+# The API gets its own certificate (acme-dns answers its own DNS-01).
+tls = "letsencrypt"
+acme_cache_dir = "/var/lib/acme-dns/api-certs"
+notification_email = ""
+disable_registration = false
+corsorigins = []
+use_header = false
+header_name = "X-Forwarded-For"
+
+[logconfig]
+loglevel = "info"
+logtype = "stdout"
+logformat = "text"

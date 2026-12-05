@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,12 +74,17 @@ type cloudServerJSON struct {
 	ProbedAt          *time.Time `json:"probed_at"`
 	LastError         *string    `json:"last_error"`
 	// online / offline (device heartbeat) or decommissioned
-	Status       string     `json:"status"`
-	LastSeen     *time.Time `json:"last_seen"`
-	SiteName     string     `json:"site_name"`
-	CustomerName string     `json:"customer_name"`
-	TenantCount  int        `json:"tenant_count"`
-	CreatedAt    time.Time  `json:"created_at"`
+	Status   string     `json:"status"`
+	LastSeen *time.Time `json:"last_seen"`
+	// Cluster the server belongs to and the address its proxy reaches
+	// the server at ("" = public_host).
+	ClusterID      *uuid.UUID `json:"cluster_id"`
+	ClusterName    *string    `json:"cluster_name"`
+	PrivateAddress string     `json:"private_address"`
+	SiteName       string     `json:"site_name"`
+	CustomerName   string     `json:"customer_name"`
+	TenantCount    int        `json:"tenant_count"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 func toCloudServerJSON(cs store.CloudServer, set store.CloudSettings, tenants int) cloudServerJSON {
@@ -101,6 +107,7 @@ func toCloudServerJSON(cs store.CloudServer, set store.CloudSettings, tenants in
 		DockerVersion: cs.DockerVersion, DockerContainers: cs.DockerContainers,
 		ProbedAt: cs.ProbedAt, LastError: cs.LastError, Status: status, LastSeen: cs.DeviceLastSeen,
 		SiteName: cs.SiteName, CustomerName: cs.CustomerName, TenantCount: tenants, CreatedAt: cs.CreatedAt,
+		ClusterID: cs.ClusterID, ClusterName: cs.ClusterName, PrivateAddress: cs.PrivateAddress,
 	}
 }
 
@@ -145,8 +152,8 @@ type cloudTenantJSON struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
-func toCloudTenantJSON(t store.CloudTenant, publicHost string, specs map[uuid.UUID]*cloud.TemplateSpec,
-	h *store.CloudTenantHealth) cloudTenantJSON {
+func toCloudTenantJSON(t store.CloudTenant, srv store.CloudServer, access *cloud.AccessIndex,
+	specs map[uuid.UUID]*cloud.TemplateSpec, h *store.CloudTenantHealth) cloudTenantJSON {
 	spec := cloud.EffectiveSpec(t, specs)
 	images := t.Images
 	if spec != nil {
@@ -159,7 +166,7 @@ func toCloudTenantJSON(t store.CloudTenant, publicHost string, specs map[uuid.UU
 		TemplateVersion: t.TemplateVersion, TemplateCurrentVersion: t.TemplateCurrentVersion,
 		TemplateOutdated: t.TemplateVersion != nil && t.TemplateCurrentVersion != nil &&
 			*t.TemplateVersion != *t.TemplateCurrentVersion,
-		Variables: t.Variables, Ports: cloud.TenantPorts(spec, t.Ports, publicHost),
+		Variables: t.Variables, Ports: cloud.TenantPorts(spec, t.Ports, access.URLs(t, srv, spec)),
 		DataPath: t.DataPath, Status: t.Status, ProvisionLog: t.ProvisionLog, LastError: t.LastError,
 		MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 		ActiveTaskID: t.ActiveJobID, ActiveTaskStatus: t.ActiveJobState, Health: h,
@@ -525,6 +532,46 @@ type cloudServerReq struct {
 	DataRoot   *string   `json:"data_root"`
 	Notes      string    `json:"notes"`
 	Tags       []string  `json:"tags"`
+	// Optional: absent keeps the current value; "" removes the server
+	// from its cluster / clears the private address.
+	ClusterID      *string `json:"cluster_id"`
+	PrivateAddress *string `json:"private_address"`
+
+	clusterID      *uuid.UUID
+	privateAddress string
+}
+
+// resolve fills the cluster and private address from the request, or
+// from cur (the server as it is) where the request leaves them out.
+func (req *cloudServerReq) resolve(ctx context.Context, tx pgx.Tx, cur *store.CloudServer) error {
+	if cur != nil {
+		req.clusterID, req.privateAddress = cur.ClusterID, cur.PrivateAddress
+	}
+	if req.PrivateAddress != nil {
+		v := strings.TrimSpace(*req.PrivateAddress)
+		if v != "" && !cloud.HostRe.MatchString(v) && net.ParseIP(v) == nil {
+			return errBadRequest{"private_address must be a hostname or IP address"}
+		}
+		req.privateAddress = v
+	}
+	if req.ClusterID != nil {
+		v := strings.TrimSpace(*req.ClusterID)
+		if v == "" {
+			req.clusterID = nil
+		} else {
+			id, err := uuid.Parse(v)
+			if err != nil {
+				return errBadRequest{"invalid cluster_id"}
+			}
+			if _, err := store.GetCloudCluster(ctx, tx, id); errors.Is(err, store.ErrNotFound) {
+				return errBadRequest{"cluster not found"}
+			} else if err != nil {
+				return err
+			}
+			req.clusterID = &id
+		}
+	}
+	return nil
 }
 
 // validate normalizes and checks a server request; returns a message on error.
@@ -565,7 +612,7 @@ func (req *cloudServerReq) validate() string {
 
 func (req cloudServerReq) input() store.CloudServerInput {
 	return store.CloudServerInput{Name: req.Name, PublicHost: req.PublicHost, DataRoot: req.DataRoot,
-		Notes: req.Notes, Tags: req.Tags}
+		Notes: req.Notes, Tags: req.Tags, ClusterID: req.clusterID, PrivateAddress: req.privateAddress}
 }
 
 func (s *Server) handleCreateCloudServer(w http.ResponseWriter, r *http.Request) {
@@ -600,6 +647,9 @@ func (s *Server) handleCreateCloudServer(w http.ResponseWriter, r *http.Request)
 		}
 		if msg := req.validate(); msg != "" {
 			return errBadRequest{msg}
+		}
+		if err := req.resolve(ctx, tx, nil); err != nil {
+			return err
 		}
 		id, err = store.CreateCloudServer(ctx, tx, p.TenantID, dev.ID, req.input())
 		if err != nil {
@@ -669,6 +719,7 @@ func (s *Server) handleUpdateCloudServer(w http.ResponseWriter, r *http.Request)
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	var tasks []cloud.Task
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, id)
 		if err != nil {
@@ -683,15 +734,25 @@ func (s *Server) handleUpdateCloudServer(w http.ResponseWriter, r *http.Request)
 		if msg := req.validate(); msg != "" {
 			return errBadRequest{msg}
 		}
+		if err := req.resolve(ctx, tx, &cs); err != nil {
+			return err
+		}
 		if err := store.UpdateCloudServer(ctx, tx, id, req.input()); err != nil {
 			return err
 		}
-		return recordAudit(ctx, tx, "cloud.server.update", "cloud_server", id,
-			map[string]any{"name": req.Name, "public_host": req.PublicHost, "data_root": req.DataRoot})
+		if err := recordAudit(ctx, tx, "cloud.server.update", "cloud_server", id,
+			map[string]any{"name": req.Name, "public_host": req.PublicHost, "data_root": req.DataRoot,
+				"cluster_id": req.clusterID, "private_address": req.privateAddress}); err != nil {
+			return err
+		}
+		// Joining or leaving a cluster changes what its proxy serves.
+		tasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, nil, false, userIDPtr(p))
+		return err
 	})
 	if s.writeCloudTxError(w, err) {
 		return
 	}
+	s.deliverCloudTasks(ctx, p.TenantID, tasks)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -967,11 +1028,15 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		hosts := map[uuid.UUID]string{}
+		hosts := map[uuid.UUID]store.CloudServer{}
 		for _, cs := range servers {
 			if cloudServerVisible(ctx, tx, auth.PermCloudRead, cs) {
-				hosts[cs.ID] = cs.PublicHost
+				hosts[cs.ID] = cs
 			}
+		}
+		access, err := cloud.LoadAccessIndex(ctx, tx)
+		if err != nil {
+			return err
 		}
 		tenants, err := store.ListCloudTenants(ctx, tx, serverFilter)
 		if err != nil {
@@ -998,7 +1063,7 @@ func (s *Server) handleListCloudTenants(w http.ResponseWriter, r *http.Request) 
 			if v, ok := latest[t.ID]; ok {
 				h = &v
 			}
-			j := toCloudTenantJSON(t, host, specs, h)
+			j := toCloudTenantJSON(t, host, access, specs, h)
 			j.ProvisionLog = "" // detail endpoint only
 			extras.apply(&j)
 			out = append(out, j)
@@ -1037,7 +1102,11 @@ func (s *Server) handleGetCloudTenant(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out = toCloudTenantJSON(t, cs.PublicHost, specs, h)
+		access, err := cloud.LoadAccessIndex(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out = toCloudTenantJSON(t, cs, access, specs, h)
 		extras, err := loadTenantExtras(ctx, tx)
 		if err != nil {
 			return err
@@ -1113,6 +1182,7 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 	}
 	ctID := uuid.New()
 	var task cloud.Task
+	var proxyTasks []cloud.Task
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		cs, err := getAuthorizedCloudServer(ctx, tx, auth.PermCloudManage, req.ServerID)
 		if err != nil {
@@ -1163,13 +1233,22 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
+		// A cluster's backup policy wins over the global default.
+		policy := set.DefaultBackupPolicyID
+		cl, err := tenantCluster(ctx, tx, cs)
+		if err != nil {
+			return err
+		}
+		if cl != nil && cl.DefaultBackupPolicyID != nil {
+			policy = cl.DefaultBackupPolicyID
+		}
 		nt := store.NewCloudTenant{
 			ID: ctID, ServerID: cs.ID, TemplateID: &st.ID, Name: req.Name, DisplayName: req.DisplayName,
 			AdminEmail: req.AdminEmail, Variables: vals,
 			SecretsSealed: sealed, DataPath: cloud.DataRootFor(cs, set) + "/" + req.Name,
 			MaxUsers: req.MaxUsers, StorageGB: req.StorageGB,
 			// New tenants get the default backup policy, if one is set.
-			BackupPolicyID: set.DefaultBackupPolicyID,
+			BackupPolicyID: policy,
 			// ... and the template's current images, pinned from now on.
 			Images: cloud.SpecImages(tpl.TemplateSpec),
 		}
@@ -1195,14 +1274,21 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 		for _, k := range strings.Fields(params["PORT_KEYS"]) {
 			ports[k] = params["VAR_"+k]
 		}
-		return recordAudit(ctx, tx, "cloud.tenant.create", "cloud_tenant", ctID,
+		if err := recordAudit(ctx, tx, "cloud.tenant.create", "cloud_tenant", ctID,
 			map[string]any{"name": req.Name, "server": cs.Name, "job_id": task.JobID,
-				"template": st.Slug, "template_version": st.Version, "ports": ports})
+				"template": st.Slug, "template_version": st.Version, "ports": ports}); err != nil {
+			return err
+		}
+		// In a cluster: its proxy starts serving the new host names.
+		if cl != nil {
+			proxyTasks, err = s.reconcileProxiesInTx(ctx, tx, p.TenantID, &cl.ID, false, userIDPtr(p))
+		}
+		return err
 	})
 	if s.writeCloudTxError(w, err) {
 		return
 	}
-	s.deliverCloudTasks(ctx, p.TenantID, []cloud.Task{task})
+	s.deliverCloudTasks(ctx, p.TenantID, append([]cloud.Task{task}, proxyTasks...))
 	writeJSON(w, http.StatusCreated, map[string]any{"id": ctID, "task_id": task.JobID})
 }
 

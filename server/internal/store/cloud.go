@@ -91,8 +91,13 @@ type CloudServer struct {
 	ProbedAt         *time.Time
 	LastError        *string
 	HealthQueuedAt   *time.Time
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Cluster the server belongs to, and the address its proxy reaches
+	// the server's tenant ports at (empty: PublicHost).
+	ClusterID      *uuid.UUID
+	ClusterName    *string
+	PrivateAddress string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 
 	// From the device.
 	Hostname       string
@@ -109,18 +114,21 @@ const cloudServerSelect = `
 	SELECT cs.id, cs.device_id, cs.name, cs.public_host, cs.data_root, cs.notes, cs.tags,
 	       cs.cpu_cores, cs.ram_gb, cs.disk_gb, cs.disk_used_gb, cs.os_info, cs.kernel,
 	       cs.docker_version, cs.docker_containers, cs.probed_at, cs.last_error, cs.health_queued_at,
+	       cs.cluster_id, cl.name, cs.private_address,
 	       cs.created_at, cs.updated_at,
 	       d.hostname, d.os, d.status, d.last_seen_at, d.site_id, s.name, s.customer_id, c.name
 	FROM cloud_servers cs
 	JOIN devices d ON d.id = cs.device_id
 	JOIN sites s ON s.id = d.site_id
-	JOIN customers c ON c.id = s.customer_id`
+	JOIN customers c ON c.id = s.customer_id
+	LEFT JOIN cloud_clusters cl ON cl.id = cs.cluster_id`
 
 func scanCloudServer(row pgx.Row) (CloudServer, error) {
 	var cs CloudServer
 	err := row.Scan(&cs.ID, &cs.DeviceID, &cs.Name, &cs.PublicHost, &cs.DataRoot, &cs.Notes, &cs.Tags,
 		&cs.CPUCores, &cs.RAMGB, &cs.DiskGB, &cs.DiskUsedGB, &cs.OSInfo, &cs.Kernel,
 		&cs.DockerVersion, &cs.DockerContainers, &cs.ProbedAt, &cs.LastError, &cs.HealthQueuedAt,
+		&cs.ClusterID, &cs.ClusterName, &cs.PrivateAddress,
 		&cs.CreatedAt, &cs.UpdatedAt,
 		&cs.Hostname, &cs.DeviceOS, &cs.DeviceStatus, &cs.DeviceLastSeen, &cs.SiteID, &cs.SiteName,
 		&cs.CustomerID, &cs.CustomerName)
@@ -152,11 +160,13 @@ func GetCloudServer(ctx context.Context, tx pgx.Tx, id uuid.UUID) (CloudServer, 
 }
 
 type CloudServerInput struct {
-	Name       string
-	PublicHost string
-	DataRoot   *string
-	Notes      string
-	Tags       []string
+	Name           string
+	PublicHost     string
+	DataRoot       *string
+	Notes          string
+	Tags           []string
+	ClusterID      *uuid.UUID
+	PrivateAddress string
 }
 
 func CreateCloudServer(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, in CloudServerInput) (uuid.UUID, error) {
@@ -165,9 +175,11 @@ func CreateCloudServer(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.U
 	}
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
-		INSERT INTO cloud_servers (tenant_id, device_id, name, public_host, data_root, notes, tags)
-		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		tenantID, deviceID, in.Name, in.PublicHost, in.DataRoot, in.Notes, in.Tags).Scan(&id)
+		INSERT INTO cloud_servers (tenant_id, device_id, name, public_host, data_root, notes, tags,
+		                           cluster_id, private_address)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+		tenantID, deviceID, in.Name, in.PublicHost, in.DataRoot, in.Notes, in.Tags,
+		in.ClusterID, in.PrivateAddress).Scan(&id)
 	return id, err
 }
 
@@ -176,8 +188,10 @@ func UpdateCloudServer(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudSer
 		in.Tags = []string{}
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE cloud_servers SET name=$2, public_host=$3, data_root=$4, notes=$5, tags=$6, updated_at=now()
-		WHERE id=$1`, id, in.Name, in.PublicHost, in.DataRoot, in.Notes, in.Tags)
+		UPDATE cloud_servers SET name=$2, public_host=$3, data_root=$4, notes=$5, tags=$6,
+		       cluster_id=$7, private_address=$8, updated_at=now()
+		WHERE id=$1`, id, in.Name, in.PublicHost, in.DataRoot, in.Notes, in.Tags,
+		in.ClusterID, in.PrivateAddress)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -270,8 +284,11 @@ type CloudTenant struct {
 	ActiveJobState *string // status of the active job, if any
 	BackupPolicyID *uuid.UUID
 	ManifestAt     *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// How users reach the tenant, as its stack was last configured
+	// (cloud.TenantAccess hash); nil before the first deploy that set it.
+	AccessHash *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // PinnedImage is an image reference a tenant runs and, once known, the
@@ -288,7 +305,7 @@ const cloudTenantSelect = `
 	       t.template_id, tpl.name, tpl.slug, t.template_version, tpl.version, t.spec, t.variables, t.images,
 	       COALESCE((SELECT jsonb_object_agg(p.key, p.port) FROM cloud_tenant_ports p
 	                 WHERE p.cloud_tenant_id = t.id), '{}'::jsonb),
-	       t.active_job_id, j.status, t.backup_policy_id, t.manifest_at, t.created_at, t.updated_at
+	       t.active_job_id, j.status, t.backup_policy_id, t.manifest_at, t.access_hash, t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
 	LEFT JOIN cloud_templates tpl ON tpl.id = t.template_id
@@ -301,7 +318,7 @@ func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
 		&t.TemplateID, &t.TemplateName, &t.TemplateSlug, &t.TemplateVersion, &t.TemplateCurrentVersion,
 		&t.Spec, &t.Variables, &t.Images, &t.Ports,
-		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID, &t.ManifestAt, &t.CreatedAt, &t.UpdatedAt)
+		&t.ActiveJobID, &t.ActiveJobState, &t.BackupPolicyID, &t.ManifestAt, &t.AccessHash, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -752,4 +769,11 @@ func TenantsNeedingManifest(ctx context.Context, tx pgx.Tx, limit int) ([]uuid.U
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// SetCloudTenantAccessHash records the access (URLs, host names) a
+// tenant's stack is now configured with.
+func SetCloudTenantAccessHash(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash string) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET access_hash = $2 WHERE id = $1`, id, hash)
+	return err
 }

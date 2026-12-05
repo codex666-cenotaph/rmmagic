@@ -359,3 +359,13 @@ type PortRequest struct {
 	Key  string
 	Base int
 }
+
+// ReplaceCloudTemplatePostInstall moves a built-in template whose
+// post-install hook is still the shipped old one to the new hook (a new
+// template version; an MSP's own edit is left alone).
+func ReplaceCloudTemplatePostInstall(ctx context.Context, tx pgx.Tx, builtinKey, old, hook string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_templates SET post_install = $3, version = version + 1, updated_at = now()
+		WHERE builtin_key = $1 AND post_install = $2`, builtinKey, old, hook)
+	return err
+}

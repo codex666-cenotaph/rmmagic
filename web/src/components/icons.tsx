@@ -237,6 +237,18 @@ export function ServerIcon(p: IconProps) {
   );
 }
 
+/** A cluster: servers behind one shared entry point. */
+export function NetworkIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="9" y="2" width="6" height="5" rx="1" />
+      <rect x="2" y="17" width="6" height="5" rx="1" />
+      <rect x="16" y="17" width="6" height="5" rx="1" />
+      <path d="M12 7v5M5 17v-2.5a2.5 2.5 0 0 1 2.5-2.5h9a2.5 2.5 0 0 1 2.5 2.5V17" />
+    </Svg>
+  );
+}
+
 export function TenantIcon(p: IconProps) {
   return (
     <Svg {...p}>

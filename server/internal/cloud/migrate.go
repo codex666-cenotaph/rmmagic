@@ -830,6 +830,18 @@ const (
 	idleStall = 3 * time.Minute
 )
 
+// cancelGrace is how long a cancelled move's running step gets to end by
+// itself before it can be aborted.
+const cancelGrace = 2 * time.Minute
+
+func beforeFreeze(stage string) bool {
+	switch stage {
+	case StageQueued, StagePrepare, StageSync, StageReady:
+		return true
+	}
+	return false
+}
+
 // StuckReason explains why the migration's current step may be aborted,
 // or returns "" while it is making (or may still make) progress.
 func StuckReason(m store.CloudMigration, job *store.JobProgress, now time.Time) string {
@@ -856,6 +868,12 @@ func StuckReason(m store.CloudMigration, job *store.JobProgress, now time.Time) 
 	since := job.CreatedAt
 	if job.SentAt != nil {
 		since = *job.SentAt
+	}
+	// Cancelled before the freeze: the tenant still runs on the source, so
+	// giving up on a step that doesn't stop (e.g. a hung copy with a day's
+	// time limit) is safe once it had a moment to notice.
+	if m.CancelRequested && m.FailedStage == nil && beforeFreeze(m.Stage) && now.Sub(m.UpdatedAt) > cancelGrace {
+		return "cancelled, but the running step hasn't stopped"
 	}
 	if now.Sub(since) > time.Duration(job.TimeoutS)*time.Second+overdueGrace {
 		return "the step has run past its time limit without reporting back"

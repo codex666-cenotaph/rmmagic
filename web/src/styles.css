@@ -1629,6 +1629,30 @@ pre.details {
   max-width: none;
 }
 
+/* Long unbroken content (a badge holding a long value, a URL, a line of
+   code) must never make a dialog's content wider than the dialog: in a
+   grid or flex layout its min-content width stretches every sibling, so
+   text and code end up cut off at the right edge behind a horizontal
+   scrollbar. Let it wrap instead. */
+.modal-body > * {
+  min-width: 0;
+}
+.modal-body .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.modal-body p,
+.modal-body li,
+.modal-body .hint,
+.modal-body code {
+  overflow-wrap: anywhere;
+}
+.modal-body pre {
+  max-width: 100%;
+  overflow: auto;
+}
+
 .cmdk {
   width: 620px;
   max-width: 100%;
@@ -3835,6 +3859,57 @@ button.tab.active::after {
 
 .form .rule-options label.inline {
   display: block;
+}
+
+/* A field that isn't a single <label> (e.g. an ordered list plus a picker). */
+.form-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.form-field-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.form-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* Cluster proxies in priority order. */
+.proxy-order {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.proxy-order li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.proxy-order-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proxy-order-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .form fieldset > p.muted {

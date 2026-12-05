@@ -188,6 +188,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		result = snapshotFindResult(t, ok, kvs, out)
 	case ActionFileRestore:
 		result, err = applyFileRestore(ctx, tx, t, ok, kvs, out)
+	case ActionProxySync:
+		result, err = applyProxySync(ctx, tx, t, ok, kvs, out)
+	case ActionReconfigure:
+		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
+	case ActionProxyRemove:
+		result, err = applyProxyRemove(ctx, tx, t, ok, out)
 	default:
 		if isMigrationAction(t.Action) {
 			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)
@@ -195,6 +201,12 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 	}
 	if err != nil {
 		return nil, err
+	}
+	switch t.Action {
+	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionReconfigure:
+		if err := recordAccess(ctx, tx, t, ok); err != nil {
+			return nil, err
+		}
 	}
 	switch t.Action {
 	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionManifest:
@@ -305,6 +317,11 @@ func browseResult(t store.CloudTask, ok bool, kvs []KV, out string) any {
 func applyHealth(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.CloudTask, ok bool, kvs []KV) error {
 	if !ok {
 		return nil
+	}
+	if v, has := firstValue(kvs, "vrrp_state"); has && v != "" {
+		if err := store.SetCloudProxyVRRPState(ctx, tx, t.ServerID, &v); err != nil {
+			return err
+		}
 	}
 	var p struct {
 		Checks string `json:"CHECKS"`
@@ -463,6 +480,12 @@ func applyBackup(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, kvs
 	}
 	if err != nil {
 		return nil, err
+	}
+	// A backup that reports no snapshot didn't finish, whatever its exit
+	// code says (e.g. its script was cut short).
+	if snap, _ := firstValue(kvs, "snapshot"); ok && t.Action == ActionBackup && strings.TrimSpace(snap) == "" {
+		ok = false
+		out += "\nERROR: the backup ended without saving a snapshot"
 	}
 	r := store.CloudBackupResult{OK: ok}
 	if !ok {

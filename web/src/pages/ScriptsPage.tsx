@@ -601,7 +601,8 @@ function AIClearanceDialog({
 
   return (
     <Modal title={`Approve "${script.name}" for AI`} onClose={onClose}>
-      <div style={{ display: "grid", gap: 12 }}>
+      {/* minmax(0, 1fr): a long line in any child wraps instead of widening the column. */}
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 12 }}>
         <p className="muted" style={{ margin: 0 }}>
           Once approved, the AI assistant may run this script on any device you can manage, without
           asking first. Review exactly what it does. Approval covers this version (v{script.version});
@@ -613,29 +614,26 @@ function AIClearanceDialog({
         </div>
         {params.length > 0 && (
           <div>
-            Parameters:{" "}
-            {params.map((p) => (
-              <span key={p.name} className="badge" style={{ marginRight: 4 }}>
-                {p.name}
-                {p.required ? "*" : ""}
-                {p.default ? ` = ${p.default}` : ""}
-              </span>
-            ))}
+            <div style={{ marginBottom: 4 }}>Parameters:</div>
+            <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 2 }}>
+              {params.map((p) => (
+                <li key={p.name}>
+                  <span className="mono">
+                    {p.name}
+                    {p.required ? "*" : ""}
+                  </span>
+                  {p.default && (
+                    <span className="muted">
+                      {" "}
+                      = <span className="mono">{p.default}</span>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
-        <pre
-          style={{
-            maxHeight: 360,
-            overflow: "auto",
-            background: "#111",
-            color: "#eee",
-            padding: 12,
-            borderRadius: 4,
-            margin: 0,
-            whiteSpace: "pre-wrap",
-            wordBreak: "break-word",
-          }}
-        >
+        <pre className="output-pre" style={{ maxHeight: 360, margin: 0 }}>
           {script.body}
         </pre>
         <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
