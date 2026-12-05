@@ -36,6 +36,7 @@ import {
   MoveIcon,
   TokensIcon,
   UpdatesIcon,
+  UpgradeIcon,
   UsersIcon,
   ZapIcon,
 } from "./components/icons";
@@ -48,7 +49,7 @@ interface NavItem {
 }
 
 // A rail section: one icon in the sidebar, its pages shown as tabs at the
-// top of the content area. Keeps the rail short (6 icons) however many
+// top of the content area. Keeps the rail short however many
 // pages there are, without dropping any.
 interface NavGroup {
   id: string;
@@ -57,6 +58,9 @@ interface NavGroup {
   items: NavItem[];
   // Pinned to the bottom of the rail.
   bottom?: boolean;
+  // Clicking the section always opens its first page (an overview),
+  // instead of the page last visited in it.
+  landing?: boolean;
   // Optional grouping for single-page sections: a separator is drawn
   // where it changes, and search lists pages under it.
   group?: string;
@@ -79,9 +83,18 @@ const NAV: NavGroup[] = [
     items: [
       { to: "/devices", label: "Devices", icon: DevicesIcon },
       { to: "/enroll", label: "Enrollment", icon: EnrollIcon, perm: "devices.enroll" },
-      { to: "/updates", label: "Agent Updates", icon: UpdatesIcon, perm: "devices.read" },
+    ],
+  },
+  {
+    id: "updates",
+    title: "Updates",
+    icon: UpdatesIcon,
+    landing: true,
+    items: [
+      { to: "/update-overview", label: "Overview", icon: DashboardIcon, perm: "devices.read" },
       { to: "/os-updates", label: "OS Updates", icon: PatchIcon, perm: "devices.read" },
       { to: "/os-update-automation", label: "OS Update Automation", icon: SchedulesIcon, perm: "devices.read" },
+      { to: "/updates", label: "Agent Updates", icon: UpgradeIcon, perm: "devices.read" },
     ],
   },
   {
@@ -357,6 +370,7 @@ export function AppShell() {
   }, [current?.section.id, current?.item.to]);
 
   const sectionTarget = (section: NavGroup) => {
+    if (section.landing) return section.items[0].to;
     let last: string | null = null;
     try {
       last = localStorage.getItem(lastPageKey(section.id));
