@@ -5844,3 +5844,13 @@ button.tag-filter-chip.on {
 .kv-grid dd {
   margin: 0;
 }
+
+/* "Show more" row under a collapsed list. */
+.show-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0 4px;
+  flex-wrap: wrap;
+}

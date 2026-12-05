@@ -3,7 +3,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader, SectionHeader, fmtBytes, fmtRelative, IconActions, IconButton } from "../components/ui";
+import {
+  ErrorText,
+  Modal,
+  PageHeader,
+  Pagination,
+  SectionHeader,
+  fmtBytes,
+  fmtRelative,
+  IconActions,
+  IconButton,
+  compareVersions,
+  usePageSize,
+} from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
 import { RocketIcon, UpgradeIcon } from "../components/icons";
 
@@ -42,6 +54,7 @@ export function UpdatesPage() {
   const [creating, setCreating] = useState(false);
   const [rolling, setRolling] = useState<api.AgentRelease | null>(null);
   const [upgrading, setUpgrading] = useState<api.Device[] | null>(null);
+  const updatesPaging = usePaging("agent-rollout-status");
 
   const hostByID = useMemo(() => {
     const m = new Map<string, api.Device>();
@@ -65,6 +78,7 @@ export function UpdatesPage() {
 
   const list = releases.data?.releases ?? [];
   const updateList = updates.data?.updates ?? [];
+  const updatePage = paged(updateList, updatesPaging.page, updatesPaging.size);
   // Agents built before update signing was set up refuse every offer; they
   // need replacing once before signed updates work.
   const needsUpgrade = (u: api.DeviceUpdate) =>
@@ -103,60 +117,7 @@ export function UpdatesPage() {
           </div>
         );
       })()}
-      {list.length === 0 && <p className="muted">No releases registered yet.</p>}
-      {list.length > 0 && (
-        <table className="data">
-          <thead>
-            <tr>
-              <th>Version</th>
-              <th>Channel</th>
-              <th>Platform</th>
-              <th>Binary</th>
-              <th>Registered</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  {r.version}
-                  {r.notes && <div className="muted">{r.notes}</div>}
-                </td>
-                <td>
-                  <span className="badge">{r.channel}</span>
-                </td>
-                <td>
-                  {r.os}/{r.arch}
-                </td>
-                <td>
-                  {r.has_binary ? (
-                    r.size_bytes ? fmtBytes(r.size_bytes) : "ready"
-                  ) : (
-                    <span className="badge off">no binary</span>
-                  )}
-                </td>
-                <td>{fmtRelative(r.created_at)}</td>
-                <td>
-                  {canManage && (
-                    <IconActions>
-                      <IconButton
-                        label="Roll out"
-                        name={r.version}
-                        icon={<RocketIcon size={15} />}
-                        tone="primary"
-                        disabled={!r.has_binary}
-                        title={r.has_binary ? "Roll out" : "Upload a binary before rolling out"}
-                        onClick={() => setRolling(r)}
-                      />
-                    </IconActions>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <ReleaseCatalog releases={list} canManage={canManage} onRollOut={setRolling} />
 
       <RollingUpdatePanel canManage={canManage && isTenantWide} hostByID={hostByID} />
 
@@ -191,7 +152,7 @@ export function UpdatesPage() {
             </tr>
           </thead>
           <tbody>
-            {updateList.map((u) => {
+            {updatePage.map((u) => {
               const dev = hostByID.get(u.device_id);
               const inFlight = upgradeInFlight.has(u.device_id);
               return (
@@ -236,6 +197,8 @@ export function UpdatesPage() {
           </tbody>
         </table>
       )}
+
+      <PagingControls paging={updatesPaging} total={updateList.length} noun="devices" />
 
       {creating && (
         <CreateReleaseDialog
@@ -606,6 +569,7 @@ function RollingUpdatePanel({
   hostByID: Map<string, api.Device>;
 }) {
   const qc = useQueryClient();
+  const outdatedPaging = usePaging("agent-outdated");
   const q = useQuery({
     queryKey: ["agent-rollout"],
     queryFn: api.getAgentRollout,
@@ -753,7 +717,7 @@ function RollingUpdatePanel({
             </tr>
           </thead>
           <tbody>
-            {outdated.map((d) => (
+            {paged(outdated, outdatedPaging.page, outdatedPaging.size).map((d) => (
               <tr key={d.device_id}>
                 <td>{d.hostname}</td>
                 <td>{d.platform}</td>
@@ -774,6 +738,164 @@ function RollingUpdatePanel({
             ))}
           </tbody>
         </table>
+      )}
+      <PagingControls paging={outdatedPaging} total={outdated.length} noun="agents" />
+    </>
+  );
+}
+
+// ---- Long lists: newest first, paginated past PAGE_LIMIT rows ----
+
+const PAGE_LIMIT = 25;
+
+type Paging = ReturnType<typeof usePaging>;
+
+/** Page number plus the remembered rows-per-page for one table. */
+function usePaging(key: string) {
+  const [page, setPage] = useState(0);
+  const [size, setSize] = usePageSize(key, PAGE_LIMIT);
+  return { page, setPage, size, setSize };
+}
+
+/** The rows of the current page; everything when the list is short. */
+function paged<T>(list: T[], page: number, size: number): T[] {
+  if (list.length <= PAGE_LIMIT) return list;
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  const cur = Math.min(page, pages - 1);
+  return list.slice(cur * size, (cur + 1) * size);
+}
+
+/** Pagination under a table, shown only past PAGE_LIMIT rows. */
+function PagingControls({ paging, total, noun }: { paging: Paging; total: number; noun: string }) {
+  if (total <= PAGE_LIMIT) return null;
+  return (
+    <Pagination
+      page={paging.page}
+      pageSize={paging.size}
+      total={total}
+      noun={noun}
+      onPage={paging.setPage}
+      onPageSize={(n) => {
+        paging.setSize(n);
+        paging.setPage(0);
+      }}
+    />
+  );
+}
+
+/**
+ * The release catalog. Every deploy registers new builds, so by default only
+ * the newest release of each platform and channel is listed; "Show all"
+ * lists the rest, highest version first and paginated.
+ */
+function ReleaseCatalog({
+  releases,
+  canManage,
+  onRollOut,
+}: {
+  releases: api.AgentRelease[];
+  canManage: boolean;
+  onRollOut: (r: api.AgentRelease) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const paging = usePaging("agent-releases");
+
+  const sorted = useMemo(
+    () =>
+      [...releases].sort(
+        (a, b) =>
+          compareVersions(b.version, a.version) ||
+          b.created_at.localeCompare(a.created_at) ||
+          `${a.os}/${a.arch}/${a.channel}`.localeCompare(`${b.os}/${b.arch}/${b.channel}`),
+      ),
+    [releases],
+  );
+  const latest = useMemo(() => {
+    const seen = new Set<string>();
+    return sorted.filter((r) => {
+      const k = `${r.os}/${r.arch}/${r.channel}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [sorted]);
+
+  if (sorted.length === 0) return <p className="muted">No releases registered yet.</p>;
+
+  const older = sorted.length - latest.length;
+  const rows = showAll ? paged(sorted, paging.page, paging.size) : latest;
+
+  return (
+    <>
+      <table className="data">
+        <thead>
+          <tr>
+            <th>Version</th>
+            <th>Channel</th>
+            <th>Platform</th>
+            <th>Binary</th>
+            <th>Registered</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id}>
+              <td>
+                {r.version}
+                {r.notes && <div className="muted">{r.notes}</div>}
+              </td>
+              <td>
+                <span className="badge">{r.channel}</span>
+              </td>
+              <td>
+                {r.os}/{r.arch}
+              </td>
+              <td>
+                {r.has_binary ? (
+                  r.size_bytes ? fmtBytes(r.size_bytes) : "ready"
+                ) : (
+                  <span className="badge off">no binary</span>
+                )}
+              </td>
+              <td>{fmtRelative(r.created_at)}</td>
+              <td>
+                {canManage && (
+                  <IconActions>
+                    <IconButton
+                      label="Roll out"
+                      name={r.version}
+                      icon={<RocketIcon size={15} />}
+                      tone="primary"
+                      disabled={!r.has_binary}
+                      title={r.has_binary ? "Roll out" : "Upload a binary before rolling out"}
+                      onClick={() => onRollOut(r)}
+                    />
+                  </IconActions>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {showAll && <PagingControls paging={paging} total={sorted.length} noun="releases" />}
+      {older > 0 && (
+        <div className="show-more">
+          <span className="muted">
+            {showAll
+              ? `Showing all ${sorted.length} releases.`
+              : `Showing the latest release per platform. ${older} older release${older === 1 ? "" : "s"} hidden.`}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAll(!showAll);
+              paging.setPage(0);
+            }}
+          >
+            {showAll ? "Show latest only" : `Show all ${sorted.length} releases`}
+          </button>
+        </div>
       )}
     </>
   );
