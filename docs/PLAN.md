@@ -34,7 +34,7 @@ Logical services in one physical binary at MVP (split later via `--roles` flag):
 - **Agent Gateway** — terminates persistent agent WSS connections (`coder/websocket`), device auth, in-memory connection registry. Horizontal scale later: `device_id → gateway` mapping in NATS KV, commands routed via NATS subjects. Agents never see the broker.
 - **Worker/Scheduler** — cron job scheduling, alert evaluation, offline detection, notifications, stats rollups. Postgres `FOR UPDATE SKIP LOCKED` queues (no extra infra).
 
-Infra: Postgres 16 (pgx/v5 + sqlc), NATS embedded at MVP behind an `events` interface, S3-compatible storage (MinIO dev) for agent binaries/scripts/shell recordings, slog JSON logging, Prometheus metrics.
+Infra: Postgres 19 (pgx/v5 + sqlc), NATS embedded at MVP behind an `events` interface, S3-compatible storage (MinIO dev) for agent binaries/scripts/shell recordings, slog JSON logging, Prometheus metrics.
 
 **Protocol:** WebSocket (not gRPC) — better firewall/proxy traversal on 443, simpler LB story; protobuf envelope with oneof payloads (Heartbeat, CommandRequest/Result, ShellData, UpdateOffer). Stats/inventory batched over HTTPS POST with the same device credential.
 

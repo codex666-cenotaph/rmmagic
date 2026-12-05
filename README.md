@@ -76,6 +76,17 @@ Integration tests (live RLS tenant-isolation probes, full API flows):
 make test-integration   # resets the dev database schema
 ```
 
+### Upgrading from Postgres 16
+
+Postgres now runs version 19 in a new `postgres` volume. Postgres can't open
+another major version's data directory, so `deploy.sh` and
+`deploy/redeploy.sh` copy an existing `pgdata` volume into the new one before
+starting the stack (`deploy/lib/postgres-upgrade.sh`). The stack stops during
+the copy, and every table's row count is checked afterwards. The old
+`pgdata` volume is left as it was, as a backup; remove it with
+`docker volume rm <project>_pgdata` once you're happy. `make dev-stack` does
+the same for the local dev stack.
+
 ## Docker & Kubernetes monitoring
 
 Agents discover installed software at start and every 6 hours

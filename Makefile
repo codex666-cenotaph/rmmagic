@@ -44,6 +44,7 @@ migrate-down:
 	migrate -path server/migrations -database "$(DATABASE_URL)" down 1
 
 dev-stack:
+	deploy/lib/postgres-upgrade.sh docker-compose.yml
 	docker compose up -d --wait
 
 dev-stack-down:

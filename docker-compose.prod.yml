@@ -1,13 +1,16 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: rmm
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: rmm
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18+ keeps its data in a versioned subdirectory of this mount
+      # (/var/lib/postgresql/<major>/docker). The pre-18 volume, pgdata, is
+      # migrated by deploy/lib/postgres-upgrade.sh and kept as a backup.
+      - postgres:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U rmm"]
       interval: 5s
@@ -105,6 +108,6 @@ services:
       - acmedns:/var/lib/acme-dns
 
 volumes:
-  pgdata:
+  postgres:
   miniodata:
   acmedns:

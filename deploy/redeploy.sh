@@ -5,7 +5,8 @@
 # Stages (each can be skipped with a flag):
 #   1. sync     git fetch + hard-reset to the tracked remote branch
 #   2. pull     docker compose pull (fetches the latest images from GHCR)
-#   3. restart  docker compose up -d --wait (migrations run inside the container)
+#   3. restart  docker compose up -d --wait (migrations run inside the container);
+#               first moves the Postgres data to a new major version if needed
 #
 # Configuration comes from the environment, optionally via an env file
 # (default: deploy/rmmagic.env — see deploy/rmmagic.env.example). Secrets
@@ -105,6 +106,12 @@ fi
 
 # --- 3. restart ------------------------------------------------------------
 if [[ "$DO_RESTART" == 1 ]]; then
+  # A Postgres major-version bump can't reuse the old data volume; copy it
+  # to the new version first (no-op when there is nothing to migrate).
+  # shellcheck source=lib/postgres-upgrade.sh
+  source "$REPO_ROOT/deploy/lib/postgres-upgrade.sh"
+  pg_upgrade_if_needed "$COMPOSE_FILE" || die "Postgres upgrade failed (see above); services were left stopped"
+
   log "Restarting services"
   docker compose -f "$COMPOSE_FILE" up -d --wait
 fi

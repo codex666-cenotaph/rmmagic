@@ -115,7 +115,9 @@ if [[ ! -f "$ENV_FILE" ]]; then
   # won't match and migrations fail with "password authentication failed for user
   # rmm". Since we just created new credentials, any existing volume is stale.
   PROJECT="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')}"
-  PG_VOLUME="${PROJECT}_pgdata"
+  PG_VOLUME="${PROJECT}_postgres"
+  PG_OLD_VOLUME="${PROJECT}_pgdata"   # pre-Postgres-18 layout
+  docker volume inspect "$PG_VOLUME" >/dev/null 2>&1 || PG_VOLUME="$PG_OLD_VOLUME"
   if docker volume inspect "$PG_VOLUME" >/dev/null 2>&1; then
     echo ""
     info "Found an existing Postgres volume '$PG_VOLUME' from a previous deploy."
@@ -125,6 +127,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
     prompt WIPE_VOLUME "Remove the old volume and start clean? (destroys existing DB data)" "yes"
     if [[ "$WIPE_VOLUME" =~ ^[Yy] ]]; then
       docker compose -f "$COMPOSE_FILE" down -v >/dev/null 2>&1 || true
+      # down -v only removes volumes the compose file still declares.
+      docker volume rm "$PG_OLD_VOLUME" >/dev/null 2>&1 || true
       ok "Old volumes removed — Postgres will re-initialise with the new password"
     else
       echo ""
@@ -246,6 +250,12 @@ else
 fi
 
 # ── start services ────────────────────────────────────────────────────────────
+
+# A Postgres major-version bump can't reuse the old data volume; copy it to
+# the new version first (no-op on fresh installs and once migrated).
+# shellcheck source=deploy/lib/postgres-upgrade.sh
+source "$(dirname "${BASH_SOURCE[0]}")/deploy/lib/postgres-upgrade.sh"
+pg_upgrade_if_needed "$COMPOSE_FILE" || die "Postgres upgrade failed (see above); services were left stopped"
 
 info "Starting services..."
 docker compose -f "$COMPOSE_FILE" up -d --wait
