@@ -311,7 +311,7 @@ func (s *Server) handleRolloutRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Push offers to the devices currently connected to this gateway;
-	// offline devices pick the offer up when their rollout state is re-sent.
+	// offline devices get the offer re-sent when they reconnect (Gateway.resendOffer).
 	online := 0
 	if s.Gateway != nil {
 		for _, dev := range matched {

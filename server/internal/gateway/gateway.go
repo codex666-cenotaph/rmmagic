@@ -28,6 +28,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
+	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
 const (
@@ -156,7 +157,10 @@ func (g *Gateway) serve(ctx context.Context, ac *agentConn, deviceID, tenantID u
 				}},
 			})
 			// Drain any pending/unacknowledged jobs for this device.
-			go g.drainPendingJobs(ctx, ac, tenantID, deviceID)
+			go func() {
+				g.drainPendingJobs(ctx, ac, tenantID, deviceID)
+				g.resendOffer(ctx, tenantID, deviceID)
+			}()
 		case *rmmpb.Envelope_Heartbeat:
 			if err := g.touch(ctx, tenantID, deviceID, "", &lastTouch, false); err != nil {
 				g.Log.Error("heartbeat touch failed", "device_id", deviceID, "error", err)
@@ -501,6 +505,47 @@ func (g *Gateway) OfferUpdate(ctx context.Context, deviceID uuid.UUID, rel store
 			Signature: sig,
 		}},
 	})
+}
+
+// Connected reports whether the device has a live connection here.
+func (g *Gateway) Connected(deviceID uuid.UUID) bool { return g.Registry.Connected(deviceID) }
+
+// resendOffer re-sends an update offer the device never started on (it
+// was offline, or dropped before acting on it), now that it is back.
+func (g *Gateway) resendOffer(ctx context.Context, tenantID, deviceID uuid.UUID) {
+	var rel store.AgentRelease
+	found := false
+	if err := g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		u, err := store.GetDeviceUpdate(ctx, tx, deviceID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if u.Phase != "offered" {
+			return nil
+		}
+		dev, err := store.GetDevice(ctx, tx, deviceID)
+		if err != nil {
+			return err
+		}
+		if version.AtLeast(dev.AgentVersion, u.Version) {
+			return nil
+		}
+		rel, err = store.FindRelease(ctx, tx, dev.UpdateChannel, u.Version, dev.OS, dev.Arch)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		found = err == nil
+		return err
+	}); err != nil {
+		g.Log.Error("pending update offer lookup failed", "device_id", deviceID, "error", err)
+		return
+	}
+	if found && (rel.StorageKey != "" || rel.URL != "") && g.OfferUpdate(ctx, deviceID, rel) {
+		g.Log.Info("re-sent pending update offer", "device_id", deviceID, "version", rel.Version)
+	}
 }
 
 // touch updates last_seen_at, throttled so heartbeats don't write the

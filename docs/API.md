@@ -254,9 +254,21 @@ fails to reconnect. Rollouts and per-device update state are tenant-scoped.
 | POST /agent-releases/{id}/rollout | agent.update | `{device_id? \| target, confirm_token?}` → 200 `{version, matched, online_offered}`. 400 if the release has no binary/url yet |
 | GET /device-updates | devices.read | `{updates: [{device_id, version, phase, error?, offered_at, updated_at}]}` |
 | POST /devices/{id}/update-channel | devices.manage | `{channel: stable\|beta}` → 200 |
+| GET /agent-rollout | devices.read | `{rollout: {id, status, current_device_id, current_version?, current_started_at, paused_device_id, paused_reason?, skipped_device_ids, updated_count, created_at, updated_at, finished_at} \| null, outdated: [{device_id, hostname, platform, agent_version, target_version, online, phase?}], up_to_date}` — the latest rolling update and the agents still behind the newest release for their channel/OS/arch |
+| POST /agent-rollout | agent.update (tenant-wide) | `{}` → 201 `{rollout}`. 409 while another rolling update is running or paused |
+| POST /agent-rollout/{id}/pause \| resume \| cancel | agent.update (tenant-wide) | resume takes `{skip_failed?}` to leave the device that failed out → 200 `{rollout}`. 409 when the job isn't in a state for the action |
 
 Rollout offers the release only to targeted devices whose `os`/`arch` match
-it. Update phases (reported by the agent): `offered` → `downloading` →
+it. An offer a device never started on (it was offline) is re-sent when it
+reconnects.
+
+A rolling update offers each outdated device the newest release for its
+channel and platform, one device at a time: the next one starts when the
+previous agent reconnects on the new version. A `failed`/`rolled_back` phase,
+or 15 minutes without progress, pauses the job with the device and reason.
+Resuming re-evaluates which agents are outdated. Offline devices are passed
+over and updated when they reconnect while the job runs; the job completes
+once no device is outdated. Update phases (reported by the agent): `offered` → `downloading` →
 `verified` → `applied`, or `failed`/`rolled_back`. On `applied` the device's
 recorded `agent_version` advances. The release pipeline
 (`.github/workflows/release.yml`) builds, Ed25519-signs, and publishes
