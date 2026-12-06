@@ -1,6 +1,6 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, Modal, PageHeader, fmtTime } from "../components/ui";
@@ -69,9 +69,20 @@ export function ScriptsPage() {
   const [editing, setEditing] = useState<api.Script | "new" | null>(null);
   const [running, setRunning] = useState<api.Script | null>(null);
   const [reviewing, setReviewing] = useState<api.Script | null>(null);
+  // Links can open the page filtered: ?tag=winget, ?script=<id> (shows
+  // just that script, e.g. a winget package's uninstall script).
+  const [searchParams] = useSearchParams();
   const [query, setQuery] = useState("");
   const [osFilter, setOsFilter] = useState<"all" | ScriptOS>("all");
-  const [tagFilter, setTagFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState(searchParams.get("tag") ?? "");
+  const linkedScript = searchParams.get("script");
+  const [linkApplied, setLinkApplied] = useState(false);
+  useEffect(() => {
+    if (linkApplied || !linkedScript || !scripts.data) return;
+    const sc = scripts.data.scripts.find((x) => x.id === linkedScript);
+    if (sc) setQuery(sc.name);
+    setLinkApplied(true);
+  }, [linkApplied, linkedScript, scripts.data]);
 
   const revokeMut = useMutation({
     mutationFn: (id: string) => api.setScriptAIClearance(id, false),

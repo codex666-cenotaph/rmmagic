@@ -5907,3 +5907,65 @@ button.tag-filter-chip.on {
   font-size: 12px;
   white-space: nowrap;
 }
+
+/* App Deployment: winget package search */
+.winget-picker {
+  display: grid;
+  gap: 8px;
+}
+.winget-selected {
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+}
+.winget-results {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.winget-results > p {
+  margin: 0;
+  padding: 10px 12px;
+}
+.winget-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.winget-result:hover,
+.winget-result:focus-visible {
+  background: var(--surface-2);
+}
+.winget-result.active {
+  background: var(--accent-soft);
+}
+.winget-result-meta {
+  font-size: 12px;
+}
+.winget-results .winget-foot {
+  font-size: 12px;
+}
+.winget-scripts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}

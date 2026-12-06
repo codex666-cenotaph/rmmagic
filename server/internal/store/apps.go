@@ -38,6 +38,10 @@ const (
 	// InstallScript runs a script from the script library (a script job),
 	// e.g. a vendor installer such as the ScreenConnect client.
 	InstallScript = "script"
+	// InstallWinget installs a winget package on Windows. The server
+	// generates install, update and uninstall scripts in the script
+	// library; rules run the install script (ScriptID) like InstallScript.
+	InstallWinget = "winget"
 )
 
 // AppInstall is the typed view of AppPackage.Install.
@@ -46,6 +50,26 @@ type AppInstall struct {
 	Packages   []string          `json:"packages,omitempty"`
 	ScriptID   *uuid.UUID        `json:"script_id,omitempty"`
 	Parameters map[string]string `json:"parameters,omitempty"`
+
+	// Winget packages (InstallWinget): what the generated scripts install
+	// and the update/uninstall scripts next to the install one (ScriptID).
+	Winget            *WingetInstall `json:"winget,omitempty"`
+	UpdateScriptID    *uuid.UUID     `json:"update_script_id,omitempty"`
+	UninstallScriptID *uuid.UUID     `json:"uninstall_script_id,omitempty"`
+}
+
+// WingetInstall is the winget package an InstallWinget app package deploys.
+type WingetInstall struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"` // "" = latest
+	Scope   string `json:"scope"`             // machine | any
+}
+
+// RunsScript reports whether installs run a library script (script and
+// winget packages) rather than a package_install job.
+func (in AppInstall) RunsScript() bool {
+	return in.Method == InstallScript || in.Method == InstallWinget
 }
 
 // ParseAppInstall decodes an install spec, defaulting the method.

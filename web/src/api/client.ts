@@ -1221,7 +1221,37 @@ export const deployApp = (body: {
 
 export type PackageOS = "linux" | "windows" | "darwin";
 
-export type AppInstallMethod = "packages" | "script";
+export type AppInstallMethod = "packages" | "script" | "winget";
+
+// WingetSpec is the winget package an install_method "winget" package
+// deploys. version "" installs the latest; scope "machine" installs for all
+// users, "any" lets winget pick.
+export interface WingetSpec {
+  id: string;
+  name: string;
+  version?: string;
+  scope?: "machine" | "any";
+}
+
+export interface WingetPackage {
+  id: string;
+  name: string;
+  publisher: string;
+  moniker?: string;
+  version: string;
+  tags?: string[];
+}
+
+export interface WingetSearchResult {
+  packages: WingetPackage[];
+  catalog: { packages: number; loaded_at: string | null };
+}
+
+export const searchWinget = (q: string, limit = 25) =>
+  request<WingetSearchResult>(
+    "GET",
+    `/winget/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+  );
 export type AppDetectionMethod = "package_name" | "package_contains" | "service_contains";
 
 export interface AppPackage {
@@ -1236,6 +1266,11 @@ export interface AppPackage {
     packages?: string[];
     script_id?: string;
     parameters?: Record<string, string>;
+    // Winget installs: the package and the generated scripts (script_id
+    // is the install script).
+    winget?: WingetSpec;
+    update_script_id?: string;
+    uninstall_script_id?: string;
   };
   detection: { method: AppDetectionMethod; names: string[] };
   // Script installs: the library script's name.
@@ -1254,6 +1289,7 @@ export interface AppPackageBody {
   packages?: string[];
   script_id?: string;
   script_parameters?: Record<string, string>;
+  winget?: WingetSpec;
   detection_method: AppDetectionMethod;
   // What proves the app is installed. Empty (package installs only) means
   // "detect by the install package names".

@@ -220,7 +220,7 @@ func checkRulePackage(ctx context.Context, tx pgx.Tx, p *auth.Principal, package
 		return err
 	}
 	in, err := store.ParseAppInstall(pkg.Install)
-	if err == nil && in.Method == store.InstallScript && !p.HasTenantWide(auth.PermScriptsExecute) {
+	if err == nil && in.RunsScript() && !p.HasTenantWide(auth.PermScriptsExecute) {
 		return errAppPackage{"rules for script-based packages require the scripts.execute permission tenant-wide"}
 	}
 	return nil

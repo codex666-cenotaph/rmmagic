@@ -254,6 +254,7 @@ func TestAPIIntegration(t *testing.T) {
 	testAssistantHealthCheckFlow(t, srv, appStore, priv, alpha, me, siteID)
 	testAppsAndUpdatesFlow(t, ts.URL, alpha, beta, siteID)
 	testPolicyJSONShape(t, alpha)
+	testWingetFlow(t, srv, alpha, beta)
 	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	// Earlier flows used up the per-IP enrollment budget.
 	srv.loginLimiter = newRateLimiter(10, time.Minute)

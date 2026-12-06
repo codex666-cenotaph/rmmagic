@@ -5,6 +5,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, PageHeader, SectionHeader, fmtTime, IconActions, IconButton } from "../components/ui";
 import { SiteSelect } from "../components/SiteSelect";
+import { WingetPicker } from "../components/WingetPicker";
 import { ArchiveIcon, EditIcon, TrashIcon } from "../components/icons";
 
 // DeploymentsPage is the central, rule-based app deployment surface:
@@ -168,6 +169,7 @@ function PackageCard({
   onArchive: () => void;
 }) {
   const isScript = pkg.install?.method === "script";
+  const wg = pkg.install?.method === "winget" ? pkg.install.winget : undefined;
   const installPkgs = pkg.install?.packages ?? [];
   const params = Object.entries(pkg.install?.parameters ?? {});
   const detectNames = pkg.detection?.names ?? [];
@@ -177,7 +179,7 @@ function PackageCard({
       <div className="card-header">
         <strong>{pkg.name}</strong>
         <span className="badge">{pkg.os}</span>
-        <span className="badge">{isScript ? "script" : "packages"}</span>
+        <span className="badge">{pkg.install?.method ?? "packages"}</span>
         {canManage && (
           <IconActions>
             <IconButton label="Edit" name={pkg.name} icon={<EditIcon />} onClick={onEdit} />
@@ -190,7 +192,29 @@ function PackageCard({
         <dl className="meta-grid">
           <div>
             <dt>Installs</dt>
-            {isScript ? (
+            {wg ? (
+              <dd>
+                winget <strong className="mono">{wg.id}</strong>
+                <span className="muted">
+                  {" "}
+                  · {wg.version ? `version ${wg.version}` : "latest version"} ·{" "}
+                  {wg.scope === "any" ? "any scope" : "machine-wide"}
+                </span>
+                <div className="winget-scripts">
+                  {pkg.install.script_id && (
+                    <Link to={`/scripts?tag=winget&script=${pkg.install.script_id}`}>Install script</Link>
+                  )}
+                  {pkg.install.update_script_id && (
+                    <Link to={`/scripts?tag=winget&script=${pkg.install.update_script_id}`}>Update script</Link>
+                  )}
+                  {pkg.install.uninstall_script_id && (
+                    <Link to={`/scripts?tag=winget&script=${pkg.install.uninstall_script_id}`}>
+                      Uninstall script
+                    </Link>
+                  )}
+                </div>
+              </dd>
+            ) : isScript ? (
               <dd>
                 Script <strong>{pkg.script_name ?? "—"}</strong>
                 {params.length > 0 && (
@@ -324,6 +348,35 @@ function PackageForm({
   );
   const [timeoutS, setTimeoutS] = useState(String(pkg?.timeout_s ?? 600));
   const [err, setErr] = useState("");
+  // winget installs
+  const prevWinget = pkg?.install?.method === "winget" ? pkg.install.winget : undefined;
+  const [wingetPkg, setWingetPkg] = useState<api.WingetPackage | null>(
+    prevWinget ? { id: prevWinget.id, name: prevWinget.name, publisher: prevWinget.id.split(".")[0], version: "" } : null,
+  );
+  const [wingetVersion, setWingetVersion] = useState(prevWinget?.version ?? "");
+  const [wingetScope, setWingetScope] = useState<"machine" | "any">(prevWinget?.scope ?? "machine");
+  const canWinget = can("scripts.manage") && can("scripts.execute");
+  const methods: api.AppInstallMethod[] =
+    os === "windows" ? ["packages", "script", "winget"] : ["packages", "script"];
+
+  function chooseOS(next: api.PackageOS) {
+    setOs(next);
+    if (next !== "windows" && method === "winget") setMethod("packages");
+  }
+
+  // Picking a package fills in what the rest of the form needs: the
+  // package name and detection by the name the app installs under.
+  function chooseWinget(p: api.WingetPackage) {
+    const prevName = wingetPkg?.name ?? "";
+    setWingetPkg(p);
+    setWingetVersion("");
+    if (!name.trim() || name === prevName) setName(p.name);
+    if (!description.trim() || description.startsWith("Installed with winget")) {
+      setDescription(`Installed with winget (${p.id})`);
+    }
+    setDetectMethod("package_contains");
+    setDetectText(p.name);
+  }
 
   const scripts = useQuery({
     queryKey: ["scripts"],
@@ -372,6 +425,22 @@ function PackageForm({
       detection_names,
       timeout_s: Number(timeoutS) || 600,
     };
+    if (method === "winget") {
+      if (!wingetPkg) {
+        setErr("Search for and choose a winget package");
+        return;
+      }
+      mut.mutate({
+        ...base,
+        winget: {
+          id: wingetPkg.id,
+          name: wingetPkg.name,
+          version: wingetVersion.trim(),
+          scope: wingetScope,
+        },
+      });
+      return;
+    }
     if (method === "packages") {
       const packages = tokenize(packagesText, false);
       if (packages.length === 0) {
@@ -419,7 +488,7 @@ function PackageForm({
         Platform
         <select
           value={os}
-          onChange={(e) => setOs(e.target.value as api.PackageOS)}
+          onChange={(e) => chooseOS(e.target.value as api.PackageOS)}
         >
           <option value="linux">Linux</option>
           <option value="windows">Windows</option>
@@ -429,7 +498,7 @@ function PackageForm({
       <div>
         <span className="field-label">Install with</span>
         <div className="tabs segmented" role="group" aria-label="Install method">
-          {(["packages", "script"] as api.AppInstallMethod[]).map((m) => (
+          {methods.map((m) => (
             <button
               key={m}
               type="button"
@@ -437,13 +506,53 @@ function PackageForm({
               aria-pressed={method === m}
               onClick={() => setMethod(m)}
             >
-              {m === "packages" ? "OS packages" : "Script"}
+              {m === "packages" ? "OS packages" : m === "script" ? "Script" : "winget"}
             </button>
           ))}
         </div>
       </div>
 
-      {method === "packages" ? (
+      {method === "winget" ? (
+        <>
+          <div>
+            <span className="field-label">winget package</span>
+            <WingetPicker selected={wingetPkg} onSelect={chooseWinget} />
+          </div>
+          <div className="form-row">
+            <label>
+              Version
+              <input
+                value={wingetVersion}
+                onChange={(e) => setWingetVersion(e.target.value)}
+                placeholder={wingetPkg?.version ? `latest (${wingetPkg.version})` : "latest"}
+              />
+              <span className="muted">Leave blank to always install the latest version.</span>
+            </label>
+            <label>
+              Scope
+              <select
+                value={wingetScope}
+                onChange={(e) => setWingetScope(e.target.value as "machine" | "any")}
+              >
+                <option value="machine">Machine-wide (all users)</option>
+                <option value="any">Any (let winget choose)</option>
+              </select>
+              <span className="muted">Falls back to any scope when there's no machine-wide installer.</span>
+            </label>
+          </div>
+          <p className="muted">
+            Saving generates three PowerShell scripts in the script library:{" "}
+            <strong>Install</strong>, <strong>Update</strong> and <strong>Uninstall</strong>{" "}
+            {wingetPkg ? wingetPkg.name : "the package"} (winget). Deployment rules run the install
+            script; run the update and uninstall scripts from Scripts or a schedule. Editing this
+            package regenerates them. winget needs Windows 10 1809+, Windows 11 or Server 2022+; the
+            scripts install it if it's missing.
+          </p>
+          {!canWinget && (
+            <p className="error">winget packages need the scripts.manage and scripts.execute permissions.</p>
+          )}
+        </>
+      ) : method === "packages" ? (
         <label>
           Install packages
           <input
@@ -525,7 +634,7 @@ function PackageForm({
         </select>
       </label>
       <label>
-        {method === "script" ? "Detection names" : "Detection names (optional)"}
+        {method !== "packages" ? "Detection names" : "Detection names (optional)"}
         <input
           value={detectText}
           onChange={(e) => setDetectText(e.target.value)}
@@ -557,7 +666,11 @@ function PackageForm({
       </label>
       {err && <p className="error">{err}</p>}
       <div className="form-actions">
-        <button type="submit" className="primary" disabled={mut.isPending}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={mut.isPending || (method === "winget" && (!wingetPkg || !canWinget))}
+        >
           {isEditing ? "Save" : "Create"}
         </button>
         <button type="button" onClick={onClose}>

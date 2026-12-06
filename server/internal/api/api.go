@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/winget"
 )
 
 // PermSelf marks routes any fully authenticated principal may call
@@ -49,6 +51,9 @@ type Server struct {
 	// DiscoveryInterval is how often agents re-run software discovery
 	// (returned in the discovery response). Zero = the default (6h).
 	DiscoveryInterval time.Duration
+	// Winget is the searchable winget catalog behind the app package
+	// wizard's package search (downloaded on first use).
+	Winget *winget.Catalog
 
 	loginLimiter *rateLimiter
 
@@ -75,6 +80,7 @@ func NewServer(st *store.Store, box *secrets.Box, log *slog.Logger, cookieSecure
 		TOTPIssuer:   "rmmagic",
 		BlastRadius:  defaultBlastRadius,
 		loginLimiter: newRateLimiter(10, time.Minute),
+		Winget:       winget.NewCatalog(os.Getenv("RMM_WINGET_SOURCE_URL")),
 	}
 }
 
@@ -167,6 +173,7 @@ func (s *Server) Routes() []Route {
 
 		{Method: "POST", Pattern: "/api/v1/apps/deploy", Perm: auth.PermAppsDeploy, Handler: s.handleDeployApp},
 
+		{Method: "GET", Pattern: "/api/v1/winget/search", Perm: auth.PermAppsRead, Handler: s.handleWingetSearch},
 		{Method: "GET", Pattern: "/api/v1/app-packages", Perm: auth.PermAppsRead, Handler: s.handleListAppPackages},
 		{Method: "POST", Pattern: "/api/v1/app-packages", Perm: auth.PermAppsManage, Handler: s.handleCreateAppPackage},
 		{Method: "GET", Pattern: "/api/v1/app-packages/{id}", Perm: auth.PermAppsRead, Handler: s.handleGetAppPackage},

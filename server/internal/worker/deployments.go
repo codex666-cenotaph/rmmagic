@@ -95,7 +95,7 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 		inFlight = func(deviceID uuid.UUID) (bool, error) {
 			return store.DeviceHasInstallInFlight(ctx, tx, deviceID, install.Packages)
 		}
-	case store.InstallScript:
+	case store.InstallScript, store.InstallWinget:
 		if install.ScriptID == nil || len(detection.Names) == 0 {
 			w.Log.Warn("deployment rule: script package lacks script or detection", "rule_id", rule.ID, "package_id", pkg.ID)
 			return nil, nil
