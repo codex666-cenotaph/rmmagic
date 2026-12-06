@@ -95,6 +95,8 @@ unknown fields are ignored for forward compatibility):
 
 | Method/Path | Permission | Notes |
 |---|---|---|
+| GET /settings/script-versions | tenant.manage | `{keep_versions, min, max}`: earlier versions kept per script (default 10) |
+| PUT /settings/script-versions | tenant.manage | `{keep_versions}` (1-100); lowering it prunes every script's history at once |
 | GET /settings/remote-access | devices.read | `{screenconnect_url, screenconnect_url_default, placeholder}` |
 | PUT /settings/remote-access | tenant.manage | `{screenconnect_url}`: absolute http(s) URL containing `{$INVENTORY_NUMBER}`, or `""` to hide the buttons |
 
@@ -124,7 +126,9 @@ Install command to display with a new token:
 | GET /scripts?archived=true | scripts.read | `{scripts: [{id, name, description, category, language, body, parameters, version, ai_cleared, ai_cleared_by?, ai_cleared_at?, archived, created_at, updated_at}]}` (default list excludes archived) |
 | POST /scripts | scripts.manage | `{name, description?, category?, language: "bash"\|"powershell"\|"python"\|"batch", body, parameters?: [{name, description?, default?, required?}]}` → 201 `{id}` |
 | GET /scripts/{id} | scripts.read | one script object |
-| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version`; omitting `category` keeps it; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
+| PATCH /scripts/{id} | scripts.manage | same body as POST → 200 (bumps `version` and keeps the replaced version in the history; omitting `category` keeps it; changing `body`, `language` or `parameters` revokes `ai_cleared`) |
+| GET /scripts/{id}/versions | scripts.read | → `{current: Version, versions: [Version], keep_versions}`, newest first; `Version = {version, name, description, category, tags, language, body, parameters, author, written_at, replaced_at?}` |
+| POST /scripts/{id}/versions/{version}/restore | scripts.manage | saves that earlier version as a new version (the current one stays in the history) → 200 `{version}`; 400 when the version was pruned or the script is archived |
 | PUT /scripts/{id}/ai-clearance | scripts.manage | `{cleared: bool}` → 200 script object. Approves or revokes the script for use by the AI assistant / MCP server. Dashboard sessions only: API tokens and the assistant get 403 |
 | DELETE /scripts/{id} | scripts.manage | 200 (archives; archived scripts cannot be dispatched) |
 | POST /scripts/{id}/dispatch | scripts.execute | see below |

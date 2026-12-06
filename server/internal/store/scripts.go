@@ -85,12 +85,24 @@ func CreateScript(ctx context.Context, tx pgx.Tx, tenantID, createdBy uuid.UUID,
 
 // UpdateScript replaces a script's fields. A nil category or nil tags
 // keeps the stored value (older clients don't send them).
-func UpdateScript(ctx context.Context, tx pgx.Tx, id uuid.UUID,
+//
+// The version being replaced is kept in script_versions (see
+// SnapshotScript), and the script's history is pruned to the tenant's
+// keep_versions. by is who wrote the new version.
+func UpdateScript(ctx context.Context, tx pgx.Tx, id uuid.UUID, by uuid.UUID,
 	name, description string, category *string, tags []string, language, body string, parameters json.RawMessage) error {
+	if err := snapshotScript(ctx, tx, id); err != nil {
+		return err
+	}
+	var byArg any
+	if by != uuid.Nil {
+		byArg = by
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE scripts SET name=$2, description=$3, language=$4, body=$5, parameters=$6,
 		       category=COALESCE($7, category),
 		       tags=COALESCE($8::text[], tags),
+		       updated_by=$9,
 		       version=version+1, updated_at=now(),
 		       -- Any change to what runs revokes AI clearance; renaming or
 		       -- re-describing keeps it.
@@ -100,14 +112,18 @@ func UpdateScript(ctx context.Context, tx pgx.Tx, id uuid.UUID,
 		       ai_cleared_at = CASE WHEN body = $5 AND language = $4 AND parameters = $6::jsonb
 		                            THEN ai_cleared_at END
 		WHERE id=$1 AND archived_at IS NULL`,
-		id, name, description, language, body, parameters, category, tags)
+		id, name, description, language, body, parameters, category, tags, byArg)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	keep, err := GetScriptKeepVersions(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return PruneScriptVersions(ctx, tx, &id, keep)
 }
 
 // SetScriptAIClearance approves (cleared=true) or revokes AI use of a

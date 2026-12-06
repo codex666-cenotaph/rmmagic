@@ -284,7 +284,7 @@ func saveGeneratedScript(ctx context.Context, tx pgx.Tx, p *auth.Principal, exis
 				return sc.ID, nil
 			}
 			category := wingetScriptCategory
-			if err := store.UpdateScript(ctx, tx, sc.ID, name, desc, &category, tags, lang, body, params); err != nil {
+			if err := store.UpdateScript(ctx, tx, sc.ID, p.UserID, name, desc, &category, tags, lang, body, params); err != nil {
 				return uuid.Nil, err
 			}
 			return sc.ID, recordAudit(ctx, tx, "script.update", "script", sc.ID,

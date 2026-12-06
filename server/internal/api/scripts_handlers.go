@@ -206,7 +206,7 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		if err := store.UpdateScript(ctx, tx, id,
+		if err := store.UpdateScript(ctx, tx, id, p.UserID,
 			req.Name, req.Description, req.Category, req.tags(), req.Language, req.Body, req.Parameters); err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, Modal, PageHeader, fmtTime } from "../components/ui";
 import { TargetPicker } from "../components/TargetPicker";
+import { ScriptHistoryDialog } from "../components/ScriptHistory";
 import {
   ArchiveIcon,
   EditIcon,
@@ -69,6 +70,7 @@ export function ScriptsPage() {
   const [editing, setEditing] = useState<api.Script | "new" | null>(null);
   const [running, setRunning] = useState<api.Script | null>(null);
   const [reviewing, setReviewing] = useState<api.Script | null>(null);
+  const [history, setHistory] = useState<api.Script | null>(null);
   // Links can open the page filtered: ?tag=winget, ?script=<id> (shows
   // just that script, e.g. a winget package's uninstall script).
   const [searchParams] = useSearchParams();
@@ -219,7 +221,15 @@ export function ScriptsPage() {
                       <td>
                         <span className="script-name" tabIndex={s.description ? 0 : undefined}>
                           {s.name}
-                          <span className="muted script-version">v{s.version}</span>
+                          <button
+                            type="button"
+                            className="script-version-btn"
+                            title={`Version ${s.version}: show history and restore an earlier version`}
+                            aria-label={`Version history of ${s.name} (v${s.version})`}
+                            onClick={() => setHistory(s)}
+                          >
+                            v{s.version}
+                          </button>
                           {s.description && (
                             <span className="hover-tip" role="tooltip">
                               {s.description}
@@ -363,6 +373,7 @@ export function ScriptsPage() {
           }}
         />
       )}
+      {history && <ScriptHistoryDialog script={history} onClose={() => setHistory(null)} />}
       {running && <RunScriptDialog script={running} onClose={() => setRunning(null)} />}
       {reviewing && (
         <AIClearanceDialog

@@ -2095,6 +2095,45 @@ export const getLogRetention = () =>
 export const updateLogRetention = (job_log_days: number) =>
   request<LogRetentionSettings>("PUT", "/settings/log-retention", { job_log_days });
 
+// Script version history: how many earlier versions of each script are
+// kept (1-100).
+export interface ScriptVersionSettings {
+  keep_versions: number;
+  min: number;
+  max: number;
+}
+
+export const getScriptVersionSettings = () =>
+  request<ScriptVersionSettings>("GET", "/settings/script-versions");
+export const updateScriptVersionSettings = (keep_versions: number) =>
+  request<ScriptVersionSettings>("PUT", "/settings/script-versions", { keep_versions });
+
+export interface ScriptVersion {
+  version: number;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  language: ScriptLanguage;
+  body: string;
+  parameters: ScriptParameterDef[];
+  author: string;
+  written_at: string;
+  // When a later edit replaced it (absent on the current version).
+  replaced_at?: string;
+}
+
+export interface ScriptHistory {
+  current: ScriptVersion;
+  versions: ScriptVersion[];
+  keep_versions: number;
+}
+
+export const getScriptHistory = (id: string) =>
+  request<ScriptHistory>("GET", `/scripts/${id}/versions`);
+export const restoreScriptVersion = (id: string, version: number) =>
+  request<{ version: number }>("POST", `/scripts/${id}/versions/${version}/restore`);
+
 // ---- CloudManager: migration (move / copy) ----
 
 export type CloudMigrationStage =

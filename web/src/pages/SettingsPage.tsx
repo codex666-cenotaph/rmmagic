@@ -7,13 +7,14 @@ import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
-type SettingsTab = "account" | "assistant" | "remote" | "logs" | "codesign";
+type SettingsTab = "account" | "assistant" | "remote" | "logs" | "scripts" | "codesign";
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   account: "Account",
   assistant: "AI assistant",
   remote: "Remote access",
   logs: "Logs",
+  scripts: "Scripts",
   codesign: "Code signing",
 };
 
@@ -23,7 +24,7 @@ export function SettingsPage() {
 
   // Only offer the tabs this user can use.
   const tabs: SettingsTab[] = ["account"];
-  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs");
+  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts");
   if (can("devices.read")) tabs.push("codesign");
 
   // The open tab lives in the URL (?tab=) so a refresh or a shared link
@@ -77,6 +78,7 @@ export function SettingsPage() {
         {tab === "assistant" && <AssistantSection />}
         {tab === "remote" && <RemoteAccessSection />}
         {tab === "logs" && <LogRetentionSection />}
+        {tab === "scripts" && <ScriptVersionsSection />}
         {tab === "codesign" && (
           <SettingsSection
             title="Code signing"
@@ -564,6 +566,93 @@ function MfaSection() {
           </form>
           <ErrorText error={enableMut.error} />
         </div>
+      )}
+    </SettingsSection>
+  );
+}
+
+const KEEP_CHOICES = [1, 3, 5, 10, 20, 30, 50, 100];
+
+function ScriptVersionsSection() {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["script-version-settings"],
+    queryFn: api.getScriptVersionSettings,
+  });
+  const [keep, setKeep] = useState(10);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (data) setKeep(data.keep_versions);
+  }, [data]);
+
+  const saveMut = useMutation({
+    mutationFn: (value: number) => api.updateScriptVersionSettings(value),
+    onSuccess: (r) => {
+      setSaved(true);
+      qc.setQueryData(["script-version-settings"], r);
+      void qc.invalidateQueries({ queryKey: ["script-history"] });
+    },
+  });
+
+  function onSave(e: FormEvent) {
+    e.preventDefault();
+    setSaved(false);
+    const current = data?.keep_versions ?? 10;
+    if (
+      keep < current &&
+      !confirm(`Each script keeps only its last ${keep} earlier version${keep > 1 ? "s" : ""}; older ones are deleted now. Continue?`)
+    )
+      return;
+    saveMut.mutate(keep);
+  }
+
+  const choices = data && !KEEP_CHOICES.includes(data.keep_versions)
+    ? [...KEEP_CHOICES, data.keep_versions].sort((a, b) => a - b)
+    : KEEP_CHOICES;
+
+  return (
+    <SettingsSection
+      title="Script version history"
+      description={
+        <>
+          Every edit to a library script keeps the version it replaces. Open a script's version
+          tag (v3) on the Scripts page to compare versions and restore an earlier one. Restoring
+          saves it as a new version, so nothing is lost.
+        </>
+      }
+    >
+      {isLoading ? (
+        <p className="muted">Loading…</p>
+      ) : error ? (
+        <ErrorText error={error} />
+      ) : (
+        <form className="form" onSubmit={onSave}>
+          <label>
+            Earlier versions to keep per script
+            <select value={keep} onChange={(e) => setKeep(Number(e.target.value))}>
+              {choices.map((n) => (
+                <option key={n} value={n}>
+                  {n} {n === 1 ? "version" : "versions"}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              You can go back up to {keep} version{keep > 1 ? "s" : ""}. Older versions are deleted when a
+              script is edited.
+            </span>
+          </label>
+          <div className="form-actions">
+            <button
+              type="submit"
+              className="primary"
+              disabled={saveMut.isPending || keep === (data?.keep_versions ?? 10)}
+            >
+              {saveMut.isPending ? "Saving…" : "Save changes"}
+            </button>
+            {saved && !saveMut.isPending && <span className="badge on">saved</span>}
+          </div>
+          <ErrorText error={saveMut.error} />
+        </form>
       )}
     </SettingsSection>
   );

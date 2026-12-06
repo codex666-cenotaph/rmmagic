@@ -6041,3 +6041,122 @@ td button.link.row-title:hover:not(:disabled) {
   color: var(--accent-text);
   text-decoration: underline;
 }
+
+/* Script version history */
+.script-version-btn {
+  margin-left: 6px;
+  padding: 0 6px;
+  min-height: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 99px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.script-version-btn:hover {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.script-history {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 360px;
+}
+.script-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.script-history-list > button {
+  display: grid;
+  gap: 1px;
+  justify-content: stretch;
+  justify-items: start;
+  padding: 7px 10px;
+  min-height: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  text-align: left;
+  font-size: 12.5px;
+}
+.script-history-list > button:hover {
+  background: var(--surface-2);
+}
+.script-history-list > button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.script-history-v {
+  font-weight: 600;
+}
+.script-history-author {
+  font-size: 11.5px;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.script-history-note {
+  font-size: 12px;
+  padding: 8px 4px;
+}
+.script-history-detail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.script-history-detail h3 {
+  margin: 0;
+}
+.diff-view {
+  margin: 0;
+  padding: 10px 0;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+pre.diff-view:not(:has(.diff-line)) {
+  padding: 10px 12px;
+}
+.diff-line {
+  padding: 0 12px 0 0;
+}
+.diff-sign {
+  display: inline-block;
+  width: 22px;
+  text-align: center;
+  user-select: none;
+  color: var(--text-faint);
+}
+.diff-add {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+.diff-del {
+  background: var(--error-bg);
+  color: var(--error-fg);
+}
+.diff-fold {
+  padding: 2px 12px;
+  color: var(--text-faint);
+  font-style: italic;
+}
+@media (max-width: 720px) {
+  .script-history {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
