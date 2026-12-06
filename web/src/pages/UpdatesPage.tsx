@@ -156,7 +156,7 @@ export function UpdatesPage() {
               const dev = hostByID.get(u.device_id);
               const inFlight = upgradeInFlight.has(u.device_id);
               return (
-                <tr key={u.device_id}>
+                <tr key={u.device_id} data-ai-context={`agent upgrade of device ${dev?.hostname ?? ""} (device id ${u.device_id})`}>
                   <td>{dev?.hostname ?? u.device_id}</td>
                   <td>{u.version}</td>
                   <td>

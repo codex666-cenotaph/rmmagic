@@ -518,7 +518,7 @@ function EndpointTable({
               </tr>
             )}
             {shown.map((r) => (
-              <tr key={r.d.id}>
+              <tr key={r.d.id} data-ai-context={`device ${r.d.hostname} (device id ${r.d.id})`}>
                 <td>
                   <Link to={`/devices/${r.d.id}`} className="ud-mono" style={{ color: "var(--text)" }}>
                     <span
@@ -548,6 +548,10 @@ function EndpointTable({
                         key={i}
                         className="fd-tag"
                         style={{ color: ISSUES[i].tone, borderColor: ISSUES[i].tone }}
+                        data-ai-issue={
+                          ISSUES[i].tone === "var(--red)" ? "failure" : ISSUES[i].tone === "var(--amber)" ? "warning" : undefined
+                        }
+                        title={ISSUES[i].title(1)}
                       >
                         {SHORT[i]}
                       </span>
@@ -1615,7 +1619,7 @@ export function DashboardPage() {
                     </tr>
                   )}
                   {fleetJobs.failures.slice(0, 10).map((f) => (
-                    <tr key={f.id}>
+                    <tr key={f.id} data-ai-context={`job ${f.name} (job id ${f.id}) on device ${f.hostname} (device id ${f.device_id})`}>
                       <td style={{ color: "var(--text)" }}>
                         <span className="ud-dot" style={{ background: "var(--red)", marginRight: 8 }} />
                         {f.name}
@@ -1625,7 +1629,9 @@ export function DashboardPage() {
                           {f.hostname}
                         </Link>
                       </td>
-                      <td className="r ud-err">{f.status.replace("_", " ")}</td>
+                      <td className="r ud-err">
+                        <span data-ai-issue="failure">{f.status.replace("_", " ")}</span>
+                      </td>
                       <td className="r ud-dim">{fmtRelative(f.created_at)}</td>
                     </tr>
                   ))}
@@ -1708,11 +1714,13 @@ export function DashboardPage() {
             <table className="ud-table">
               <tbody>
                 {(jobsQ.data?.jobs ?? []).slice(0, 15).map((j) => (
-                  <tr key={j.id}>
+                  <tr key={j.id} data-ai-context={`job ${jobTitle(j)} (job id ${j.id}) on device ${j.hostname} (device id ${j.device_id})`}>
                     <td style={{ color: "var(--text)" }}>{jobTitle(j)}</td>
                     <td className="ud-mono">{j.hostname}</td>
                     <td className={`r ${isFailedStatus(j.status) ? "ud-err" : j.status === "succeeded" ? "ud-ok" : ""}`}>
-                      {j.status.replace("_", " ")}
+                      <span data-ai-issue={isFailedStatus(j.status) ? "failure" : undefined}>
+                        {j.status.replace("_", " ")}
+                      </span>
                     </td>
                     <td className="r ud-dim">{fmtRelative(j.created_at)}</td>
                   </tr>

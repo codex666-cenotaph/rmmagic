@@ -5984,3 +5984,22 @@ button.tag-filter-chip.on {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
 }
+
+/* Red/yellow status tags open the AI assistant (components/askAI.ts). */
+[data-ai-ready]:is(.badge-crit, .badge-error, .badge-warn, .badge.off, [data-ai-issue]) {
+  cursor: pointer;
+  transition: box-shadow 0.12s var(--ease), filter 0.12s var(--ease);
+}
+[data-ai-ready]:is(.badge-crit, .badge-error, .badge-warn, .badge.off, [data-ai-issue]):hover {
+  box-shadow: 0 0 0 2px currentColor;
+  filter: saturate(1.15);
+}
+[data-ai-ready]:is(.badge-crit, .badge-error, .badge-warn, .badge.off, [data-ai-issue]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+[data-ai-ready]:is(.badge-crit, .badge-error, .badge-warn, .badge.off, [data-ai-issue]):hover::after {
+  content: "✦";
+  margin-left: 1px;
+  font-size: 10px;
+}

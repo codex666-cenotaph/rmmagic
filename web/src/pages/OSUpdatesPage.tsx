@@ -330,7 +330,7 @@ export function OSUpdatesPage() {
               </thead>
               <tbody>
                 {pageRows.map((d) => (
-                  <tr key={d.device_id}>
+                  <tr key={d.device_id} data-ai-context={`device ${d.hostname} (device id ${d.device_id})`}>
                     {canInstall && (
                       <td>
                         <input

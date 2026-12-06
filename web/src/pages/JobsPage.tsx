@@ -74,7 +74,10 @@ export function JobsPage() {
         </thead>
         <tbody>
           {rows.map((j) => (
-            <tr key={j.id}>
+            <tr
+              key={j.id}
+              data-ai-context={`job ${jobLabel(j)} (job id ${j.id}) on device ${j.hostname} (device id ${j.device_id})`}
+            >
               <td>{jobLabel(j)}</td>
               <td>{j.hostname}</td>
               <td>

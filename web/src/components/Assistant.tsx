@@ -179,12 +179,22 @@ function turnsFrom(msgs: AssistantStoredMessage[]): Turn[] {
 // page refresh.
 const PENDING_POLL_MS = 3000;
 
+// AssistantAsk is a question to ask in a new chat as soon as the panel is
+// free (e.g. "explain this failure" from a status tag). id makes each ask
+// distinct.
+export interface AssistantAsk {
+  id: number;
+  prompt: string;
+}
+
 export function Assistant({
   open,
   onClose,
+  ask,
 }: {
   open: boolean;
   onClose: () => void;
+  ask?: AssistantAsk | null;
 }) {
   const [disabled, setDisabled] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([greetingTurn()]);
@@ -201,6 +211,7 @@ export function Assistant({
   const bodyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const restoredRef = useRef(false);
+  const askedRef = useRef<number | null>(null);
 
   function selectConversation(id: string | null) {
     setConversationId(id);
@@ -229,6 +240,8 @@ export function Assistant({
   useEffect(() => {
     if (!open || restoredRef.current) return;
     restoredRef.current = true;
+    // Opened to ask something: that starts a new chat instead.
+    if (ask && ask.id !== askedRef.current) return;
     const id = loadConversationId();
     if (id) void loadConversation(id).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -306,11 +319,27 @@ export function Assistant({
     }
   }
 
-  async function send() {
-    const text = input.trim();
-    if (!text || busy || pending) return;
-    setTurns((prev) => [...prev, { role: "user", content: text }]);
-    setInput("");
+  // Ask in a new chat once the panel is open and not answering.
+  useEffect(() => {
+    if (!open || !ask || ask.id === askedRef.current || busy || pending) return;
+    askedRef.current = ask.id;
+    setView("chat");
+    void send(ask.prompt, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, ask, busy, pending]);
+
+  // send sends the input box, or text in a new chat when fresh.
+  async function send(textArg?: string, fresh = false) {
+    const text = (textArg ?? input).trim();
+    if (!text || busy || (pending && !fresh)) return;
+    if (fresh) {
+      selectConversation(null);
+      setPending(false);
+      setTurns([greetingTurn(), { role: "user", content: text }]);
+    } else {
+      setTurns((prev) => [...prev, { role: "user", content: text }]);
+      setInput("");
+    }
     setBusy(true);
 
     const ctrl = new AbortController();
@@ -318,7 +347,7 @@ export function Assistant({
     const started = Date.now();
     setNow(started);
     setProgress({ step: 0, tools: [], startedAt: started });
-    const convAtSend = conversationId;
+    const convAtSend = fresh ? null : conversationId;
 
     try {
       const res = await chatAssistantStream(

@@ -68,7 +68,10 @@ export function AlertsPage() {
             </thead>
             <tbody>
               {rows.map((a) => (
-                <tr key={a.id}>
+                <tr
+                  key={a.id}
+                  data-ai-context={`alert ${a.rule_type} (alert id ${a.id}) on device ${a.hostname} (device id ${a.device_id})`}
+                >
                   <td>
                     <Link to={`/devices/${a.device_id}`}>{a.hostname}</Link>
                   </td>

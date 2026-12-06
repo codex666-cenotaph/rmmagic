@@ -266,7 +266,7 @@ function HealthTab({
         </thead>
         <tbody>
           {checks.map((c) => (
-            <tr key={c.schedule_id}>
+            <tr key={c.schedule_id} data-ai-context={`health check "${c.name}" (schedule id ${c.schedule_id})`}>
               <td>{c.name}</td>
               <td>
                 <HealthBadge status={c.status} />
@@ -654,7 +654,7 @@ function AlertsTab({
         </thead>
         <tbody>
           {alerts.map((a) => (
-            <tr key={a.id}>
+            <tr key={a.id} data-ai-context={`alert ${a.rule_type} (alert id ${a.id})`}>
               <td className="muted">{a.rule_type}</td>
               <td>
                 <span

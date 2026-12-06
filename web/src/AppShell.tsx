@@ -4,7 +4,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { logout } from "./api/client";
 import { useAuth } from "./auth";
 import { useTheme } from "./theme";
-import { Assistant } from "./components/Assistant";
+import { Assistant, AssistantAsk } from "./components/Assistant";
+import { buildIssuePrompt, isIssueTag, ISSUE_SELECTOR, markIssueTags } from "./components/askAI";
 import {
   CommandPalette,
   PaletteAction,
@@ -315,6 +316,51 @@ export function AppShell() {
   const [navOpen, setNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantAsk, setAssistantAsk] = useState<AssistantAsk | null>(null);
+
+  // Red/yellow status tags anywhere open the assistant with the issue
+  // (components/askAI.ts). Capture phase, so a tag inside a link or a
+  // clickable row asks AI instead of navigating.
+  useEffect(() => {
+    const ask = (el: HTMLElement) => {
+      setAssistantAsk({ id: Date.now(), prompt: buildIssuePrompt(el) });
+      setAssistantOpen(true);
+    };
+    const target = (e: Event) => {
+      const el = (e.target as Element | null)?.closest?.(ISSUE_SELECTOR);
+      return el && isIssueTag(el) ? el : null;
+    };
+    const onClick = (e: MouseEvent) => {
+      const el = target(e);
+      if (!el || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      ask(el);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const el = target(e);
+      if (!el || e.target !== el) return;
+      e.preventDefault();
+      e.stopPropagation();
+      ask(el);
+    };
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("keydown", onKey, true);
+    markIssueTags(document.body);
+    const obs = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === "attributes") markIssueTags(r.target as Element);
+        else r.addedNodes.forEach((n) => n instanceof Element && markIssueTags(n));
+      }
+    });
+    obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "title"] });
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      document.removeEventListener("keydown", onKey, true);
+      obs.disconnect();
+    };
+  }, []);
 
   async function onLogout() {
     try {
@@ -517,7 +563,7 @@ export function AppShell() {
           </main>
         </div>
         {/* Docked to the right: the page makes room instead of being covered. */}
-        <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} />
+        <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} ask={assistantAsk} />
       </div>
       {navOpen && (
         <div className="nav-scrim" onClick={() => setNavOpen(false)} />

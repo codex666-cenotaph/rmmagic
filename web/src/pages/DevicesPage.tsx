@@ -300,7 +300,7 @@ export function DevicesPage() {
                     compareVersions(d.agent_version, data.newest_agent) < 0;
                   const dotClass = d.status === "decommissioned" ? "decom" : d.online ? "online" : "offline";
                   return (
-                    <tr key={d.id}>
+                    <tr key={d.id} data-ai-context={`device ${d.hostname} (device id ${d.id})`}>
                       <td>
                         <Link to={`/devices/${d.id}`} className="device-link">
                           {d.hostname}

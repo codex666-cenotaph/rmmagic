@@ -184,7 +184,7 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
             </thead>
             <tbody>
               {jobs.map((j) => (
-                <tr key={j.id}>
+                <tr key={j.id} data-ai-context={`OS update job id ${j.id}`}>
                   <td>{jobLabel(j)}</td>
                   <td>
                     <JobStatusBadge status={j.status} />

@@ -352,7 +352,7 @@ export function UpdatesOverviewPage() {
               </thead>
               <tbody>
                 {activity.map((j) => (
-                  <tr key={j.id}>
+                  <tr key={j.id} data-ai-context={`job id ${j.id} on device ${j.hostname} (device id ${j.device_id})`}>
                     <td>
                       <Link to={`/devices/${j.device_id}`}>{j.hostname}</Link>
                     </td>
