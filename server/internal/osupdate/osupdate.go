@@ -261,6 +261,10 @@ func parseUpdate(val string) Update {
 	if u.Category == "" {
 		u.Category = "update"
 	}
+	// Definition updates are never security (see os-update-windows.cmd).
+	if u.Category == "definitions" {
+		u.Security = false
+	}
 	return u
 }
 

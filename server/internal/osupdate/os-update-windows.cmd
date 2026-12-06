@@ -71,13 +71,16 @@ function Get-UpdateInfo($u) {
     $cats = @($u.Categories | ForEach-Object { $_.Name })
     $kb = (@($u.KBArticleIDs) | ForEach-Object { "KB$_" }) -join ','
     $isUpgrade = ($cats -contains 'Upgrades') -or ($u.Title -match 'Feature update')
+    # Definition updates (Defender intelligence, KB2267602) ship several times
+    # a day and Defender installs them itself: they are reported in their own
+    # category, not as security, so they never mark a device out of date.
     $isSecurity = ($cats -contains 'Security Updates') -or ($cats -contains 'Critical Updates') -or
-                  ($cats -contains 'Definition Updates') -or ("$($u.MsrcSeverity)" -ne '')
+                  ("$($u.MsrcSeverity)" -ne '')
     $category = 'update'
     if ($isUpgrade) { $category = 'upgrade' }
     elseif ($cats -contains 'Security Updates') { $category = 'security' }
     elseif ($cats -contains 'Critical Updates') { $category = 'critical' }
-    elseif ($cats -contains 'Definition Updates') { $category = 'definitions' }
+    elseif ($cats -contains 'Definition Updates') { $category = 'definitions'; $isSecurity = $false }
     elseif ($cats -contains 'Update Rollups') { $category = 'rollup' }
     # Feature updates name their version: "Windows 11, version 24H2".
     $newVersion = ''
@@ -143,7 +146,7 @@ switch ($action) {
         $pick = New-Object -ComObject Microsoft.Update.UpdateColl
         foreach ($i in $list) {
             if ($i.Upgrade -and -not $upgrade) { Log "skipping feature update: $($i.Title)"; continue }
-            if ($include -eq 'security' -and -not $i.Security -and -not $i.Upgrade) { Log "skipping (security only): $($i.Title)"; continue }
+            if ($include -eq 'security' -and -not $i.Security -and -not $i.Upgrade -and $i.Category -ne 'definitions') { Log "skipping (security only): $($i.Title)"; continue }
             if ($i.Update.InstallationBehavior.CanRequestUserInput) { Log "skipping (needs user input): $($i.Title)"; continue }
             if (-not $i.Update.EulaAccepted) { $i.Update.AcceptEula() }
             [void]$pick.Add($i.Update)
