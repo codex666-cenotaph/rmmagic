@@ -2566,6 +2566,9 @@ table.ud-table {
   gap: 14px;
   font-size: 13px;
   min-width: 0;
+  /* The KPI strip sizes to the dashboard's width, not the window's (the
+     side rail and panels change what's left). */
+  container: fd / inline-size;
 }
 
 .fd-row {
@@ -2710,10 +2713,22 @@ table.ud-table {
 }
 
 /* KPI strip */
+/* Six KPIs: one row of 6, then rows of 3, then 2, so rows stay full
+   (auto-fit gave a 4 + 2 split). */
 .fd-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 14px;
+}
+@container fd (max-width: 1100px) {
+  .fd-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@container fd (max-width: 560px) {
+  .fd-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .fd-kpi {
   display: flex;
