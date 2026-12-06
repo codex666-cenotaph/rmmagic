@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
@@ -19,7 +19,7 @@ import { StatCard } from "../components/charts";
 import { OSStateBadge, OSUpdateDialog, RebootButton, RebootDialog, osTitle, OS_LABEL, RunResults } from "../components/OSUpdate";
 import { OSUpdateIcon, RedoIcon } from "../components/icons";
 
-type Filter = "all" | "attention" | api.OSUpdateState | "upgrade" | "behind";
+type Filter = "all" | "attention" | api.OSUpdateState | "upgrade" | "behind" | "pending" | "no_data";
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
@@ -34,6 +34,14 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "error", label: "Scan errors" },
 ];
 
+// Filters reachable by link (?filter=) that have no chip of their own:
+// they show as an extra active chip.
+const LINK_FILTERS: { id: Filter; label: string }[] = [
+  { id: "pending", label: "Pending updates" },
+  { id: "no_data", label: "No scan data" },
+];
+const ALL_FILTERS = [...FILTERS, ...LINK_FILTERS];
+
 function matches(d: api.DeviceOSStatus, f: Filter): boolean {
   switch (f) {
     case "all":
@@ -44,6 +52,10 @@ function matches(d: api.DeviceOSStatus, f: Filter): boolean {
       return d.upgrade_available;
     case "behind":
       return d.behind_fleet;
+    case "pending":
+      return d.pending_count > 0 || d.upgrade_available;
+    case "no_data":
+      return d.state === "not_scanned" || d.state === "error";
     default:
       return d.state === f;
   }
@@ -57,9 +69,15 @@ export function OSUpdatesPage() {
   const { can } = useAuth();
   const canInstall = can("osupdates.install");
   const qc = useQueryClient();
-  const [filter, setFilter] = useState<Filter>("all");
-  const [osFilter, setOsFilter] = useState("");
-  const [search, setSearch] = useState("");
+  // Links (e.g. from the Updates overview) can preselect ?filter=, ?os=
+  // and ?q=.
+  const [params] = useSearchParams();
+  const [filter, setFilter] = useState<Filter>(() => {
+    const f = params.get("filter");
+    return (ALL_FILTERS.find((x) => x.id === f)?.id ?? "all") as Filter;
+  });
+  const [osFilter, setOsFilter] = useState(params.get("os") ?? "");
+  const [search, setSearch] = useState(params.get("q") ?? "");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [installFor, setInstallFor] = useState<api.DeviceOSStatus[] | null>(null);
   const [restartFor, setRestartFor] = useState<api.DeviceOSStatus[] | null>(null);
@@ -260,6 +278,22 @@ export function OSUpdatesPage() {
               >
                 {f.label}
                 <span className="chip-count">{devices.filter((d) => matches(d, f.id)).length}</span>
+              </button>
+            ))}
+            {LINK_FILTERS.filter((f) => f.id === filter).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className="chip-filter on"
+                title="Clear this filter"
+                onClick={() => {
+                  setFilter("all");
+                  setPage(0);
+                }}
+              >
+                {f.label}
+                <span className="chip-count">{devices.filter((d) => matches(d, f.id)).length}</span>
+                <span aria-hidden="true">×</span>
               </button>
             ))}
           </div>

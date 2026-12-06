@@ -6160,3 +6160,84 @@ pre.diff-view:not(:has(.diff-line)) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Clickable stat cards, donut slices/legend entries and bar rows (open
+   the devices they count). */
+button.stat-card-btn {
+  box-shadow: var(--shadow);
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  color: inherit;
+  transition: border-color 0.12s var(--ease), transform 0.12s var(--ease);
+}
+button.stat-card-btn:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--accent);
+}
+button.stat-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.legend button.legend-btn {
+  box-shadow: none;
+  display: flex;
+  width: 100%;
+  min-height: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  justify-content: flex-start;
+  text-align: left;
+}
+.legend button.legend-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.donut-seg-click {
+  cursor: pointer;
+}
+.donut-seg-click:hover {
+  opacity: 0.8;
+}
+button.bar-row-btn {
+  box-shadow: none;
+  display: grid;
+  width: 100%;
+  min-height: 0;
+  padding: 3px 4px;
+  margin: -3px -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  justify-content: stretch;
+  box-sizing: content-box;
+}
+button.bar-row-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.modal:has(.device-list-scroll) {
+  width: min(860px, calc(100vw - 32px));
+  max-width: none;
+}
+.device-list-scroll {
+  max-height: 60vh;
+  overflow: auto;
+  margin-bottom: 14px;
+}

@@ -1,11 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { compareVersions, ErrorText, fmtRelative, fmtTime, PageHeader } from "../components/ui";
+import { compareVersions, ErrorText, fmtRelative, fmtTime, Modal, PageHeader } from "../components/ui";
 import { BarRows, Donut, StatCard } from "../components/charts";
-import { OS_LABEL } from "../components/OSUpdate";
+import { OS_LABEL, OSStateBadge, osTitle } from "../components/OSUpdate";
 import { JobStatusBadge, jobLabel } from "./JobsPage";
 import { scheduleText } from "./OSUpdatePoliciesPage";
 
@@ -13,13 +13,31 @@ import { scheduleText } from "./OSUpdatePoliciesPage";
 // colours. Unsupported devices are left out; never-scanned devices and
 // failed scans share the neutral "no data" slice (the errors are listed
 // under Needs attention).
-const OS_SLICES: { label: string; color: string; states: api.OSUpdateState[] }[] = [
-  { label: "Up to date", color: "var(--green)", states: ["up_to_date"] },
-  { label: "Updates available", color: "var(--warn)", states: ["updates_available"] },
-  { label: "Restart pending", color: "var(--brand)", states: ["reboot_required"] },
-  { label: "Security updates", color: "var(--red)", states: ["security_updates"] },
-  { label: "No scan data", color: "var(--text-faint)", states: ["not_scanned", "error"] },
+// filter is the OS Updates page filter (?filter=) for the same devices.
+const OS_SLICES: { label: string; color: string; states: api.OSUpdateState[]; filter: string }[] = [
+  { label: "Up to date", color: "var(--green)", states: ["up_to_date"], filter: "up_to_date" },
+  { label: "Updates available", color: "var(--warn)", states: ["updates_available"], filter: "updates_available" },
+  { label: "Restart pending", color: "var(--brand)", states: ["reboot_required"], filter: "reboot_required" },
+  { label: "Security updates", color: "var(--red)", states: ["security_updates"], filter: "security_updates" },
+  { label: "No scan data", color: "var(--text-faint)", states: ["not_scanned", "error"], filter: "no_data" },
 ];
+
+type AgentRow = {
+  id: string;
+  hostname: string;
+  customer: string;
+  platform: string;
+  version: string;
+  target: string;
+  online: boolean;
+};
+
+// DeviceList is what a clicked card, slice or bar shows: the devices it
+// counts, and where to act on them.
+type DeviceList = { title: string; description: string; link: { to: string; label: string } } & (
+  | { kind: "os"; rows: api.DeviceOSStatus[] }
+  | { kind: "agent"; rows: AgentRow[] }
+);
 
 type Attention = {
   key: string;
@@ -37,6 +55,7 @@ export function UpdatesOverviewPage() {
   const { can } = useAuth();
   const nf = new Intl.NumberFormat();
 
+  const [list, setList] = useState<DeviceList | null>(null);
   const os = useQuery({ queryKey: ["os-updates"], queryFn: api.listOSUpdates, refetchInterval: 30_000 });
   const policies = useQuery({ queryKey: ["os-update-policies"], queryFn: api.listOSUpdatePolicies });
   const rollout = useQuery({ queryKey: ["agent-rollout"], queryFn: api.getAgentRollout, refetchInterval: 15_000 });
@@ -81,6 +100,7 @@ export function UpdatesOverviewPage() {
     return [...m.entries()]
       .sort((a, b) => compareVersions(b[0], a[0]))
       .map(([version, n]) => ({
+        version,
         label: version === latestAgent ? `${version} (latest)` : version,
         value: n,
         color: version === latestAgent ? "var(--green)" : "var(--warn)",
@@ -151,6 +171,62 @@ export function UpdatesOverviewPage() {
     [jobs.data],
   );
 
+  // Opening lists: the devices behind each card, slice and bar.
+  const byHost = (a: { hostname: string }, b: { hostname: string }) => a.hostname.localeCompare(b.hostname);
+  const openOS = (title: string, description: string, pred: (d: api.DeviceOSStatus) => boolean, query: string) =>
+    setList({
+      kind: "os",
+      title,
+      description,
+      rows: managed.filter(pred).sort(byHost),
+      link: { to: `/os-updates?${query}`, label: "Open in OS Updates" },
+    });
+  const customerOf = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const d of devices.data?.devices ?? []) m.set(d.id, d.customer_name);
+    return m;
+  }, [devices.data]);
+  const openOutdatedAgents = () =>
+    setList({
+      kind: "agent",
+      title: "Outdated agents",
+      description: "Agents behind the newest release for their platform.",
+      rows: outdated
+        .map((d) => ({
+          id: d.device_id,
+          hostname: d.hostname,
+          customer: customerOf.get(d.device_id) ?? "",
+          platform: d.platform,
+          version: d.agent_version || "unknown",
+          target: d.target_version,
+          online: d.online,
+        }))
+        .sort(byHost),
+      link: { to: "/updates", label: "Open Agent Updates" },
+    });
+  const openAgentVersion = (version: string) => {
+    const target = new Map(outdated.map((d) => [d.device_id, d.target_version]));
+    setList({
+      kind: "agent",
+      title: `Agent ${version}`,
+      description:
+        version === latestAgent ? "Devices running the latest agent release." : "Devices running this agent release.",
+      rows: (devices.data?.devices ?? [])
+        .filter((d) => d.status === "active" && (d.agent_version || "unknown") === version)
+        .map((d) => ({
+          id: d.id,
+          hostname: d.hostname,
+          customer: d.customer_name,
+          platform: d.os,
+          version,
+          target: target.get(d.id) ?? "",
+          online: d.online,
+        }))
+        .sort(byHost),
+      link: { to: "/updates", label: "Open Agent Updates" },
+    });
+  };
+
   const ro = rollout.data?.rollout;
   const rolloutActive = ro && (ro.status === "running" || ro.status === "paused");
 
@@ -174,6 +250,7 @@ export function UpdatesOverviewPage() {
         }
       />
       <ErrorText error={os.error ?? rollout.error} />
+      {list && <DeviceListDialog list={list} onClose={() => setList(null)} />}
 
       <div className="stat-grid">
         <StatCard
@@ -181,30 +258,63 @@ export function UpdatesOverviewPage() {
           value={scanned > 0 ? `${pctUpToDate}%` : "—"}
           sub={`${nf.format(upToDate)} of ${nf.format(scanned)} scanned devices`}
           tone={scanned === 0 ? "default" : pctUpToDate === 100 ? "ok" : "accent"}
+          actionLabel="Show the devices that are up to date"
+          onClick={() =>
+            openOS("OS up to date", "Devices with no OS updates pending.", (d) => d.state === "up_to_date", "filter=up_to_date")
+          }
         />
         <StatCard
           label="Security updates"
           value={nf.format(count("security_updates"))}
           sub={count("security_updates") > 0 ? "devices with security updates pending" : "no security updates pending"}
           tone={count("security_updates") > 0 ? "error" : "ok"}
+          actionLabel="Show the devices with security updates pending"
+          onClick={() =>
+            openOS(
+              "Security updates",
+              "Devices with security updates pending.",
+              (d) => d.state === "security_updates",
+              "filter=security_updates",
+            )
+          }
         />
         <StatCard
           label="Restart pending"
           value={nf.format(managed.filter((d) => d.reboot_required).length)}
           sub="to finish installing updates"
           tone={managed.some((d) => d.reboot_required) ? "warn" : "ok"}
+          actionLabel="Show the devices waiting for a restart"
+          onClick={() =>
+            openOS(
+              "Restart pending",
+              "Devices that need a restart to finish installing updates.",
+              (d) => d.reboot_required,
+              "filter=reboot_required",
+            )
+          }
         />
         <StatCard
           label="Pending OS updates"
           value={nf.format(pendingUpdates)}
           sub={`${nf.format(upgrades)} feature / major upgrade${upgrades === 1 ? "" : "s"} available`}
           tone={pendingUpdates > 0 ? "warn" : "ok"}
+          actionLabel="Show the devices with OS updates or upgrades pending"
+          onClick={() =>
+            openOS(
+              "Pending OS updates",
+              "Devices with OS updates or a feature / major upgrade available.",
+              (d) => d.pending_count > 0 || d.upgrade_available,
+              "filter=pending",
+            )
+          }
         />
         <StatCard
           label="Outdated agents"
           value={nf.format(outdated.length)}
           sub={latestAgent ? `${nf.format(agentsCurrent)} on the latest (${latestAgent})` : `${nf.format(agentsCurrent)} up to date`}
           tone={outdated.length > 0 ? "warn" : "ok"}
+          actionLabel="Show the outdated agents"
+          onClick={openOutdatedAgents}
         />
       </div>
 
@@ -224,6 +334,11 @@ export function UpdatesOverviewPage() {
               thickness={18}
               centerLabel="devices"
               segments={OS_SLICES.map((s) => ({ label: s.label, color: s.color, value: count(...s.states) }))}
+              onSegmentClick={(seg) => {
+                const slice = OS_SLICES.find((s) => s.label === seg.label)!;
+                openOS(slice.label, `Devices whose OS update status is “${slice.label.toLowerCase()}”.`,
+                  (d) => slice.states.includes(d.state), `filter=${slice.filter}`);
+              }}
             />
           )}
           {osDevices.length > managed.length && (
@@ -241,7 +356,14 @@ export function UpdatesOverviewPage() {
               Agent updates →
             </Link>
           </div>
-          <BarRows items={agentVersions} emptyText="No active devices." />
+          <BarRows
+            items={agentVersions}
+            emptyText="No active devices."
+            onItemClick={(it) => {
+              const v = agentVersions.find((a) => a.label === it.label);
+              if (v) openAgentVersion(v.version);
+            }}
+          />
           <p className="panel-foot">
             {rolloutActive ? (
               <>
@@ -263,7 +385,18 @@ export function UpdatesOverviewPage() {
               Builds →
             </Link>
           </div>
-          <BarRows items={osVersions} emptyText="No scan results yet." />
+          <BarRows
+            items={osVersions}
+            emptyText="No scan results yet."
+            onItemClick={(it) =>
+              openOS(
+                it.label,
+                "Devices on this operating system version.",
+                (d) => `${d.os_name} ${d.os_version}`.trim() === it.label,
+                `q=${encodeURIComponent(it.label)}`,
+              )
+            }
+          />
           {(os.data?.os_versions ?? []).some((v) => v.behind > 0) && (
             <p className="panel-foot">Amber: some devices on that version are behind the newest build in the fleet.</p>
           )}
@@ -391,4 +524,94 @@ function relativeFuture(iso: string): string {
   const h = Math.round(min / 60);
   if (h < 48) return `in ${h} h`;
   return `in ${Math.round(h / 24)} days`;
+}
+
+function DeviceListDialog({ list, onClose }: { list: DeviceList; onClose: () => void }) {
+  const n = list.rows.length;
+  return (
+    <Modal title={`${list.title} · ${n} device${n === 1 ? "" : "s"}`} onClose={onClose}>
+      <p className="muted" style={{ marginTop: 0 }}>
+        {list.description}
+      </p>
+      {n === 0 ? (
+        <p className="muted">No devices.</p>
+      ) : (
+        <div className="device-list-scroll">
+          <table className="data-table">
+            {list.kind === "os" ? (
+              <>
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Operating system</th>
+                    <th>Status</th>
+                    <th>Pending</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.rows.map((d) => (
+                    <tr key={d.device_id} data-ai-context={`device ${d.hostname} (device id ${d.device_id})`}>
+                      <td>
+                        <Link to={`/devices/${d.device_id}`}>{d.hostname}</Link>
+                        <div className="muted">{d.customer_name}</div>
+                      </td>
+                      <td>
+                        {osTitle(d)}
+                        {d.os_build && <div className="muted mono">{d.os_build}</div>}
+                      </td>
+                      <td>
+                        <OSStateBadge state={d.state} />
+                        {d.upgrade_available && d.latest_version && (
+                          <div className="muted">upgrade to {d.latest_version}</div>
+                        )}
+                      </td>
+                      <td>
+                        {d.pending_count}
+                        {d.security_count > 0 && <span className="muted"> ({d.security_count} security)</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </>
+            ) : (
+              <>
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Platform</th>
+                    <th>Agent</th>
+                    <th>Newest</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.rows.map((d) => (
+                    <tr key={d.id} data-ai-context={`device ${d.hostname} (device id ${d.id})`}>
+                      <td>
+                        <Link to={`/devices/${d.id}`}>{d.hostname}</Link>
+                        <div className="muted">
+                          {d.customer}
+                          {!d.online && " · offline"}
+                        </div>
+                      </td>
+                      <td>{d.platform}</td>
+                      <td className="mono">{d.version}</td>
+                      <td className="mono">{d.target || <span className="muted">current</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </>
+            )}
+          </table>
+        </div>
+      )}
+      <div className="form-actions">
+        <Link to={list.link.to} className="btn primary">
+          {list.link.label} →
+        </Link>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </Modal>
+  );
 }
