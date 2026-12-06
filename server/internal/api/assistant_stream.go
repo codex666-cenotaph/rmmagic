@@ -18,6 +18,7 @@ import (
 // a stream of newline-delimited JSON events instead of one JSON body, so
 // the UI can show what the assistant is doing while it works:
 //
+//	{"type":"conversation","conversation_id":"…"}  first, for stored conversations
 //	{"type":"step","step":2}                       model call #2 started
 //	{"type":"tool_start","name":"list_jobs","input":{...}}
 //	{"type":"tool_end","name":"list_jobs","is_error":false}
@@ -50,7 +51,9 @@ type assistantEvent struct {
 	ToolCalls []assistantToolCall `json:"tool_calls,omitempty"`
 	Status    int                 `json:"status,omitempty"`
 	Error     string              `json:"error,omitempty"`
-	// ConversationID is set on done/error events of stored conversations.
+	// ConversationID is set on the conversation, done and error events of
+	// stored conversations. The conversation event comes first, so a client
+	// whose stream drops mid-turn still knows where the reply will be saved.
 	ConversationID *uuid.UUID `json:"conversation_id,omitempty"`
 }
 

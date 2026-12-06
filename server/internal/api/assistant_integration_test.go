@@ -199,7 +199,7 @@ func testAssistantHistoryFlow(t *testing.T, srv *Server, baseURL string, alpha, 
 	beta.post(t, "/api/v1/assistant/chat", obj{"message": "hi", "conversation_id": convID}, 404)
 	beta.req(t, "DELETE", "/api/v1/assistant/conversations/"+convID, nil, 404)
 
-	// Streaming reports the conversation ID on the final event.
+	// Streaming reports the conversation ID first and on the final event.
 	req, _ := http.NewRequest("POST", baseURL+"/api/v1/assistant/chat",
 		strings.NewReader(`{"message":"stream it","conversation_id":"`+convID+`"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -212,6 +212,9 @@ func testAssistantHistoryFlow(t *testing.T, srv *Server, baseURL string, alpha, 
 	resp.Body.Close()
 	if !strings.Contains(string(body), `"type":"done"`) || !strings.Contains(string(body), `"conversation_id":"`+convID+`"`) {
 		t.Fatalf("stream done event missing conversation_id: %s", body)
+	}
+	if first, _, _ := strings.Cut(string(body), "\n"); first != `{"type":"conversation","conversation_id":"`+convID+`"}` {
+		t.Fatalf("stream should open with the conversation event, got %s", first)
 	}
 
 	alpha.req(t, "DELETE", "/api/v1/assistant/conversations/"+convID, nil, 204)
