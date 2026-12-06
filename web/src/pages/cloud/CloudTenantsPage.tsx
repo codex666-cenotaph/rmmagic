@@ -184,7 +184,7 @@ export function TenantTable({
                   </td>
                 )}
                 <td>
-                  <button type="button" className="link" onClick={() => setOpen(t.id)}>
+                  <button type="button" className="link row-title" onClick={() => setOpen(t.id)}>
                     {t.display_name}
                   </button>
                   <div className="muted mono" style={{ fontSize: 12 }}>

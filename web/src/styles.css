@@ -823,6 +823,10 @@ label:has(> input[type="radio"]:first-child) {
   flex-shrink: 0;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
+  /* sticky makes a stacking context: without a z-index the section-name
+     tooltip (z-index inside it) paints under positioned page content
+     such as stat cards. Below the topbar (15). */
+  z-index: 14;
   position: sticky;
   top: var(--topbar-h);
   height: calc(100vh - var(--topbar-h));
@@ -6002,4 +6006,38 @@ button.tag-filter-chip.on {
   content: "✦";
   margin-left: 1px;
   font-size: 10px;
+}
+
+/* Stat cards above a filter toolbar need room (many grids drop their
+   bottom margin). */
+.stat-grid + .toolbar {
+  margin-top: 20px;
+}
+/* Four stat cards: one row of 4, then 2 + 2, never 3 + 1. */
+.stat-grid:has(> :nth-child(4):last-child) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .stat-grid:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .stat-grid:has(> :nth-child(4):last-child) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A row's title link (e.g. the tenant name): aligned with the text
+   under it, not styled as a small inline action. */
+td button.link.row-title {
+  padding: 0;
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 500;
+  text-align: left;
+}
+td button.link.row-title:hover:not(:disabled) {
+  color: var(--accent-text);
+  text-decoration: underline;
 }
