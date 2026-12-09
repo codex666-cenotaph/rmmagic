@@ -18,10 +18,11 @@ import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
 import { DeviceLogTab } from "./DeviceLogTab";
 import { DeviceOSUpdatesTab } from "./DeviceOSUpdatesTab";
+import { HardwareView } from "../components/HardwareView";
 import { RebootButton, UpdateOSButton } from "../components/OSUpdate";
 import { TrashIcon, CheckIcon } from "../components/icons";
 
-type Tab = "stats" | "inventory" | "software" | "os-updates" | "health" | "alerts" | "log";
+type Tab = "stats" | "inventory" | "software" | "hardware" | "os-updates" | "health" | "alerts" | "log";
 
 export function DeviceDetailPage() {
   const { id = "" } = useParams<{ id: string }>();
@@ -50,6 +51,13 @@ export function DeviceDetailPage() {
     queryKey: ["alerts", "device", id],
     queryFn: () => api.listAlerts({ device_id: id, limit: 100 }),
     enabled: tab === "alerts",
+  });
+  // Out-of-band hardware (BMC / iLO): the tab appears when a BMC is
+  // linked to the device.
+  const hardware = useQuery({
+    queryKey: ["device-hardware", id],
+    queryFn: () => api.getDeviceHardware(id),
+    refetchInterval: tab === "hardware" ? 30_000 : false,
   });
   const health = useQuery({
     queryKey: ["device-health", id],
@@ -177,7 +185,7 @@ export function DeviceDetailPage() {
       <TagsEditor device={d} canManage={canManage} />
 
       <div className="tabs" role="tablist">
-        {(["stats", "inventory", "software", "os-updates", "health", "alerts", ...(can("scripts.read") ? ["log"] : [])] as Tab[]).map((t) => (
+        {(["stats", "inventory", "software", ...(hardware.data?.target ? ["hardware"] : []), "os-updates", "health", "alerts", ...(can("scripts.read") ? ["log"] : [])] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -211,6 +219,8 @@ export function DeviceDetailPage() {
       )}
 
       {tab === "software" && <SoftwareTab device={d} canManage={canManage} />}
+
+      {tab === "hardware" && hardware.data?.target && <HardwareView target={hardware.data.target} />}
 
       {tab === "os-updates" && <DeviceOSUpdatesTab device={d} />}
 
@@ -455,6 +465,20 @@ function InventoryTab({
                 <th>Kernel</th>
                 <td>{hw.kernel_version}</td>
               </tr>
+              {(hw.system_vendor || hw.system_model) && (
+                <tr>
+                  <th>System</th>
+                  <td>
+                    {hw.system_vendor} {hw.system_model}
+                  </td>
+                </tr>
+              )}
+              {hw.system_serial && (
+                <tr>
+                  <th>Serial number</th>
+                  <td className="mono">{hw.system_serial}</td>
+                </tr>
+              )}
               {hw.virtualization && (
                 <tr>
                   <th>Virtualization</th>

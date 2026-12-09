@@ -7,7 +7,7 @@ import { AgentInstall } from "../components/AgentInstall";
 import { SiteSelect } from "../components/SiteSelect";
 import { UnlinkIcon } from "../components/icons";
 
-function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
+export function tokenStatus(t: api.EnrollmentToken): "active" | "revoked" | "expired" {
   if (t.revoked_at) return "revoked";
   if (t.expires_at && new Date(t.expires_at).getTime() < Date.now())
     return "expired";
@@ -51,7 +51,8 @@ export function EnrollPage() {
       </p>
     );
 
-  const list = tokens.data?.tokens ?? [];
+  // Collector tokens are managed on the Hardware page.
+  const list = (tokens.data?.tokens ?? []).filter((t) => t.kind !== "collector");
 
   return (
     <div>
@@ -162,12 +163,15 @@ export function EnrollPage() {
   );
 }
 
-function CreateEnrollmentTokenDialog({
+export function CreateEnrollmentTokenDialog({
   onClose,
   onCreated,
+  kind = "agent",
 }: {
   onClose: () => void;
   onCreated: (token: string) => void;
+  /** collector: the token enrolls an rmmcollector, never a device. */
+  kind?: "agent" | "collector";
 }) {
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.listCustomers });
   const [customerId, setCustomerId] = useState("");
@@ -179,6 +183,7 @@ function CreateEnrollmentTokenDialog({
     mutationFn: () => {
       const body: Parameters<typeof api.createEnrollmentToken>[0] = {
         site_id: siteId,
+        kind,
       };
       if (expiresAt) body.expires_at = new Date(expiresAt).toISOString();
       if (maxUses > 0) body.max_uses = maxUses;
@@ -193,7 +198,7 @@ function CreateEnrollmentTokenDialog({
   }
 
   return (
-    <Modal title="New enrollment token" onClose={onClose}>
+    <Modal title={kind === "collector" ? "New collector enrollment token" : "New enrollment token"} onClose={onClose}>
       <form style={{ display: "grid", gap: 12 }} onSubmit={onSubmit}>
         <label>
           Customer

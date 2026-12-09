@@ -60,6 +60,8 @@ export function ClusterFormModal({
   const [email, setEmail] = useState(cluster?.acme_email ?? "");
   const [ca, setCA] = useState(cluster?.acme_ca ?? "");
   const [notes, setNotes] = useState(cluster?.notes ?? "");
+  const [hostFirewall, setHostFirewall] = useState(cluster?.host_firewall ?? false);
+  const [firewallAllow, setFirewallAllow] = useState((cluster?.firewall_allow ?? []).join(", "));
 
   // A proxy can serve one cluster; servers in another cluster are not offered.
   const candidates = (servers.data?.servers ?? []).filter(
@@ -94,6 +96,11 @@ export function ClusterFormModal({
         acme_email: email.trim(),
         acme_ca: ca.trim(),
         notes,
+        host_firewall: hostFirewall,
+        firewall_allow: firewallAllow
+          .split(/[\s,]+/)
+          .map((x) => x.trim())
+          .filter(Boolean),
       };
       if (editing) await api.updateCloudCluster(cluster.id, body);
       else await api.createCloudCluster(body);
@@ -316,6 +323,26 @@ export function ClusterFormModal({
             />
           )}
         </label>
+        <label className="inline">
+          <input type="checkbox" checked={hostFirewall} onChange={(e) => setHostFirewall(e.target.checked)} /> Host
+          firewall on the cluster's servers
+        </label>
+        <span className="hint">
+          Installs an nftables ruleset on every server: tenant ports accept connections only from the proxies (and the
+          floating IP); proxies accept VRRP only from each other. Other traffic is untouched.
+        </span>
+        {hostFirewall && (
+          <label>
+            Also allow (IPs or CIDRs)
+            <input
+              value={firewallAllow}
+              onChange={(e) => setFirewallAllow(e.target.value)}
+              className="mono"
+              placeholder="10.20.0.0/24, 192.0.2.7"
+            />
+            <span className="hint">For example a monitoring host that checks tenant ports directly. At most 50.</span>
+          </label>
+        )}
         <label>
           Notes
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />

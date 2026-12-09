@@ -6241,3 +6241,18 @@ button.bar-row-btn:hover:not(:disabled) {
   overflow: auto;
   margin-bottom: 14px;
 }
+
+/* Hardware (iLO) */
+.checkbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 4px;
+}
+.hardware-view .card + .card {
+  margin-top: 14px;
+}
+.hardware-view details.card > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

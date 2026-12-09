@@ -184,6 +184,8 @@ export interface EnrollmentToken {
   use_count: number;
   revoked_at: string | null;
   created_at: string;
+  /** agent: enrolls a device; collector: enrolls an rmmcollector. */
+  kind: "agent" | "collector";
 }
 
 export interface AuditEntry {
@@ -436,6 +438,7 @@ export const createEnrollmentToken = (body: {
   site_id: string;
   expires_at?: string;
   max_uses?: number;
+  kind?: "agent" | "collector";
 }) =>
   request<{ id: string; token: string }>("POST", "/enrollment-tokens", body);
 
@@ -687,6 +690,12 @@ export interface Hardware {
   mem_total: number;
   disks: HardwareDisk[];
   nics: HardwareNIC[];
+  /** DMI identity (newer agents): links the device to its BMC. */
+  system_vendor?: string;
+  system_model?: string;
+  system_serial?: string;
+  system_uuid?: string;
+  machine_id?: string;
 }
 
 export interface Package {
@@ -915,6 +924,45 @@ export interface KubernetesRule {
   severity?: "warning" | "critical";
 }
 
+export type HardwareKind =
+  | "system"
+  | "fan"
+  | "temperature"
+  | "power_supply"
+  | "drive"
+  | "storage_controller"
+  | "volume"
+  | "memory"
+  | "processor";
+
+export const HARDWARE_KINDS: { kind: HardwareKind; label: string }[] = [
+  { kind: "system", label: "System" },
+  { kind: "fan", label: "Fans" },
+  { kind: "temperature", label: "Temperatures" },
+  { kind: "power_supply", label: "Power supplies" },
+  { kind: "drive", label: "Drives" },
+  { kind: "storage_controller", label: "Storage controllers" },
+  { kind: "volume", label: "Volumes" },
+  { kind: "memory", label: "Memory" },
+  { kind: "processor", label: "Processors" },
+];
+
+/** Out-of-band hardware health from the device's BMC (iLO). */
+export interface HardwareRule {
+  /** Lowest component health that alerts (default warning). */
+  min_health?: "warning" | "critical";
+  /** Component kinds to watch; empty = all. */
+  kinds?: HardwareKind[];
+  /** Component name globs never alerted on. */
+  ignore?: string[];
+  /** Also alert on unrepaired IML entries. */
+  iml?: boolean;
+  /** Alert when no data arrived for this long (default 1800). */
+  stale_after_s?: number;
+  /** Fixed severity; empty follows the component health. */
+  severity?: "warning" | "critical";
+}
+
 export interface PolicyRules {
   cpu_pct?: ThresholdRule;
   mem_pct?: ThresholdRule;
@@ -923,6 +971,7 @@ export interface PolicyRules {
   service_down?: ServiceRule;
   docker?: DockerRule;
   kubernetes?: KubernetesRule;
+  hardware?: HardwareRule;
 }
 
 export interface PolicyBody {
@@ -1765,6 +1814,10 @@ export interface CloudServer {
   cluster_name: string | null;
   /** Address the cluster's proxy reaches this server at ("" = public_host). */
   private_address: string;
+  /** Host firewall (cluster setting) state on this server. */
+  firewall_status: "off" | "in_sync" | "pending" | "error";
+  firewall_error: string | null;
+  firewall_applied_at: string | null;
   created_at: string;
 }
 
@@ -2506,6 +2559,10 @@ export interface CloudCluster {
   /** ACME directory; "" = Let's Encrypt production. */
   acme_ca: string;
   notes: string;
+  /** nftables on every member: tenant ports only from the proxies. */
+  host_firewall: boolean;
+  /** Extra sources (IPs/CIDRs) allowed to reach tenant ports. */
+  firewall_allow: string[];
   server_count: number;
   proxy_status: CloudProxyStatus;
   proxy_error: string | null;
@@ -2531,6 +2588,9 @@ export interface CloudClusterBody {
   acme_email: string;
   acme_ca: string;
   notes: string;
+  /** Omit to keep. */
+  host_firewall?: boolean;
+  firewall_allow?: string[];
 }
 
 export interface CloudDNSInstruction {
@@ -2608,3 +2668,141 @@ export const verifyCloudTenantDomain = (id: string, domainId: string) =>
   request<CloudDomain>("POST", `/cloud/tenants/${id}/domains/${domainId}/verify`, {});
 export const deleteCloudTenantDomain = (id: string, domainId: string) =>
   request<{ ok: true }>("DELETE", `/cloud/tenants/${id}/domains/${domainId}`);
+
+// ---- Hardware monitoring (BMC / iLO via rmmcollector) ----
+
+export interface Collector {
+  id: string;
+  site_id: string;
+  site_name: string;
+  name: string;
+  hostname: string;
+  machine_id: string;
+  os: string;
+  arch: string;
+  version: string;
+  status: "active" | "revoked";
+  online: boolean;
+  last_seen_at: string | null;
+  last_ip: string | null;
+  created_at: string;
+  revoked_at: string | null;
+  targets: number;
+}
+
+export interface BMCSnapshotSummary {
+  status: "ok" | "error";
+  error: string;
+  serial_number: string;
+  system_uuid: string;
+  model: string;
+  health: string;
+  power_state: string;
+  collected_at: string;
+  collector_id: string | null;
+}
+
+export interface HardwareComponent {
+  kind: HardwareKind;
+  name: string;
+  health?: string;
+  state?: string;
+  reading?: number;
+  units?: string;
+  upper_critical?: number;
+  upper_fatal?: number;
+  detail?: string;
+}
+
+export interface HardwareSnapshot {
+  target_id: string;
+  collected_at: string;
+  error?: string;
+  observed_fingerprint?: string;
+  system: {
+    manufacturer?: string;
+    model?: string;
+    serial_number?: string;
+    uuid?: string;
+    sku?: string;
+    host_name?: string;
+    bios_version?: string;
+    power_state?: string;
+    health?: string;
+    health_rollup?: string;
+    memory_gib?: number;
+    processor_count?: number;
+    processor_model?: string;
+  };
+  bmc: { model?: string; firmware_version?: string };
+  components?: HardwareComponent[];
+  events?: { id: string; created: string; severity: string; message: string; repaired?: boolean }[];
+  firmware?: { name: string; version: string }[];
+}
+
+export type CertificateStatus = "pinned" | "unpinned" | "mismatch" | "unknown";
+
+export interface BMCTarget {
+  id: string;
+  name: string;
+  address: string;
+  username: string;
+  collector_id: string | null;
+  collector_name: string | null;
+  tls_fingerprint: string;
+  observed_fingerprint: string;
+  certificate_status: CertificateStatus;
+  device_id: string | null;
+  device_hostname: string | null;
+  device_pinned: boolean;
+  match_note: string;
+  enabled: boolean;
+  poll_interval_s: number;
+  created_at: string;
+  updated_at: string;
+  snapshot: BMCSnapshotSummary | null;
+  /** Full latest snapshot (single-target reads only). */
+  data?: HardwareSnapshot;
+}
+
+export interface BMCTargetBody {
+  name?: string;
+  address?: string;
+  username?: string;
+  /** Required on create; omit on update to keep. */
+  password?: string;
+  /** "" (nil UUID handled by caller) unassigns. */
+  collector_id?: string;
+  tls_fingerprint?: string;
+  /** NIL_UUID unlinks and re-enables serial matching. */
+  device_id?: string;
+  enabled?: boolean;
+  poll_interval_s?: number;
+}
+
+export const NIL_UUID = "00000000-0000-0000-0000-000000000000";
+
+export const listCollectors = () =>
+  request<{ collectors: Collector[] }>("GET", "/collectors");
+export const renameCollector = (id: string, name: string) =>
+  request<void>("PATCH", `/collectors/${id}`, { name });
+export const revokeCollector = (id: string) =>
+  request<void>("POST", `/collectors/${id}/revoke`);
+export const deleteCollector = (id: string) =>
+  request<void>("DELETE", `/collectors/${id}`);
+
+export const listBMCTargets = () =>
+  request<{ targets: BMCTarget[] }>("GET", "/bmc-targets");
+export const getBMCTarget = (id: string) =>
+  request<BMCTarget>("GET", `/bmc-targets/${id}`);
+export const createBMCTarget = (body: BMCTargetBody) =>
+  request<{ id: string }>("POST", "/bmc-targets", body);
+export const updateBMCTarget = (id: string, body: BMCTargetBody) =>
+  request<void>("PATCH", `/bmc-targets/${id}`, body);
+export const deleteBMCTarget = (id: string) =>
+  request<void>("DELETE", `/bmc-targets/${id}`);
+export const trustBMCCertificate = (id: string, fingerprint: string) =>
+  request<void>("POST", `/bmc-targets/${id}/trust`, { fingerprint });
+
+export const getDeviceHardware = (deviceId: string) =>
+  request<{ target: BMCTarget | null }>("GET", `/devices/${deviceId}/hardware`);

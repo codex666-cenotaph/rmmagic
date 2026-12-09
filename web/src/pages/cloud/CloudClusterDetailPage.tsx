@@ -122,6 +122,14 @@ export function CloudClusterDetailPage() {
             <Meta label="Certificates" value={caLabel(c.acme_ca)} />
             <Meta label="Expiry e-mail" value={c.acme_email || "—"} />
             <Meta
+              label="Host firewall"
+              value={
+                c.host_firewall
+                  ? `on${c.firewall_allow.length ? ` (+${c.firewall_allow.length} allowed sources)` : ""}`
+                  : "off"
+              }
+            />
+            <Meta
               label="Backup policy (new tenants)"
               value={c.default_backup_policy_id ? (policy?.name ?? "…") : "Global default"}
             />
@@ -290,6 +298,7 @@ function ClusterServers({
                 <th>Status</th>
                 <th>Proxy reaches it at</th>
                 <th>Tenants</th>
+                {cluster.host_firewall && <th>Firewall</th>}
                 <th>Hardware</th>
                 {canManage && <th>Actions</th>}
               </tr>
@@ -317,6 +326,11 @@ function ClusterServers({
                       </div>
                     </td>
                     <td>{s.tenant_count}</td>
+                    {cluster.host_firewall && (
+                      <td>
+                        <FirewallBadge server={s} />
+                      </td>
+                    )}
                     <td className="muted">
                       {s.cpu_cores ? `${s.cpu_cores} cores · ${fmtGB(s.ram_gb)}` : "—"}
                     </td>
@@ -786,4 +800,22 @@ function ClusterLog({ clusterId, servers }: { clusterId: string; servers: api.Cl
       {open && <TaskOutputDialog task={open} onClose={() => setOpen(null)} />}
     </>
   );
+}
+
+/** Host firewall state of one cluster server. */
+export function FirewallBadge({ server }: { server: api.CloudServer }) {
+  switch (server.firewall_status) {
+    case "in_sync":
+      return <span className="badge badge-ok">applied</span>;
+    case "pending":
+      return <span className="badge badge-warn">pending</span>;
+    case "error":
+      return (
+        <span className="badge badge-crit" title={server.firewall_error ?? undefined}>
+          error
+        </span>
+      );
+    default:
+      return <span className="badge">off</span>;
+  }
 }

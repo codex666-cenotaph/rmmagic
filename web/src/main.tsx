@@ -31,6 +31,7 @@ import { TokensPage } from "./pages/TokensPage";
 import { AuditPage } from "./pages/AuditPage";
 import { AlertsPage } from "./pages/AlertsPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
+import { HardwarePage } from "./pages/HardwarePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
 import { CloudServersPage } from "./pages/cloud/CloudServersPage";
@@ -88,6 +89,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/os-update-automation" element={<OSUpdatePoliciesPage />} />
               <Route path="/updates" element={<UpdatesPage />} />
               <Route path="/enroll" element={<EnrollPage />} />
+              <Route path="/hardware" element={<HardwarePage />} />
               <Route path="/customers" element={<CustomersPage />} />
               <Route path="/users" element={<UsersPage />} />
               <Route path="/tokens" element={<TokensPage />} />

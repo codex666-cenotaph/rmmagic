@@ -1,5 +1,6 @@
 import { ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FirewallBadge } from "./CloudClusterDetailPage";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
@@ -109,6 +110,21 @@ export function CloudServerDetailPage() {
                 )
               }
             />
+            {s.cluster_id && s.firewall_status !== "off" && (
+              <Meta
+                label="Host firewall"
+                value={
+                  <>
+                    <FirewallBadge server={s} />
+                    {s.firewall_status === "error" && s.firewall_error && (
+                      <span className="error" style={{ marginLeft: 6 }}>
+                        {s.firewall_error}
+                      </span>
+                    )}
+                  </>
+                }
+              />
+            )}
             <Meta label="Data root" value={s.effective_data_root} mono />
             <Meta label="Operating system" value={s.os_info ?? "—"} />
             <Meta label="Kernel" value={s.kernel ?? "—"} mono />

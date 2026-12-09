@@ -221,6 +221,16 @@ function PolicyCard({
     if (k.restart_threshold) parts.push(`restarts ≥ ${k.restart_threshold}`);
     ruleLines.push(`Kubernetes: ${parts.join("; ")} (${k.severity ?? "warning"})`);
   }
+  if (rules.hardware) {
+    const h = rules.hardware;
+    const parts = [`components ${h.min_health === "critical" ? "critical" : "warning or worse"}`];
+    if (h.kinds?.length)
+      parts.push(h.kinds.map((k) => api.HARDWARE_KINDS.find((x) => x.kind === k)?.label ?? k).join(", "));
+    if (h.ignore?.length) parts.push(`ignoring ${h.ignore.join(", ")}`);
+    if (h.iml) parts.push("IML entries");
+    parts.push(`no data for ${Math.round((h.stale_after_s || 1800) / 60)} min`);
+    ruleLines.push(`Hardware (iLO): ${parts.join("; ")} (${h.severity ?? "by component health"})`);
+  }
 
   const chNames = (policy.channel_ids ?? [])
     .map((id) => channelMap[id] ?? id)
@@ -326,6 +336,19 @@ function PolicyForm({
   const [k8sSeverity, setK8sSeverity] = useState<"warning" | "critical">(
     policy?.rules?.kubernetes?.severity ?? "warning"
   );
+  const [hwEnabled, setHwEnabled] = useState(!!policy?.rules?.hardware);
+  const [hwMinHealth, setHwMinHealth] = useState<"warning" | "critical">(
+    policy?.rules?.hardware?.min_health ?? "warning"
+  );
+  const [hwKinds, setHwKinds] = useState<api.HardwareKind[]>(policy?.rules?.hardware?.kinds ?? []);
+  const [hwIgnore, setHwIgnore] = useState((policy?.rules?.hardware?.ignore ?? []).join(", "));
+  const [hwIML, setHwIML] = useState(!!policy?.rules?.hardware?.iml);
+  const [hwStaleMin, setHwStaleMin] = useState(
+    String(Math.round((policy?.rules?.hardware?.stale_after_s || 1800) / 60))
+  );
+  const [hwSeverity, setHwSeverity] = useState<"" | "warning" | "critical">(
+    policy?.rules?.hardware?.severity ?? ""
+  );
   const [channelIDs, setChannelIDs] = useState<string[]>(
     policy?.channel_ids ?? []
   );
@@ -413,6 +436,16 @@ function PolicyForm({
       if (ignoreNs.length) rules.kubernetes.ignore_namespaces = ignoreNs;
       const restarts = Number(k8sRestarts);
       if (k8sRestarts.trim() && restarts > 0) rules.kubernetes.restart_threshold = restarts;
+    }
+    if (hwEnabled) {
+      rules.hardware = { min_health: hwMinHealth };
+      if (hwKinds.length) rules.hardware.kinds = hwKinds;
+      const ignore = splitList(hwIgnore);
+      if (ignore.length) rules.hardware.ignore = ignore;
+      if (hwIML) rules.hardware.iml = true;
+      const staleS = Math.round(Number(hwStaleMin) * 60);
+      if (staleS && staleS !== 1800) rules.hardware.stale_after_s = staleS;
+      if (hwSeverity) rules.hardware.severity = hwSeverity;
     }
     if (Object.keys(rules).length === 0) {
       setErr("Enable at least one rule");
@@ -692,6 +725,78 @@ function PolicyForm({
               times
             </label>
             <SeveritySelect value={k8sSeverity} onChange={setK8sSeverity} />
+          </div>
+        )}
+      </fieldset>
+
+      <fieldset>
+        <legend>Server hardware (iLO)</legend>
+        <p className="muted">
+          Applies to devices whose BMC is monitored on the Hardware page;
+          other devices are not affected. Also alerts when the BMC cannot be
+          polled or its data goes stale.
+        </p>
+        <label>
+          <input type="checkbox" checked={hwEnabled} onChange={(e) => setHwEnabled(e.target.checked)} />{" "}
+          Hardware — alert on failed fans, power supplies, drives, memory and
+          other components the BMC reports
+        </label>
+        {hwEnabled && (
+          <div className="rule-options">
+            <label>
+              Alert on components that are
+              <select value={hwMinHealth} onChange={(e) => setHwMinHealth(e.target.value as "warning" | "critical")}>
+                <option value="warning">Warning or Critical</option>
+                <option value="critical">Critical only</option>
+              </select>
+            </label>
+            <div>
+              <span className="muted">Only these kinds (none = all):</span>
+              <div className="checkbox-row">
+                {api.HARDWARE_KINDS.map((k) => (
+                  <label key={k.kind} className="inline">
+                    <input
+                      type="checkbox"
+                      checked={hwKinds.includes(k.kind)}
+                      onChange={(e) =>
+                        setHwKinds((prev) =>
+                          e.target.checked ? [...prev, k.kind] : prev.filter((x) => x !== k.kind),
+                        )
+                      }
+                    />{" "}
+                    {k.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <label>
+              Ignore components
+              <input value={hwIgnore} onChange={(e) => setHwIgnore(e.target.value)} placeholder="Temp 3*, PROC 2 DIMM *" />
+            </label>
+            <label className="inline">
+              <input type="checkbox" checked={hwIML} onChange={(e) => setHwIML(e.target.checked)} /> Also alert on
+              unrepaired Integrated Management Log entries
+            </label>
+            <label className="inline">
+              Alert when there is no data for{" "}
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                style={{ width: "6em" }}
+                value={hwStaleMin}
+                onChange={(e) => setHwStaleMin(e.target.value)}
+              />{" "}
+              minutes
+            </label>
+            <label>
+              Severity
+              <select value={hwSeverity} onChange={(e) => setHwSeverity(e.target.value as "" | "warning" | "critical")}>
+                <option value="">Follow the component health</option>
+                <option value="warning">Always warning</option>
+                <option value="critical">Always critical</option>
+              </select>
+            </label>
           </div>
         )}
       </fieldset>

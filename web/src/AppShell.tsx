@@ -84,6 +84,7 @@ const NAV: NavGroup[] = [
     items: [
       { to: "/devices", label: "Devices", icon: DevicesIcon },
       { to: "/enroll", label: "Enrollment", icon: EnrollIcon, perm: "devices.enroll" },
+      { to: "/hardware", label: "Hardware", icon: ServerIcon, perm: "devices.read" },
     ],
   },
   {
