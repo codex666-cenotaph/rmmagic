@@ -99,6 +99,17 @@ including new ones. Detection is rule-based, so other software can be
 added with a few lines (or a JSON file on the endpoint). See
 `docs/DISCOVERY.md`.
 
+## Hardware monitoring (iLO)
+
+Server hardware health (fans, power supplies, drives, memory, IML) comes
+from the BMC over Redfish, polled read-only by **rmmcollector**: a
+separate, unprivileged program on a host in the management network that
+only connects out to the RMM. iLO certificates are pinned and passwords
+are only ever sent sealed to the assigned collector. BMCs are linked to
+agent devices by serial number; add a `hardware` rule to a policy to
+alert. Packages are published with each release (`rmmcollector_*.deb` /
+`.rpm`). See `docs/HARDWARE.md`.
+
 ## CloudManager
 
 The top bar switches between the **RMM** and **CloudManager** apps.
@@ -169,7 +180,9 @@ automatic Let's Encrypt certificates.
 The proxy config is pushed automatically when servers, tenants or domains
 change, and running stacks are told their new addresses without a restart.
 
-See `docs/API.md` (CloudManager) for the API and security model.
+See `docs/API.md` (CloudManager) for the API and security model, and
+`docs/SEGMENTATION.md` for VLANs, the host firewall and how the cluster
+keeps proxies, nodes and BMCs apart.
 
 ### Agents installed before the sandbox fix (Linux)
 

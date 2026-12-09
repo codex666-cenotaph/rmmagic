@@ -1,0 +1,131 @@
+# Network segmentation for CloudManager clusters
+
+The simplest setup puts the proxies, the cluster nodes and their hosts on
+one flat network. That is easy, but a compromised tenant stack or proxy
+can then reach every other node, its SSH, the hypervisor and the BMCs.
+This guide splits the cluster into segments and describes what RMMagic
+itself does to keep traffic inside them.
+
+A diagram of both environments is in the artifact *Cluster network
+segmentation* (lab with Incus, production with HP DL380).
+
+## Segments
+
+| Segment | Example | Who is in it |
+|---|---|---|
+| DMZ | VLAN 20, 10.20.0.0/24 | proxy servers (Caddy + keepalived) and the floating IP |
+| Backend | VLAN 30, 10.30.0.0/24 | cluster nodes running tenant stacks |
+| Backup | VLAN 40, 10.40.0.0/24 | nodes' second interface, the backup NAS |
+| Management / OOB | VLAN 10 or a separate switch | hypervisor hosts (lab), iLO ports (production), the **rmmcollector** host, admin jump host |
+
+Addresses and VLAN IDs are examples.
+
+### Lab: Incus with a dedicated NIC
+
+The dedicated NIC (e.g. `enp3s0`) is a **trunk** for VLANs 20, 30 and 40
+and has no host IP. Each VM gets a macvlan interface in one VLAN:
+
+```bash
+incus config device add proxy1 eth0 nic nictype=macvlan parent=enp3s0 vlan=20
+incus config device add node1  eth0 nic nictype=macvlan parent=enp3s0 vlan=30
+incus config device add node1  eth1 nic nictype=macvlan parent=enp3s0 vlan=40
+```
+
+The host itself is managed through another NIC (`eno1`) in the
+management network; the Incus API listens only there. Traffic between
+VMs on the same host still leaves on the trunk and passes the firewall.
+
+### Production: HP DL380, 4×1 GbE
+
+There is no hypervisor; the switch enforces the segments. Each pair of
+ports is an LACP bond on an **access port** in one VLAN, so the server has
+no VLAN configuration and a root user on it cannot tag frames into
+another segment:
+
+| Server | bond0 (eno1+eno2) | bond1 (eno3+eno4) |
+|---|---|---|
+| proxy | access VLAN 20 | unused |
+| node | access VLAN 30 | access VLAN 40 (backups) |
+
+iLO uses its **dedicated** port in the OOB network (Shared Network Port
+off). The OS and the agent can't reach it. On the switch, turn on DHCP
+snooping (static bindings), Dynamic ARP Inspection, IP Source Guard and a
+MAC limit per port; allow the VIP on both proxy ports.
+
+## Firewall between segments
+
+Everything not listed is denied. There is no NAT between VLANs, so the
+nodes see the proxies' real addresses, which RMMagic passes to the stacks
+as `TRUSTED_PROXIES`.
+
+| From | To | Allowed |
+|---|---|---|
+| Internet | VIP (DMZ) | TCP 80, 443 |
+| Proxies | nodes (backend) | tenant ports only |
+| Proxies | internet | ACME, acme-dns, certificate S3, image registries |
+| Proxy ↔ proxy | DMZ | VRRP (IP protocol 112), unicast |
+| Node ↔ node | backend | SSH (tenant moves) |
+| Nodes | backup NAS | restic target (append-only) |
+| Nodes | internet | image registries, package mirrors |
+| All servers | RMM server | agent port only |
+| rmmcollector | iLO (OOB) | TCP 443 (Redfish) |
+| rmmcollector | RMM server | TCP 443 (`/collector/v1/`) |
+| Admin jump host | iLO, hosts | iLO web, SSH |
+| Nodes | DMZ, management, OOB | nothing |
+
+## What RMMagic does
+
+These features make the segmentation hold even inside a segment.
+
+### Tenant ports on the private address
+
+Give each cluster member a **private address** (Clusters › server ›
+private address) in the backend VLAN. Tenant stacks then publish their
+ports only on that address (`BIND_ADDR` in the tenant's `.env`), not on
+every interface, and the proxy connects to `<private address>:<port>`.
+When the address changes, a `reconfigure` task recreates the services. If
+the host doesn't have the address, the stack falls back to every address
+so it keeps working; fix the address.
+
+### Proxies hold no tenants
+
+New tenants and moves onto a cluster's proxy server are refused: the
+proxies face the internet and stay free of tenant data and stacks.
+
+### VRRP
+
+keepalived on the proxies authenticates with a **random secret per
+cluster** (stored sealed with the master key, sent to the proxies as a
+secret task parameter) and talks **unicast** to the other proxies when
+their addresses are IPs, so other hosts on the DMZ can neither listen to
+nor inject VRRP adverts.
+
+### Host firewall
+
+Turn on **Host firewall** on a cluster (Clusters › edit). Every member
+then runs an nftables table `inet rmmagic` that:
+
+- lets only the cluster's proxies, the VIP and the cluster's **allowed
+  sources** (`firewall_allow`: IPs or networks, e.g. a monitoring host)
+  reach tenant ports; it matches on the original port, before Docker's
+  DNAT, so Docker's own rules can't bypass it;
+- on proxies with a floating IP, accepts VRRP only from the other proxies.
+
+It touches nothing else: SSH, the agent and every other port stay as the
+server's own firewall has them, so a mistake can't lock you out. The
+table is desired state: a `firewall_sync` task pushes it whenever it
+differs from what the server last applied (status per server: `in_sync`,
+`pending`, `error`, `off`). Turning the setting off, or taking a server
+out of the cluster, removes the table.
+
+### Tenant moves
+
+Within a cluster, a move's one-off SSH transfer key on the target is
+restricted to the source server's addresses (`from=`) and forced to rsync
+into one folder; it is removed when the move ends.
+
+### Hardware monitoring without opening the OOB network
+
+The RMM server never gets a route into the OOB network. A separate
+**rmmcollector** host there polls the iLOs read-only and only talks
+outbound to the RMM. See [HARDWARE.md](HARDWARE.md).

@@ -112,12 +112,56 @@ services were reported (e.g. macOS, whose agent doesn't collect services).
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /enrollment-tokens | devices.enroll | `{tokens: [{id, site_id, site_name, expires_at, max_uses, use_count, revoked_at, created_at}]}` |
-| POST /enrollment-tokens | devices.enroll | `{site_id, expires_at?, max_uses?}` → 201 `{id, token}` — plaintext `rmme_...` shown once. Defaults: 24h expiry, max_uses 1. |
+| GET /enrollment-tokens | devices.enroll | `{tokens: [{id, site_id, site_name, kind, expires_at, max_uses, use_count, revoked_at, created_at}]}` |
+| POST /enrollment-tokens | devices.enroll | `{site_id, kind?: "agent"\|"collector", expires_at?, max_uses?}` → 201 `{id, token}` — plaintext `rmme_...` shown once. Defaults: kind `agent`, 24h expiry, max_uses 1. An agent token can't enroll a collector and vice versa. |
 | DELETE /enrollment-tokens/{id} | devices.enroll | 204 (revokes) |
 
 Install command to display with a new token:
 `rmmagent enroll --server https://<host> --token <token> && rmmagent run`
+
+## Hardware monitoring (collectors and BMCs)
+
+Out-of-band hardware health from server BMCs (HPE iLO via Redfish),
+polled read-only by a separate `rmmcollector` in the management network.
+See `docs/HARDWARE.md` for the design and security model.
+
+| Method/Path | Permission | Body / Response |
+|---|---|---|
+| GET /collectors | devices.read | `{collectors: [{id, site_id, site_name, name, hostname, machine_id, os, arch, version, status: "active"\|"revoked", online, last_seen_at, last_ip, created_at, revoked_at, targets}]}` |
+| PATCH /collectors/{id} | devices.manage | `{name}` |
+| POST /collectors/{id}/revoke | devices.manage | revokes the key at once; its BMCs stop being polled |
+| DELETE /collectors/{id} | devices.manage | 204; its BMCs lose their collector |
+| GET /bmc-targets | devices.read | `{targets: [target]}`; target = `{id, name, address, username, collector_id, collector_name, tls_fingerprint, observed_fingerprint, certificate_status: "unpinned"\|"pinned"\|"mismatch", device_id, device_hostname, device_pinned, match_note, enabled, poll_interval_s, created_at, updated_at, snapshot: {status: "ok"\|"error", error, serial_number, system_uuid, model, health, power_state, collected_at, collector_id} \| null}`. The password is never returned |
+| POST /bmc-targets | devices.manage | `{name, address, username, password, collector_id?, tls_fingerprint?, device_id?, enabled?, poll_interval_s?}` → 201 `{id}`. `address` is `host` or `host:port`; `tls_fingerprint` is the SHA-256 of the certificate (hex, colons allowed); `poll_interval_s` 30–3600, default 60 |
+| GET /bmc-targets/{id} | devices.read | target plus `data`: the last snapshot (system, bmc, components, events, firmware) |
+| PATCH /bmc-targets/{id} | devices.manage | same fields as create, all optional; `password` absent: kept. `collector_id` / `device_id` = the nil UUID unassigns / unlinks (the next snapshot matches by serial again); a `device_id` links by hand (`device_pinned`). Changing the address drops the snapshot |
+| DELETE /bmc-targets/{id} | devices.manage | 204 |
+| POST /bmc-targets/{id}/trust | devices.manage | `{fingerprint}`: pin the certificate the collector observed; 409 if it no longer matches `observed_fingerprint` |
+| GET /devices/{id}/hardware | devices.read | `{target}`: the BMC linked to the device with `data`, or `{target: null}` |
+
+Policy rule (in `rules` of a policy), applied only to devices with a
+linked BMC:
+`hardware: {min_health?: "warning" | "critical", kinds?: [kind], ignore?: [glob], iml?: bool, stale_after_s?: int, severity?}`
+with kinds `system`, `fan`, `temperature`, `power_supply`, `drive`,
+`storage_controller`, `volume`, `memory`, `processor` (empty: all). It
+also alerts when the BMC can't be polled or its data is older than
+`stale_after_s` (default 1800). Alerts carry `rule_type` `hardware`.
+
+### Collector API
+
+Served under `/collector/v1/` (not `/api/v1`). Every request except
+`enroll` is signed: headers `X-Collector-Id`, `X-Timestamp` (unix
+seconds, ±5 min) and `X-Signature` (base64 Ed25519, as for agent
+ingest requests in `shared/devicesig`: over the timestamp and the SHA-256
+of the body, or of the request path for GETs).
+
+| Method/Path | Body / Response |
+|---|---|
+| POST /collector/v1/enroll | `{token, hostname, machine_id, os, arch, version, pubkey, box_pubkey}` (base64 Ed25519 and X25519 keys) → 201 `{collector_id}`. 409 when `machine_id` is a CloudManager server's |
+| GET /collector/v1/targets | `{targets: [{id, name, address, username, password_box, tls_fingerprint, poll_interval_s}]}`: enabled targets assigned to this collector. `password_box` (sealed to `box_pubkey`) is empty until the certificate is pinned |
+| POST /collector/v1/snapshots | `{snapshots: [...]}` (max 50) → `{accepted}`. Only targets assigned to this collector are stored; strings are truncated and lists capped |
+
+401 means the collector was revoked or deleted.
 
 ## Scripts
 
@@ -804,7 +848,7 @@ back to DNS verification; moves within a cluster keep every URL.
 | Method/Path | Permission | Notes |
 |---|---|---|
 | GET /cloud/clusters | cloud.read | `{clusters: [...], dns01_available}`; each with `proxies: [{server_id, server_name, position, priority, status, error, caddy_version, applied_at, sync_at, vrrp_state, vrrp_state_at}]` (`vrrp_state`: `MASTER`, `BACKUP`, `FAULT`, `STOPPED` or null), `proxy_vip`, `vrrp_id`, `active_proxy_id`, `cert_storage: {endpoint, bucket, prefix, region}`, `cert_storage_keys_set`, and over all proxies `proxy_status` (`in_sync`, `pending`, `error`, `no_proxy`), `proxy_error`; `proxy_server_id`/`proxy_server_name`/`caddy_version`/`applied_at` describe the primary |
-| POST /cloud/clusters | cloud.manage | `{name, public_ip, base_domain, proxy_server_ids?: [...], proxy_vip?, cert_storage?: {endpoint, bucket, prefix?, region?}, cert_storage_access_key?, cert_storage_secret_key?, default_backup_policy_id?, acme_email?, acme_ca?, notes?}` → `201 {id}`; proxy servers (max 4, priority order; `proxy_server_id` alone still works) join the cluster. More than one proxy needs `proxy_vip` and `cert_storage`. Storage keys are write-only (both empty on update: kept). `acme_ca` empty = Let's Encrypt production (e.g. the staging directory for tests). 409 when the base domain is taken or a proxy serves another cluster |
+| POST /cloud/clusters | cloud.manage | `{name, public_ip, base_domain, proxy_server_ids?: [...], proxy_vip?, cert_storage?: {endpoint, bucket, prefix?, region?}, cert_storage_access_key?, cert_storage_secret_key?, default_backup_policy_id?, acme_email?, acme_ca?, host_firewall?, firewall_allow?: [ip or cidr], notes?}` → `201 {id}`; `host_firewall` installs the nftables host firewall on every member (see `docs/SEGMENTATION.md`), `firewall_allow` (max 50) are extra sources allowed to tenant ports besides the proxies and the VIP; proxy servers (max 4, priority order; `proxy_server_id` alone still works) join the cluster. More than one proxy needs `proxy_vip` and `cert_storage`. Storage keys are write-only (both empty on update: kept). `acme_ca` empty = Let's Encrypt production (e.g. the staging directory for tests). 409 when the base domain is taken or a proxy serves another cluster |
 | GET /cloud/clusters/{id} | cloud.read | `{cluster, servers, domains, dns01_available}`; `domains` lists every host name on the cluster's servers with `tenant_id`, `tenant_name`, `server_id`, `server_name` |
 | GET /cloud/clusters/{id}/tasks | cloud.read | `{tasks}`: `proxy_sync`, `proxy_remove` and `reconfigure` tasks on the cluster's servers, newest first (max 200) |
 | PATCH /cloud/clusters/{id} | cloud.manage | same body as create; proxies left out of `proxy_server_ids` get `proxy_remove` |
@@ -812,7 +856,7 @@ back to DNS verification; moves within a cluster keep every URL.
 | POST /cloud/clusters/{id}/sync | cloud.manage | push the proxy config again → `202 {task_ids}` |
 | POST /cloud/clusters/{id}/servers | cloud.manage | `{server_id, private_address?}`: add a server (moving it out of another cluster), or set a member's private address (omitted: kept, `""`: use its public host). 409 when the server is a proxy of another cluster or its device is decommissioned |
 | DELETE /cloud/clusters/{id}/servers/{serverId} | cloud.manage | take a server out of the cluster; its tenants lose their generated host names. 409 for the cluster's proxy servers (take it off the proxies first) |
-| PATCH /cloud/servers/{id} | cloud.manage | also `{cluster_id, private_address}` (absent: unchanged; `""`: leave the cluster / use `public_host`) |
+| PATCH /cloud/servers/{id} | cloud.manage | also `{cluster_id, private_address}` (absent: unchanged; `""`: leave the cluster / use `public_host`). Tenant ports are published on the private address. Servers carry `firewall_status` (`off`, `pending`, `in_sync`, `error`), `firewall_error`, `firewall_applied_at` |
 | GET /cloud/tenants/{id}/domains | cloud.read | `{domains: [{id, hostname, url, port_key, kind, validation, status, dns: [{name, type, value, note}], last_error, ...}], cluster, dns01_available}`; `status` is `pending_dns`, `verified` (in the proxy's next config) or `active` |
 | POST /cloud/tenants/{id}/domains | cloud.manage | `{hostname, port_key?, validation?: http01\|dns01}` → `201` domain with the DNS records the customer must create; 409 when the name is in use (by any tenant) or the server isn't in a cluster |
 | POST /cloud/tenants/{id}/domains/{domainId}/verify | cloud.manage | check the DNS now |
