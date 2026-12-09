@@ -130,6 +130,16 @@ export function CloudClusterDetailPage() {
               }
             />
             <Meta
+              label="Segmentation"
+              value={
+                <Link to={`/cloud/clusters/${c.id}/segmentation`}>
+                  {c.network_plan
+                    ? `DMZ VLAN ${c.network_plan.dmz.vlan} · backend VLAN ${c.network_plan.backend.vlan}`
+                    : "Set up…"}
+                </Link>
+              }
+            />
+            <Meta
               label="Backup policy (new tenants)"
               value={c.default_backup_policy_id ? (policy?.name ?? "…") : "Global default"}
             />

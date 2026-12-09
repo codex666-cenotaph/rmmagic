@@ -285,6 +285,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PATCH", Pattern: "/api/v1/cloud/clusters/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateCloudCluster},
 		{Method: "DELETE", Pattern: "/api/v1/cloud/clusters/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteCloudCluster},
 		{Method: "POST", Pattern: "/api/v1/cloud/clusters/{id}/sync", Perm: auth.PermCloudManage, Handler: s.handleSyncCloudCluster},
+		{Method: "POST", Pattern: "/api/v1/cloud/clusters/{id}/segmentation/check", Perm: auth.PermCloudRead, Handler: s.handleCheckCloudSegmentation},
+		{Method: "POST", Pattern: "/api/v1/cloud/clusters/{id}/segmentation", Perm: auth.PermCloudManage, Handler: s.handleApplyCloudSegmentation},
 		{Method: "GET", Pattern: "/api/v1/cloud/clusters/{id}/tasks", Perm: auth.PermCloudRead, Handler: s.handleListCloudClusterTasks},
 		{Method: "POST", Pattern: "/api/v1/cloud/clusters/{id}/servers", Perm: auth.PermCloudManage, Handler: s.handleAddCloudClusterServer},
 		{Method: "DELETE", Pattern: "/api/v1/cloud/clusters/{id}/servers/{serverId}", Perm: auth.PermCloudManage, Handler: s.handleRemoveCloudClusterServer},

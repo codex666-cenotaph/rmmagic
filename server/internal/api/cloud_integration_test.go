@@ -657,6 +657,60 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	waitFor("firewall off", func() bool {
 		return alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)["firewall_status"] == "off"
 	})
+
+	// --- segmentation wizard: check, then apply addresses in one go ---
+	segPlan := obj{"environment": "physical",
+		"dmz":     obj{"vlan": 20, "cidr": "10.9.9.0/24", "gateway": "10.9.9.1"},
+		"backend": obj{"vlan": 30, "cidr": "10.30.0.0/24", "gateway": "10.30.0.1"},
+		"backup":  obj{"vlan": 40, "cidr": "10.40.0.0/24"}}
+	segURL := "/api/v1/cloud/clusters/" + clusterID + "/segmentation"
+	alpha.post(t, segURL+"/check", obj{"plan": obj{"environment": "moon"}}, 400)
+	beta.post(t, segURL+"/check", obj{"plan": segPlan}, 404)
+	chk := alpha.post(t, segURL+"/check", obj{"plan": segPlan, "addresses": obj{serverID: "10.30.0.11"}}, 200)
+	if b, _ := json.Marshal(chk["check"]); !strings.Contains(string(b), "not a host address in the DMZ") ||
+		!strings.Contains(string(b), "hasn't reported") {
+		t.Fatalf("check of a proxy in the backend: %s", b)
+	}
+	// The agent reports the DMZ address on bond0.
+	devUUID := uuid.MustParse(deviceID)
+	if err := appStore.WithTenant(ctx, mustTenantOf(t, alpha), func(tx pgx.Tx) error {
+		return store.UpsertHardware(ctx, tx, mustTenantOf(t, alpha), devUUID, store.Hardware{Hostname: "dl360-01",
+			NICs: []store.HardwareNIC{{Name: "bond0", IPs: []string{"10.9.9.11/24"}}}}, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	apply := obj{"plan": segPlan, "addresses": obj{serverID: "10.9.9.11"}, "proxy_vip": "10.9.9.250", "host_firewall": false}
+	chk = alpha.post(t, segURL+"/check", apply, 200)
+	if b, _ := json.Marshal(chk["check"]); strings.Contains(string(b), `"error"`) ||
+		!strings.Contains(string(b), `"address_nic":"bond0"`) || !strings.Contains(string(b), "is a proxy but still hosts") {
+		t.Fatalf("check with inventory: %s", b)
+	}
+	// Warnings (tenants on the proxy) must be acknowledged; nothing changes.
+	alpha.post(t, segURL, apply, 422)
+	beta.post(t, segURL, apply, 404)
+	if s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200); s["private_address"] != "" {
+		t.Fatalf("refused apply changed the server: %v", s["private_address"])
+	}
+	apply["acknowledge_warnings"] = true
+	if r := alpha.post(t, segURL, apply, 200); r["applied"] != true {
+		t.Fatalf("apply: %v", r)
+	}
+	cmd, spec = nextCommand("proxy_sync after the segmentation apply")
+	if cfg, _ := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_CONFIG_B64"]); !strings.Contains(string(cfg), `"dial": "10.9.9.11:8100"`) {
+		t.Fatalf("proxy not routed to the applied address:\n%s", cfg)
+	}
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
+	if s := alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200); s["private_address"] != "10.9.9.11" {
+		t.Fatalf("private address after apply: %v", s["private_address"])
+	}
+	cl := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any)
+	if np, _ := cl["network_plan"].(map[string]any); np == nil || np["environment"] != "physical" ||
+		np["data_ports"] == nil || cl["proxy_vip"] != "10.9.9.250" {
+		t.Fatalf("stored plan: %v", cl["network_plan"])
+	}
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": ""}, 200)
+	cmd, spec = nextCommand("proxy_sync after clearing the address")
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
 	// Back to a single proxy without a VIP: keepalived goes.
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, base, 200)
 	cmd, spec = nextCommand("proxy_sync without a floating IP")

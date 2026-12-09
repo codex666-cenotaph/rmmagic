@@ -2563,6 +2563,8 @@ export interface CloudCluster {
   host_firewall: boolean;
   /** Extra sources (IPs/CIDRs) allowed to reach tenant ports. */
   firewall_allow: string[];
+  /** The segmentation wizard's saved plan (null: none). */
+  network_plan: NetworkPlan | null;
   server_count: number;
   proxy_status: CloudProxyStatus;
   proxy_error: string | null;
@@ -2654,6 +2656,87 @@ export const deleteCloudCluster = (id: string) =>
   request<{ ok: true }>("DELETE", `/cloud/clusters/${id}`);
 export const syncCloudCluster = (id: string) =>
   request<{ task_ids: string[] }>("POST", `/cloud/clusters/${id}/sync`, {});
+
+// ---- Segmentation wizard ----
+
+export interface NetworkSegment {
+  vlan: number;
+  cidr: string;
+  /** The firewall's address in the segment. */
+  gateway?: string;
+}
+
+export interface NetworkPlanServer {
+  backup_address?: string;
+  /** Incus instance name (lab). */
+  instance?: string;
+}
+
+/** A cluster's network plan: VLANs and subnets, and how servers attach. */
+export interface NetworkPlan {
+  environment: "incus" | "physical";
+  dmz: NetworkSegment;
+  backend: NetworkSegment;
+  backup?: NetworkSegment | null;
+  mgmt?: NetworkSegment | null;
+  dns?: string[];
+  incus_parent?: string;
+  data_ports?: string[];
+  backup_ports?: string[];
+  backup_target?: string;
+  rmm_address?: string;
+  /** Keyed by server id. */
+  servers?: Record<string, NetworkPlanServer>;
+}
+
+export interface SegmentationIssue {
+  level: "error" | "warning";
+  server_id?: string;
+  field?: string;
+  message: string;
+}
+
+export interface SegmentationServerStatus {
+  server_id: string;
+  /** NIC carrying the proposed address ("" = not on the server). */
+  address_nic: string;
+  backup_address_nic: string;
+  no_inventory: boolean;
+  /** Plan segments the server has an address in: dmz, backend, backup, mgmt. */
+  segments: string[];
+}
+
+export interface SegmentationCheck {
+  issues: SegmentationIssue[];
+  servers: SegmentationServerStatus[];
+}
+
+export interface SegmentationBody {
+  plan: NetworkPlan;
+  /** Private address per member (DMZ for proxies, backend for nodes). */
+  addresses: Record<string, string>;
+  proxy_vip?: string;
+  host_firewall?: boolean;
+  firewall_allow?: string[];
+  acknowledge_warnings?: boolean;
+}
+
+export interface SegmentationResult {
+  plan: NetworkPlan;
+  check: SegmentationCheck;
+  applied: boolean;
+  error?: string;
+}
+
+/** Dry run: the plan, normalised, and what the check finds. */
+export const checkCloudSegmentation = (id: string, body: SegmentationBody) =>
+  request<SegmentationResult>("POST", `/cloud/clusters/${id}/segmentation/check`, body);
+/**
+ * Store the plan and apply addresses, floating IP and host firewall. A 422
+ * ApiError carries the SegmentationResult (errors, or unacknowledged warnings).
+ */
+export const applyCloudSegmentation = (id: string, body: SegmentationBody) =>
+  request<SegmentationResult>("POST", `/cloud/clusters/${id}/segmentation`, body);
 
 export const listCloudTenantDomains = (id: string) =>
   request<{ domains: CloudDomain[]; cluster: CloudCluster | null; dns01_available: boolean }>(

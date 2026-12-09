@@ -9,6 +9,32 @@ itself does to keep traffic inside them.
 A diagram of both environments is in the artifact *Cluster network
 segmentation* (lab with Incus, production with HP DL380).
 
+## The wizard
+
+**CloudManager › Clusters › (cluster) › Segmentation** walks through the
+setup:
+
+1. **Network**: physical servers or Incus lab, the VLAN and subnet of each
+   segment, bond ports or the Incus trunk NIC.
+2. **Servers**: an address per server (proxies in the DMZ, nodes in the
+   backend and backup segments) and the floating IP; *Suggest addresses*
+   fills them in. Each change is checked against the plan and against the
+   network interfaces the agents report.
+3. **Configure**: generated switch port plan, edge firewall rules with the
+   real addresses, netplan per server (LACP bonds, or for Incus VMs NICs
+   with fixed MAC addresses so netplan can match them) and the `incus
+   config device add` commands. *Download all* saves it as Markdown.
+4. **Verify**: after configuring the network, *Refresh from agents* and
+   check that every address is found on the right server, and that no
+   server still has a leg in a segment its role doesn't belong to (e.g. a
+   node with a DMZ address).
+5. **Apply**: saves the plan, sets each server's private address and the
+   floating IP, and turns on the host firewall. Warnings (an address not
+   on its server yet) must be acknowledged; the proxy can't reach a
+   server's tenants until its address exists.
+
+The plan is stored on the cluster, so the wizard opens with it next time.
+
 ## Segments
 
 | Segment | Example | Who is in it |

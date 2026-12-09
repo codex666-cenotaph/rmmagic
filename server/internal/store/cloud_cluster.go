@@ -36,9 +36,11 @@ type CloudCluster struct {
 	// FirewallAllow are extra sources (IPs/CIDRs) let to tenant ports.
 	HostFirewall  bool
 	FirewallAllow []string
-	ServerCount   int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// NetworkPlan: the segmentation wizard's plan (JSON, {} = none).
+	NetworkPlan json.RawMessage
+	ServerCount int
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	// Proxies in order (primary first), loaded with the cluster.
 	Proxies []CloudClusterProxy
 }
@@ -93,7 +95,7 @@ type CloudClusterProxy struct {
 const cloudClusterSelect = `
 	SELECT cl.id, cl.name, cl.public_ip, cl.base_domain, cl.proxy_vip, cl.vrrp_id, cl.cert_storage,
 	       cl.cert_storage_sealed, cl.default_backup_policy_id, cl.acme_email, cl.acme_ca, cl.notes,
-	       cl.vrrp_secret_sealed, cl.host_firewall, cl.firewall_allow,
+	       cl.vrrp_secret_sealed, cl.host_firewall, cl.firewall_allow, cl.network_plan,
 	       (SELECT count(*) FROM cloud_servers s WHERE s.cluster_id = cl.id),
 	       cl.created_at, cl.updated_at
 	FROM cloud_clusters cl`
@@ -104,7 +106,7 @@ func scanCloudCluster(row pgx.Row) (CloudCluster, error) {
 	var storage []byte
 	err := row.Scan(&c.ID, &c.Name, &c.PublicIP, &c.BaseDomain, &c.ProxyVIP, &vrrp, &storage,
 		&c.CertStorageSealed, &c.DefaultBackupPolicyID, &c.ACMEEmail, &c.ACMECA, &c.Notes,
-		&c.VRRPSecretSealed, &c.HostFirewall, &c.FirewallAllow,
+		&c.VRRPSecretSealed, &c.HostFirewall, &c.FirewallAllow, &c.NetworkPlan,
 		&c.ServerCount, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -682,4 +684,16 @@ func nonNilStrings(s []string) []string {
 func SetCloudClusterVRRPSecret(ctx context.Context, tx pgx.Tx, id uuid.UUID, sealed []byte) error {
 	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET vrrp_secret_sealed = $2 WHERE id = $1`, id, sealed)
 	return err
+}
+
+// SetCloudClusterNetworkPlan stores the segmentation wizard's plan.
+func SetCloudClusterNetworkPlan(ctx context.Context, tx pgx.Tx, id uuid.UUID, plan []byte) error {
+	tag, err := tx.Exec(ctx, `UPDATE cloud_clusters SET network_plan = $2, updated_at = now() WHERE id = $1`, id, plan)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

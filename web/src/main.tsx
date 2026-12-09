@@ -37,6 +37,7 @@ import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
 import { CloudServersPage } from "./pages/cloud/CloudServersPage";
 import { CloudClustersPage } from "./pages/cloud/CloudClustersPage";
 import { CloudClusterDetailPage } from "./pages/cloud/CloudClusterDetailPage";
+import { CloudSegmentationWizard } from "./pages/cloud/CloudSegmentationWizard";
 import { CloudServerDetailPage } from "./pages/cloud/CloudServerDetailPage";
 import { CloudTenantsPage } from "./pages/cloud/CloudTenantsPage";
 import { CloudMigrationsPage } from "./pages/cloud/CloudMigrationsPage";
@@ -103,6 +104,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/cloud/servers/:id" element={<CloudServerDetailPage />} />
               <Route path="/cloud/clusters" element={<CloudClustersPage />} />
               <Route path="/cloud/clusters/:id" element={<CloudClusterDetailPage />} />
+              <Route path="/cloud/clusters/:id/segmentation" element={<CloudSegmentationWizard />} />
               <Route path="/cloud/tenants" element={<CloudTenantsPage />} />
               <Route path="/cloud/migrations" element={<CloudMigrationsPage />} />
               <Route path="/cloud/templates" element={<CloudTemplatesPage />} />

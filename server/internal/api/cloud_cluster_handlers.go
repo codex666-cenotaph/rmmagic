@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -64,7 +65,9 @@ type cloudClusterJSON struct {
 	// and firewall_allow reach tenant ports.
 	HostFirewall  bool     `json:"host_firewall"`
 	FirewallAllow []string `json:"firewall_allow"`
-	ServerCount   int      `json:"server_count"`
+	// Segmentation wizard's plan (null: none saved).
+	NetworkPlan json.RawMessage `json:"network_plan"`
+	ServerCount int             `json:"server_count"`
 	// in_sync: every proxy runs the current config; pending: a new one is
 	// on its way; error: a proxy's last sync failed; no_proxy: none set.
 	ProxyStatus string  `json:"proxy_status"`
@@ -114,6 +117,11 @@ func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
 		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: "no_proxy",
 		HostFirewall: c.HostFirewall, FirewallAllow: nonNilStrs(c.FirewallAllow),
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+	if p := strings.TrimSpace(string(c.NetworkPlan)); p != "" && p != "{}" && p != "null" {
+		out.NetworkPlan = c.NetworkPlan
+	} else {
+		out.NetworkPlan = json.RawMessage("null")
 	}
 	rank := map[string]int{"in_sync": 0, "pending": 1, "error": 2}
 	for i, n := range c.Proxies {
