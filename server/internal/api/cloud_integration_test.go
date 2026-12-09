@@ -621,6 +621,9 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	}
 	// Saving without keys keeps them: same config, nothing to push.
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage}), 200)
+	// Proxies face the internet: no new tenants on them.
+	alpha.req(t, "POST", "/api/v1/cloud/tenants", obj{"name": "onproxy", "display_name": "On proxy",
+		"admin_email": "a@example.test", "admin_password": "onproxy-admin-pass", "server_id": serverID}, 409)
 	// Host firewall: only the proxies, the VIP and the allowed networks
 	// reach tenant ports; VRRP only from peer proxies.
 	fw := func(on bool, allow []string) obj {

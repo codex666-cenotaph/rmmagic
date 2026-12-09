@@ -401,6 +401,26 @@ func TestMigrationScriptsRefuseBadInput(t *testing.T) {
 	}
 }
 
+func TestMigrationKeyFrom(t *testing.T) {
+	c1, c2 := uuid.New(), uuid.New()
+	src := store.CloudServer{ClusterID: &c1, PrivateAddress: "10.30.0.13", PublicHost: "192.0.2.13"}
+	if got := MigrationKeyFrom(src, store.CloudServer{ClusterID: &c1}); got != "10.30.0.13,192.0.2.13" {
+		t.Errorf("same cluster: %q", got)
+	}
+	if got := MigrationKeyFrom(src, store.CloudServer{ClusterID: &c2}); got != "" {
+		t.Errorf("other cluster: %q", got)
+	}
+	if got := MigrationKeyFrom(store.CloudServer{ClusterID: &c1, PublicHost: "n1.lan"}, store.CloudServer{ClusterID: &c1}); got != "" {
+		t.Errorf("no IPs: %q", got)
+	}
+	out, err := runScript(t, ActionMigratePrepare, map[string]string{"NAME": "acme", "DATA_PATH": filepath.Join(t.TempDir(), "acme"),
+		"MIGRATION_ID": "0b6e2f3a-1111-4222-8333-944445555666", "AUTH_KEY": "ssh-ed25519 AAAA",
+		"SOURCE_FROM": "10.0.0.1\" evil"})
+	if err == nil || !strings.Contains(out, "bad source address list") {
+		t.Fatalf("bad SOURCE_FROM accepted:\n%s", out)
+	}
+}
+
 // Clean up removes orphan stacks and partial copies of ended migrations,
 // and keeps tenants, in-flight copies and anything that isn't ours.
 func TestCleanupScript(t *testing.T) {

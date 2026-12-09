@@ -196,6 +196,9 @@ func (s *Server) createCloudMigrations(w http.ResponseWriter, r *http.Request, p
 		if dst.DeviceStatus != "active" {
 			return errCloudConflict{"the target server is decommissioned"}
 		}
+		if err := refuseProxyServer(ctx, tx, dst); err != nil {
+			return err
+		}
 		if err := store.LockCloudServer(ctx, tx, dst.ID); err != nil {
 			return err
 		}

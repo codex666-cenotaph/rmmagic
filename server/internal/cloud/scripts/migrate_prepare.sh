@@ -2,7 +2,8 @@
 #  - the target folder must be new (or a leftover of this same migration)
 #  - rsync + sshd present, root key login possible
 #  - a one-off SSH key is authorized for root with a forced command that
-#    only allows "rsync --server" receiving into the target folder
+#    only allows "rsync --server" receiving into the target folder (and,
+#    within a cluster, only from the source's addresses: SOURCE_FROM)
 #  - the stack's images are pulled now so the cutover doesn't wait for them
 #  - optionally: the tenant's backup destination is checked from here
 # Reports the host key and sshd port the source needs.
@@ -20,6 +21,8 @@ safe_tenant_path "$P" "$NAME"
 case "$ID" in *[!0-9a-f-]*|"") die "bad migration id" ;; esac
 case "$KEY" in "ssh-ed25519 "*) ;; *) die "bad transfer key" ;; esac
 case "$KEY" in *[!A-Za-z0-9+/=\ -]*) die "bad transfer key" ;; esac
+FROM=$(param SOURCE_FROM)
+case "$FROM" in *[!0-9a-fA-F.:,]*) die "bad source address list" ;; esac
 
 MARK="$P/.rmmagic-migration"
 CP=$P
@@ -119,7 +122,14 @@ mkdir -p /root/.ssh
 chmod 700 /root/.ssh
 touch /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
-printf 'restrict,command="%s" %s rmmagic-migrate-%s\n' "$W" "$KEY" "$ID" >>/root/.ssh/authorized_keys
+# Within a cluster the key only works from the source's addresses (and
+# from here, for the login test below).
+OPTS="restrict"
+if [ -n "$FROM" ]; then
+	OPTS="from=\"$FROM,127.0.0.1,::1\",restrict"
+	check key_from ok "Transfer key" "accepted only from $FROM"
+fi
+printf '%s,command="%s" %s rmmagic-migrate-%s\n' "$OPTS" "$W" "$KEY" "$ID" >>/root/.ssh/authorized_keys
 grep -q "rmmagic-migrate-$ID" /root/.ssh/authorized_keys 2>/dev/null ||
 	fatal key_login "Transfer key" "could not write /root/.ssh/authorized_keys on this server (read-only or sandboxed agent?)"
 

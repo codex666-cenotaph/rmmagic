@@ -1212,6 +1212,9 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
+		if err := refuseProxyServer(ctx, tx, cs); err != nil {
+			return err
+		}
 		if err := cloud.EnsureBuiltinTemplates(ctx, tx, p.TenantID); err != nil {
 			return err
 		}
@@ -1572,4 +1575,16 @@ func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// refuseProxyServer keeps tenants off cluster proxy servers: a proxy faces
+// the internet (DMZ), so tenant data and the backend network stay on
+// other servers. Tenants already on a proxy keep running.
+func refuseProxyServer(ctx context.Context, tx pgx.Tx, cs store.CloudServer) error {
+	if _, err := store.GetCloudProxyOf(ctx, tx, cs.ID); err == nil {
+		return errCloudConflict{cs.Name + " is a cluster proxy; proxies face the internet and don't host tenants (pick another server)"}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
 }

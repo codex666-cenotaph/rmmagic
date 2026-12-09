@@ -220,6 +220,9 @@ func startStage(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.
 			"NAME": m.TargetName, "DATA_PATH": m.TargetPath, "MIGRATION_ID": m.ID.String(),
 			"AUTH_KEY": m.SSHPublicKey,
 		}
+		if from := MigrationKeyFrom(src, dst); from != "" {
+			params["SOURCE_FROM"] = from
+		}
 		// Pre-pull the images the tenant runs (pinned), not its template's.
 		if m.CloudTenantID != nil {
 			if src, err := store.GetCloudTenant(ctx, tx, *m.CloudTenantID); err == nil {
@@ -912,4 +915,27 @@ func AbortMigrationStep(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenant
 		return nil, err
 	}
 	return ApplyResult(ctx, tx, box, tenantID, t.CommandID)
+}
+
+// MigrationKeyFrom is the from= restriction of a move's one-off transfer
+// key: within a cluster, the source's private and public addresses (when
+// they are IPs), so the key works from the source only, not from any host
+// that can reach the target's sshd while the move runs. "" between
+// clusters or outside one, where the source's address as the target sees
+// it (NAT) isn't known; the key is still forced to rsync into the one
+// folder and revoked when the move ends.
+func MigrationKeyFrom(src, dst store.CloudServer) string {
+	if src.ClusterID == nil || dst.ClusterID == nil || *src.ClusterID != *dst.ClusterID {
+		return ""
+	}
+	var out []string
+	for _, a := range []string{src.PrivateAddress, src.PublicHost} {
+		if ip := net.ParseIP(strings.TrimSpace(a)); ip != nil && !slices.Contains(out, ip.String()) {
+			out = append(out, ip.String())
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, ",")
 }
