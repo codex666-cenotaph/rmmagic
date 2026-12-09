@@ -354,7 +354,9 @@ export function HardwarePage() {
 
 function CollectorInstall({ token, onClose }: { token: string; onClose: () => void }) {
   const server = window.location.origin;
-  const enroll = `sudo rmmcollector enroll --server ${server} --token ${token}`;
+  const install =
+    `curl -fsSL ${server}/install/install-collector.sh \\\n` +
+    `  | sudo RMM_ENROLL_TOKEN=${token} bash -s -- --server ${server}`;
   return (
     <Modal title="Collector enrollment token created" onClose={onClose}>
       <div className="warning">This is the only time the token will be shown. It enrolls a collector, never a device.</div>
@@ -363,13 +365,16 @@ function CollectorInstall({ token, onClose }: { token: string; onClose: () => vo
         <CopyButton text={token} label="Copy token" />
       </div>
       <p className="modal-step">
-        On a dedicated host in the management network (not a monitored server), install the rmmcollector package
-        (.deb or .rpm from the release), then:
+        On a dedicated Linux host in the management network (not a monitored server or a cloud server), run:
       </p>
       <div className="cmd-block">
-        <pre>{`${enroll}\nsudo systemctl enable --now rmmcollector`}</pre>
-        <CopyButton text={`${enroll} && sudo systemctl enable --now rmmcollector`} label="Copy" />
+        <pre>{install}</pre>
+        <CopyButton text={install} label="Copy" />
       </div>
+      <p className="hint">
+        It downloads rmmcollector from this server, checks its checksum, creates the rmmcollector service user and
+        systemd unit, enrolls with the token and starts the service. Running it again upgrades the collector.
+      </p>
       <p className="muted">
         The collector runs as the unprivileged rmmcollector user and only needs outbound HTTPS to this server and to
         the iLOs.

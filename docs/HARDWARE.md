@@ -67,15 +67,29 @@ Note the iLO's certificate fingerprint: *Security › SSL Certificate*
 ### 2. Install the collector
 
 In the RMM: **Endpoints › Hardware › Add collector**. Pick a site; you
-get a one-time collector enrollment token and the commands:
+get a one-time collector enrollment token and the install command:
 
 ```bash
-sudo apt install ./rmmcollector_<version>_amd64.deb      # or: dnf install ./rmmcollector-<version>.x86_64.rpm
+curl -fsSL https://rmm.example.com/install/install-collector.sh \
+  | sudo RMM_ENROLL_TOKEN=rmme_... bash -s -- --server https://rmm.example.com
+```
+
+The RMM server publishes the installer, the collector binaries (amd64,
+arm64), their checksums and the systemd unit under `/install/`. The
+script verifies the download, installs `/usr/bin/rmmcollector`, creates
+the service user and unit, enrolls and starts the service. Running it
+again upgrades the binary and keeps the identity.
+
+The release also publishes `.deb` and `.rpm` packages
+(`rmmcollector_<version>_amd64.deb`, ...). With a package, enroll and
+start by hand:
+
+```bash
 sudo rmmcollector enroll --server https://rmm.example.com --token rmme_...
 sudo systemctl enable --now rmmcollector
 ```
 
-The package creates the `rmmcollector` system user and the state
+Either way, you get the `rmmcollector` system user and the state
 directory `/var/lib/rmmcollector` (mode 0700). `enroll` writes the
 identity (`identity.json`, mode 0600, owned by `rmmcollector`); its
 private keys never leave the host. Collector tokens can't enroll agents

@@ -29,6 +29,10 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
+      # The web image also builds rmmcollector (served at /install/).
+      args:
+        AGENT_VERSION: ${AGENT_VERSION:-0.0.0-dev}
+        AGENT_COMMIT: ${AGENT_COMMIT:-unknown}
 
 secrets:
   # deploy.sh writes the Azure client secret to a private temp file and

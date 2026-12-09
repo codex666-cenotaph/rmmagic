@@ -107,8 +107,9 @@ separate, unprivileged program on a host in the management network that
 only connects out to the RMM. iLO certificates are pinned and passwords
 are only ever sent sealed to the assigned collector. BMCs are linked to
 agent devices by serial number; add a `hardware` rule to a policy to
-alert. Packages are published with each release (`rmmcollector_*.deb` /
-`.rpm`). See `docs/HARDWARE.md`.
+alert. Install it with the one-line command shown under Hardware › Add
+collector (served from `/install/install-collector.sh`); `.deb` / `.rpm`
+packages are published with each release. See `docs/HARDWARE.md`.
 
 ## CloudManager
 
