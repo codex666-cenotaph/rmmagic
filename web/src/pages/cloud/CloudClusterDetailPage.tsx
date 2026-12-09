@@ -17,13 +17,14 @@ import {
 import { EditIcon, EyeIcon, RedoIcon, TrashIcon } from "../../components/icons";
 import { ClusterFormModal, ProxyStatusBadge } from "./CloudClustersPage";
 import { Meta, ServerMetrics, TaskOutputDialog } from "./CloudServerDetailPage";
+import { ClusterMap } from "./ClusterMap";
 import { DomainStatusBadge } from "./TenantDomains";
 import { ACTION_LABEL, fmtGB, ServerStatusBadge, TaskStatusBadge } from "./common";
 
 const LE_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
-type Tab = "servers" | "domains" | "proxy" | "log";
-const TAB_LABEL: Record<Tab, string> = { servers: "Servers", domains: "Host names", proxy: "Proxy", log: "Log" };
+type Tab = "overview" | "servers" | "domains" | "proxy" | "log";
+const TAB_LABEL: Record<Tab, string> = { overview: "Overview", servers: "Servers", domains: "Host names", proxy: "Proxy", log: "Log" };
 
 function caLabel(ca: string) {
   if (!ca) return "Let's Encrypt";
@@ -38,7 +39,7 @@ export function CloudClusterDetailPage() {
   const canManage = can("cloud.manage");
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>("servers");
+  const [tab, setTab] = useState<Tab>("overview");
   const [editing, setEditing] = useState(false);
 
   const detail = useQuery({
@@ -243,6 +244,7 @@ export function CloudClusterDetailPage() {
         ))}
       </div>
 
+      {tab === "overview" && <ClusterMap cluster={c} servers={servers} domains={domains} />}
       {tab === "servers" && <ClusterServers cluster={c} servers={servers} canManage={canManage} onChanged={invalidate} />}
       {tab === "domains" && <ClusterDomains cluster={c} domains={domains} />}
       {tab === "proxy" && <ClusterProxy cluster={c} servers={servers} />}

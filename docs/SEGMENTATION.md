@@ -155,3 +155,18 @@ into one folder; it is removed when the move ends.
 The RMM server never gets a route into the OOB network. A separate
 **rmmcollector** host there polls the iLOs read-only and only talks
 outbound to the RMM. See [HARDWARE.md](HARDWARE.md).
+
+## Cluster overview
+
+The cluster page opens on **Overview**: a schematic of the cluster as
+configured. Left to right it shows the internet (base domain, host
+names), the edge (public IP and where ports 80/443 are forwarded), the
+proxies in the DMZ (floating IP, which proxy holds it, VRRP standbys),
+and the backend hosts with their tenants. The DMZ and backend show their
+VLAN and subnet once the segmentation wizard has saved a plan.
+
+Hosts with more than six tenants show them as groups (by template);
+choose **By status** or **Every tenant** above the drawing to change
+that. A group's bar shows running / busy / error / stopped. Click a group
+to open it (errors are listed first), a server to go to its page, or a
+tenant to open it.
