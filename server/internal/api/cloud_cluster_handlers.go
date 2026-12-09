@@ -22,11 +22,20 @@ import (
 // Encrypt certificates. Tenant host names: generated ones under the
 // cluster's base domain, and the customers' own (custom domains).
 
-// reconcileProxiesInTx brings generated host names and the proxies'
-// configs up to date (see cloud.ReconcileProxies).
+// reconcileProxiesInTx brings generated host names, the proxies' configs
+// and the servers' host firewalls up to date (see cloud.ReconcileProxies,
+// cloud.ReconcileFirewalls).
 func (s *Server) reconcileProxiesInTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID,
 	clusterID *uuid.UUID, force bool, by *uuid.UUID) ([]cloud.Task, error) {
-	return cloud.ReconcileProxies(ctx, tx, s.Box, tenantID, clusterID, force, by)
+	out, err := cloud.ReconcileProxies(ctx, tx, s.Box, tenantID, clusterID, force, by)
+	if err != nil {
+		return nil, err
+	}
+	more, err := cloud.ReconcileFirewalls(ctx, tx, tenantID, by)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, more...), nil
 }
 
 // --- clusters ---
@@ -51,7 +60,11 @@ type cloudClusterJSON struct {
 	ACMEEmail             string            `json:"acme_email"`
 	ACMECA                string            `json:"acme_ca"`
 	Notes                 string            `json:"notes"`
-	ServerCount           int               `json:"server_count"`
+	// Host firewall on the cluster's servers: only the proxies, the VIP
+	// and firewall_allow reach tenant ports.
+	HostFirewall  bool     `json:"host_firewall"`
+	FirewallAllow []string `json:"firewall_allow"`
+	ServerCount   int      `json:"server_count"`
 	// in_sync: every proxy runs the current config; pending: a new one is
 	// on its way; error: a proxy's last sync failed; no_proxy: none set.
 	ProxyStatus string  `json:"proxy_status"`
@@ -99,6 +112,7 @@ func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
 		CertStorage: c.CertStorage, CertStorageKeysSet: len(c.CertStorageSealed) > 0,
 		DefaultBackupPolicyID: c.DefaultBackupPolicyID, ACMEEmail: c.ACMEEmail, ACMECA: c.ACMECA,
 		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: "no_proxy",
+		HostFirewall: c.HostFirewall, FirewallAllow: nonNilStrs(c.FirewallAllow),
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	rank := map[string]int{"in_sync": 0, "pending": 1, "error": 2}
@@ -149,6 +163,9 @@ type cloudClusterReq struct {
 	ACMEEmail             string     `json:"acme_email"`
 	ACMECA                string     `json:"acme_ca"`
 	Notes                 string     `json:"notes"`
+	// Absent: unchanged (off for a new cluster).
+	HostFirewall  *bool     `json:"host_firewall"`
+	FirewallAllow *[]string `json:"firewall_allow"`
 
 	proxies []uuid.UUID
 }
@@ -205,6 +222,13 @@ func (req *cloudClusterReq) validate(ctx context.Context, tx pgx.Tx) error {
 	} else {
 		req.CertStorage = store.CertStorage{}
 	}
+	if req.FirewallAllow != nil {
+		allow, err := cloud.NormalizeFirewallAllow(*req.FirewallAllow)
+		if err != nil {
+			return errBadRequest{"firewall_allow: " + err.Error()}
+		}
+		req.FirewallAllow = &allow
+	}
 	if (req.CertStorageAccessKey == "") != (req.CertStorageSecretKey == "") {
 		return errBadRequest{"give both the access key and the secret key of the certificate storage"}
 	}
@@ -254,6 +278,15 @@ func (s *Server) applyClusterReq(ctx context.Context, tx pgx.Tx, tenantID, id uu
 	in := store.CloudClusterInput{Name: req.Name, PublicIP: req.PublicIP, BaseDomain: req.BaseDomain,
 		ProxyVIP: req.ProxyVIP, CertStorage: req.CertStorage, DefaultBackupPolicyID: req.DefaultBackupPolicyID,
 		ACMEEmail: req.ACMEEmail, ACMECA: req.ACMECA, Notes: req.Notes}
+	if prev != nil {
+		in.HostFirewall, in.FirewallAllow = prev.HostFirewall, prev.FirewallAllow
+	}
+	if req.HostFirewall != nil {
+		in.HostFirewall = *req.HostFirewall
+	}
+	if req.FirewallAllow != nil {
+		in.FirewallAllow = *req.FirewallAllow
+	}
 	if req.ProxyVIP != "" {
 		if prev != nil && prev.VRRPID != nil {
 			in.VRRPID = prev.VRRPID
@@ -1080,4 +1113,11 @@ func (s *Server) handleDeleteCloudTenantDomain(w http.ResponseWriter, r *http.Re
 	}
 	s.deliverCloudTasks(ctx, p.TenantID, tasks)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func nonNilStrs(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

@@ -89,6 +89,11 @@ type TenantAccess struct {
 	PrimaryURL     string
 	Domains        []string // host names, sorted
 	TrustedProxies []string // proxy addresses (host names or IPs), sorted
+	// BindAddr is the host address the stack publishes its ports on
+	// (BIND_ADDR in .env): a cluster member's private address, so tenant
+	// ports aren't reachable on its other networks. "" (direct access):
+	// the template's default, every address.
+	BindAddr string
 }
 
 // Hash identifies an access configuration, to tell when a running stack
@@ -105,6 +110,11 @@ func (a TenantAccess) Hash() string {
 		fmt.Fprintf(h, "url.%s=%s\n", k, a.URLs[k])
 	}
 	fmt.Fprintf(h, "domains=%s\nproxies=%s\n", strings.Join(a.Domains, " "), strings.Join(a.TrustedProxies, " "))
+	// Only when set, so stacks deployed before bind addresses keep their
+	// hash until there is one to push.
+	if a.BindAddr != "" {
+		fmt.Fprintf(h, "bind=%s\n", a.BindAddr)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -116,6 +126,9 @@ func (a TenantAccess) Params() map[string]string {
 		"VAR_PUBLIC_DOMAINS":  strings.Join(a.Domains, " "),
 		"VAR_TRUSTED_PROXIES": strings.Join(a.TrustedProxies, " "),
 		"ACCESS_HASH":         a.Hash(),
+	}
+	if a.BindAddr != "" {
+		p["BIND_ADDR"] = a.BindAddr
 	}
 	for k, u := range a.URLs {
 		p["VAR_URL_"+k] = u
@@ -203,7 +216,23 @@ func ClusterAccess(cl store.CloudCluster, proxies []store.CloudServer, srv store
 	if cl.ProxyVIP != "" && !trusted[cl.ProxyVIP] {
 		a.TrustedProxies = append(a.TrustedProxies, cl.ProxyVIP)
 	}
+	a.BindAddr = BindAddress(srv)
 	return a
+}
+
+// BindAddress is the address a cluster member's stacks publish their
+// ports on: its private address, when that is an IP address (Docker binds
+// to addresses, not names). "" for servers outside a cluster or without a
+// private IP: ports stay on every address, as before.
+func BindAddress(srv store.CloudServer) string {
+	if srv.ClusterID == nil {
+		return ""
+	}
+	ip := net.ParseIP(strings.TrimSpace(srv.PrivateAddress))
+	if ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+		return ""
+	}
+	return ip.String()
 }
 
 // UpstreamAddress is where a cluster's proxy reaches a server.

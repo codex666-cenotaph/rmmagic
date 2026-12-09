@@ -2,7 +2,8 @@
 # name, its server joined or left a cluster): rewrites .env with the
 # deploy parameters (URL_<KEY>, PUBLIC_URL, PUBLIC_DOMAINS,
 # TRUSTED_PROXIES, ...) and runs the template's post-install hook again.
-# Nothing is pulled, recreated or restarted.
+# Nothing is pulled; services are only recreated when the address the
+# ports are published on (BIND_ADDR) changed.
 #
 # Inputs: the same as provision.sh (only NAME, DATA_PATH, PUBLIC_HOST,
 # ADMIN_EMAIL, VAR_*, SECRET_*, ENV_SECRETS and POST_INSTALL_B64 are used).
@@ -12,6 +13,8 @@ safe_tenant_path "$P" "$NAME"
 [ -f "$P/docker-compose.yml" ] || die "no stack at $P"
 [ -f "$P/.env" ] || die "no .env at $P"
 
+old_bind=$(sed -n "s/^BIND_ADDR='\(.*\)'$/\1/p" "$P/.env" | head -n 1)
+BIND=$(bind_addr)
 echo "==> Updating $P/.env"
 umask 077
 tmp="$P/.env.rmmagic-new"
@@ -20,6 +23,7 @@ tmp="$P/.env.rmmagic-new"
 	printf "TENANT='%s'\n" "$NAME"
 	printf "PUBLIC_HOST='%s'\n" "$(param PUBLIC_HOST)"
 	printf "ADMIN_EMAIL='%s'\n" "$(param ADMIN_EMAIL)"
+	[ -n "$BIND" ] && printf "BIND_ADDR='%s'\n" "$BIND"
 	for v in $(compgen -A variable RMM_PARAM_VAR_ || true); do
 		printf "%s='%s'\n" "${v#RMM_PARAM_VAR_}" "${!v}"
 	done
@@ -30,6 +34,12 @@ tmp="$P/.env.rmmagic-new"
 chmod 600 "$tmp"
 mv -f "$tmp" "$P/.env"
 umask 022
+# A new bind address moves the published ports: recreate the services
+# whose ports changed (compose leaves the others running).
+if [ "$old_bind" != "$BIND" ] && grep -q 'BIND_ADDR' "$P/docker-compose.yml"; then
+	echo "==> Publishing tenant ports on ${BIND:-every address}"
+	(cd "$P" && docker compose up -d 2>&1) || die "could not move the tenant ports to ${BIND:-every address}"
+fi
 echo "Public URL: $(param VAR_PUBLIC_URL)"
 echo "Host names: $(param VAR_PUBLIC_DOMAINS)"
 

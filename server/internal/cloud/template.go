@@ -180,6 +180,8 @@ var reservedKeys = map[string]bool{
 	"DEBIAN_FRONTEND": true, "ENV_SECRETS": true, "DATA_DIRS": true,
 	// how users reach the tenant, see TenantAccess
 	"PUBLIC_URL": true, "PUBLIC_DOMAINS": true, "TRUSTED_PROXIES": true, "PUBLIC_SCHEME": true,
+	// the host address tenant ports are published on, see TenantAccess.BindAddr
+	"BIND_ADDR": true,
 }
 
 var reservedPrefixes = []string{"RMM_", "CM_", "COMPOSE_", "DOCKER_", "BASH", "LC_", "LD_",
@@ -517,7 +519,16 @@ func (s TemplateSpec) clone() TemplateSpec {
 // supersededHooks are earlier shipped versions of a built-in's hook
 // (templates/<key>/superseded/<hook>-<n>.sh).
 func supersededHooks(key, hook string) []string {
-	files, _ := fs.Glob(templateFS, path.Join("templates", key, "superseded", hook+"-*.sh"))
+	return supersededFiles(key, hook+"-*.sh")
+}
+
+// supersededCompose: compose files a built-in shipped before, oldest first.
+func supersededCompose(key string) []string {
+	return supersededFiles(key, "docker-compose-*.yml")
+}
+
+func supersededFiles(key, pattern string) []string {
+	files, _ := fs.Glob(templateFS, path.Join("templates", key, "superseded", pattern))
 	var out []string
 	for _, f := range files {
 		if raw, err := templateFS.ReadFile(f); err == nil {

@@ -170,6 +170,9 @@ func (w *Worker) reconcileCloud(ctx context.Context, tenantID uuid.UUID) error {
 				"STACKS":    strings.Join(stacks, "\n"),
 				"DATA_ROOT": cloud.DataRootFor(cs, set),
 			}
+			if b := cloud.BindAddress(cs); b != "" {
+				params["BIND_ADDR"] = b
+			}
 			t, err := cloud.CreateTask(ctx, tx, tenantID, cs, nil, cloud.ActionHealth, params, nil, interval)
 			if err != nil {
 				return err
@@ -366,6 +369,11 @@ func (w *Worker) reconcileCloudProxies(ctx context.Context, tenantID uuid.UUID) 
 		more, err = cloud.ReconfigureTenants(ctx, tx, w.Box, tenantID)
 		if err != nil {
 			return fmt.Errorf("reconfigure tenants: %w", err)
+		}
+		created = append(created, more...)
+		more, err = cloud.ReconcileFirewalls(ctx, tx, tenantID, nil)
+		if err != nil {
+			return fmt.Errorf("host firewalls: %w", err)
 		}
 		created = append(created, more...)
 		return nil

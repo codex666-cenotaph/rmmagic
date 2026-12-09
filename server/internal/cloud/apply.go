@@ -194,6 +194,8 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		result = map[string]any{"ok": ok, "error": errIf(!ok, t.Status, out)}
 	case ActionProxyRemove:
 		result, err = applyProxyRemove(ctx, tx, t, ok, out)
+	case ActionFirewallSync:
+		result, err = applyFirewallSync(ctx, tx, t, ok, kvs, out)
 	default:
 		if isMigrationAction(t.Action) {
 			result, migID, err = applyMigration(ctx, tx, tenantID, t, ok, kvs, out)

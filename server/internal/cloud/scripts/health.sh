@@ -7,9 +7,17 @@ DR=$(param DATA_ROOT)
 check() { # url -> "code seconds"
 	curl -s -o /dev/null -w '%{http_code} %{time_total}' --max-time 5 "$1" 2>/dev/null || echo "000 0"
 }
+# Ports published on the server's private address (BIND_ADDR) aren't on
+# 127.0.0.1; ports on every address answer on both.
+BIND=$(bind_addr)
+case "$BIND" in "" | 0.0.0.0) BIND=127.0.0.1 ;; esac
 while read -r id key port path; do
 	[ -n "${id:-}" ] || continue
-	cm "$id.http.$key" "$(check "http://127.0.0.1:$port$path")"
+	r=$(check "http://$BIND:$port$path")
+	if [ "${r%% *}" = 000 ] && [ "$BIND" != 127.0.0.1 ]; then
+		r=$(check "http://127.0.0.1:$port$path")
+	fi
+	cm "$id.http.$key" "$r"
 done <<<"$(param CHECKS)"
 while read -r id path; do
 	[ -n "${id:-}" ] || continue

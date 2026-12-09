@@ -150,6 +150,25 @@ revoke_migration_key() {
 	rm -f "/usr/local/lib/rmmagic/migrate-$id.sh"
 }
 
+# bind_addr: the address tenant ports are published on (BIND_ADDR in
+# .env), from the BIND_ADDR parameter: a cluster member's private address.
+# Docker can only bind to an address this host has, so one it doesn't have
+# (e.g. a NAT address) falls back to every address with a warning instead
+# of failing the deploy. IPv6 comes back in brackets, as compose wants it.
+# Prints nothing when there is no bind address (the template's default).
+bind_addr() {
+	local a
+	a=$(param BIND_ADDR)
+	[ -n "$a" ] || return 0
+	case "$a" in *[!0-9a-fA-F.:]*) echo "WARNING: ignoring invalid bind address $a" >&2; return 0 ;; esac
+	if command -v ip >/dev/null 2>&1 && ! ip -o addr show 2>/dev/null | awk '{split($4, x, "/"); print x[1]}' | grep -qxF "$a"; then
+		echo "WARNING: $a is not an address of this server; tenant ports stay on every address" >&2
+		printf '0.0.0.0'
+		return 0
+	fi
+	case "$a" in *:*) printf '[%s]' "$a" ;; *) printf '%s' "$a" ;; esac
+}
+
 # Exit cleanups: on_exit "cmd" queues a command, run in reverse order when
 # the script exits (success or die).
 _cm_cleanups=()

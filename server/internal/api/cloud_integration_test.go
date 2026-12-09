@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -590,12 +593,17 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage,
 		"cert_storage_access_key": "AKCERTS", "cert_storage_secret_key": "certs-secret"}), 200)
 	cmd, spec = nextCommand("proxy_sync with a floating IP")
-	kc, _ := base64.StdEncoding.DecodeString(spec.Parameters["VRRP_CONF_B64"])
+	kc, _ := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_VRRP_CONF_B64"])
 	cfg, _ := base64.StdEncoding.DecodeString(spec.Parameters["SECRET_CONFIG_B64"])
 	if spec.Parameters["VIP"] != "10.9.9.250" || !strings.Contains(string(kc), "10.9.9.250/32") ||
 		!strings.Contains(string(kc), "priority 200") || !strings.Contains(string(cfg), `"access_key": "AKCERTS"`) ||
 		!strings.Contains(string(cfg), `"bucket": "certs"`) {
 		t.Fatalf("failover sync: %v\n%s\n%s", spec.Parameters["VIP"], kc, cfg)
+	}
+	// The VRRP secret is random, not derived from the cluster id.
+	derived := sha256.Sum256([]byte("vrrp:" + clusterID))
+	if strings.Contains(string(kc), hex.EncodeToString(derived[:])[:8]) || !strings.Contains(string(kc), "auth_pass ") {
+		t.Fatalf("VRRP secret derived from the cluster id:\n%s", kc)
 	}
 	reply(cmd, true, "CM:vrrp_state=MASTER\nCM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
 	waitFor("proxy holds the VIP", func() bool {
@@ -613,6 +621,39 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	}
 	// Saving without keys keeps them: same config, nothing to push.
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage}), 200)
+	// Host firewall: only the proxies, the VIP and the allowed networks
+	// reach tenant ports; VRRP only from peer proxies.
+	fw := func(on bool, allow []string) obj {
+		return with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage, "host_firewall": on, "firewall_allow": allow})
+	}
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, fw(true, []string{"admin.lan"}), 400)
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, fw(true, []string{"10.10.0.7/24"}), 200)
+	cmd, spec = nextCommand("firewall_sync")
+	fp := spec.Parameters
+	if !strings.Contains(spec.Body, "FIREWALL_SYNC_OK") || fp["ENABLED"] != "1" || !strings.Contains(" "+fp["PORTS"]+" ", " 8100 ") ||
+		!strings.Contains(fp["ALLOW"], "10.10.0.0/24") || !strings.Contains(fp["ALLOW"], "10.9.9.250") || fp["VRRP"] != "1" {
+		t.Fatalf("firewall_sync params %v", fp)
+	}
+	reply(cmd, true, "CM:firewall_hash="+fp["CONFIG_HASH"]+"\nFIREWALL_SYNC_OK\n")
+	waitFor("firewall in sync", func() bool {
+		return alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)["firewall_status"] == "in_sync"
+	})
+	if c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any); c["host_firewall"] != true ||
+		fmt.Sprint(c["firewall_allow"]) != "[10.10.0.0/24]" {
+		t.Fatalf("cluster firewall settings %v %v", c["host_firewall"], c["firewall_allow"])
+	}
+	// Saving without the firewall fields keeps them: nothing to push.
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, with(obj{"proxy_vip": "10.9.9.250", "cert_storage": storage}), 200)
+	// Off: the table is removed.
+	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, fw(false, nil), 200)
+	cmd, spec = nextCommand("firewall_sync off")
+	if spec.Parameters["ENABLED"] != "0" || spec.Parameters["CONFIG_HASH"] != "" {
+		t.Fatalf("firewall off params %v", spec.Parameters)
+	}
+	reply(cmd, true, "CM:firewall_hash=\nFIREWALL_SYNC_OK\n")
+	waitFor("firewall off", func() bool {
+		return alpha.get(t, "/api/v1/cloud/servers/"+serverID, 200)["firewall_status"] == "off"
+	})
 	// Back to a single proxy without a VIP: keepalived goes.
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, base, 200)
 	cmd, spec = nextCommand("proxy_sync without a floating IP")

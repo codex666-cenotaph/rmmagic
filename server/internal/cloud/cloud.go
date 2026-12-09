@@ -114,6 +114,8 @@ var actions = map[string]actionSpec{
 	ActionProxySync:   {[]string{"proxy_sync.sh"}, 1500, time.Hour}, // may build the image
 	ActionReconfigure: {[]string{"reconfigure.sh"}, 900, time.Hour},
 	ActionProxyRemove: {[]string{"proxy_remove.sh"}, 120, 24 * time.Hour},
+
+	ActionFirewallSync: {[]string{"firewall_sync.sh"}, 300, time.Hour},
 }
 
 // Script returns the full script body for an action: the shared prelude

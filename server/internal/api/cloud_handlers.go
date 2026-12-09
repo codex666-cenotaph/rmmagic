@@ -81,10 +81,14 @@ type cloudServerJSON struct {
 	ClusterID      *uuid.UUID `json:"cluster_id"`
 	ClusterName    *string    `json:"cluster_name"`
 	PrivateAddress string     `json:"private_address"`
-	SiteName       string     `json:"site_name"`
-	CustomerName   string     `json:"customer_name"`
-	TenantCount    int        `json:"tenant_count"`
-	CreatedAt      time.Time  `json:"created_at"`
+	// Host firewall: off (none installed), in_sync, pending or error.
+	FirewallStatus    string     `json:"firewall_status"`
+	FirewallError     *string    `json:"firewall_error"`
+	FirewallAppliedAt *time.Time `json:"firewall_applied_at"`
+	SiteName          string     `json:"site_name"`
+	CustomerName      string     `json:"customer_name"`
+	TenantCount       int        `json:"tenant_count"`
+	CreatedAt         time.Time  `json:"created_at"`
 }
 
 func toCloudServerJSON(cs store.CloudServer, set store.CloudSettings, tenants int) cloudServerJSON {
@@ -108,7 +112,27 @@ func toCloudServerJSON(cs store.CloudServer, set store.CloudSettings, tenants in
 		ProbedAt: cs.ProbedAt, LastError: cs.LastError, Status: status, LastSeen: cs.DeviceLastSeen,
 		SiteName: cs.SiteName, CustomerName: cs.CustomerName, TenantCount: tenants, CreatedAt: cs.CreatedAt,
 		ClusterID: cs.ClusterID, ClusterName: cs.ClusterName, PrivateAddress: cs.PrivateAddress,
+		FirewallStatus: firewallStatus(cs), FirewallError: cs.FirewallError, FirewallAppliedAt: cs.FirewallAppliedAt,
 	}
+}
+
+func firewallStatus(cs store.CloudServer) string {
+	applied, sent := "", ""
+	if cs.FirewallAppliedHash != nil {
+		applied = *cs.FirewallAppliedHash
+	}
+	if cs.FirewallSyncHash != nil {
+		sent = *cs.FirewallSyncHash
+	}
+	switch {
+	case cs.FirewallError != nil && sent != applied:
+		return "error"
+	case cs.FirewallSyncHash != nil && sent != applied:
+		return "pending"
+	case applied == "":
+		return "off"
+	}
+	return "in_sync"
 }
 
 type cloudTenantJSON struct {

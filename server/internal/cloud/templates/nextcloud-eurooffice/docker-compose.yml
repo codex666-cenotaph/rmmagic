@@ -42,7 +42,7 @@ services:
     volumes:
       - ./nextcloud-data:/var/www/html
     ports:
-      - "${NC_PORT}:80"
+      - "${BIND_ADDR:-0.0.0.0}:${NC_PORT}:80"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/status.php"]
       interval: 30s
@@ -66,7 +66,7 @@ services:
       - ./onlyoffice-data:/var/www/onlyoffice/Data
       - ./logs:/var/log/onlyoffice
     ports:
-      - "${OO_PORT}:80"
+      - "${BIND_ADDR:-0.0.0.0}:${OO_PORT}:80"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost/healthcheck"]
       interval: 30s

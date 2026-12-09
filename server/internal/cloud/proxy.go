@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -276,19 +277,56 @@ func VRRPPriority(position int) int {
 	return p
 }
 
-// KeepalivedConfig is the keepalived config for the proxy at position in
-// the cluster ("" when the cluster has no VIP). proxy_sync fills in the
-// interface (__IFACE__): the one the server reaches the VIP's network on.
+// VRRPPeer is one proxy as keepalived sees it: its address on the VIP's
+// network (UpstreamAddress).
+type VRRPPeer struct {
+	ServerID uuid.UUID
+	Address  string
+}
+
+// KeepalivedConfig is the keepalived config for the proxy self at
+// position in the cluster ("" when the cluster has no VIP). proxy_sync
+// fills in the interface (__IFACE__): the one the server reaches the VIP's
+// network on.
 //
 // keepalived holds the VIP on the highest-priority proxy whose Caddy
 // answers on its admin endpoint; a proxy whose Caddy stops answering
-// gives the VIP up (FAULT) within a few seconds. VRRP adverts are
-// multicast on the proxies' shared network segment.
-func KeepalivedConfig(cl store.CloudCluster, position int) string {
-	if cl.ProxyVIP == "" || cl.VRRPID == nil {
+// gives the VIP up (FAULT) within a few seconds. Adverts carry the
+// cluster's random secret and go unicast to the other proxies when every
+// proxy's address is an IP (multicast otherwise), so a host on the same
+// segment can't join the election by guessing the cluster's id. VRRP
+// PASS authentication is cleartext: it keeps honest misconfigurations
+// apart, the network (a DMZ VLAN, the host firewall) keeps others out.
+func KeepalivedConfig(cl store.CloudCluster, position int, self VRRPPeer, peers []VRRPPeer, secret string) string {
+	if cl.ProxyVIP == "" || cl.VRRPID == nil || secret == "" {
 		return ""
 	}
-	pass := sha256.Sum256([]byte("vrrp:" + cl.ID.String()))
+	unicast := ""
+	if src := net.ParseIP(self.Address); src != nil {
+		var ips []string
+		all := true
+		for _, p := range peers {
+			if p.ServerID == self.ServerID {
+				continue
+			}
+			ip := net.ParseIP(p.Address)
+			if ip == nil {
+				all = false
+				break
+			}
+			ips = append(ips, ip.String())
+		}
+		if all {
+			sort.Strings(ips)
+			var b strings.Builder
+			fmt.Fprintf(&b, "\tunicast_src_ip %s\n\tunicast_peer {\n", src.String())
+			for _, ip := range ips {
+				fmt.Fprintf(&b, "\t\t%s\n", ip)
+			}
+			b.WriteString("\t}\n")
+			unicast = b.String()
+		}
+	}
 	return fmt.Sprintf(`# Managed by RMMagic (cluster %s). Changes are overwritten.
 global_defs {
 	router_id rmm_%d_%d
@@ -310,7 +348,7 @@ vrrp_instance rmm_%d {
 	virtual_router_id %d
 	priority %d
 	advert_int 1
-	authentication {
+%s	authentication {
 		auth_type PASS
 		auth_pass %s
 	}
@@ -330,7 +368,59 @@ vrrp_instance rmm_%d {
 		}
 		return r
 	}, cl.Name), *cl.VRRPID, position, *cl.VRRPID, *cl.VRRPID, VRRPPriority(position),
-		hex.EncodeToString(pass[:])[:8], cl.ProxyVIP)
+		unicast, secret, cl.ProxyVIP)
+}
+
+// --- VRRP secret ---
+
+const vrrpSecretChars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+
+// NewVRRPSecret is a random VRRP PASS secret (keepalived uses at most 8
+// characters).
+func NewVRRPSecret() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = vrrpSecretChars[int(b[i])%len(vrrpSecretChars)]
+	}
+	return string(b), nil
+}
+
+func vrrpSecretAD(tenantID, clusterID uuid.UUID) []byte {
+	return []byte("cloud-cluster-vrrp:" + tenantID.String() + ":" + clusterID.String())
+}
+
+// ClusterVRRPSecret is the cluster's VRRP secret, created (and sealed)
+// the first time a cluster with a VIP needs one. "" without a VIP.
+func ClusterVRRPSecret(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID, cl *store.CloudCluster) (string, error) {
+	if cl.ProxyVIP == "" || cl.VRRPID == nil {
+		return "", nil
+	}
+	if box == nil {
+		return "", errors.New("the master key is needed to configure the floating IP")
+	}
+	if len(cl.VRRPSecretSealed) > 0 {
+		raw, err := box.Open(cl.VRRPSecretSealed, vrrpSecretAD(tenantID, cl.ID))
+		if err != nil {
+			return "", fmt.Errorf("VRRP secret of cluster %s: %w", cl.Name, err)
+		}
+		return string(raw), nil
+	}
+	sec, err := NewVRRPSecret()
+	if err != nil {
+		return "", err
+	}
+	sealed, err := box.Seal([]byte(sec), vrrpSecretAD(tenantID, cl.ID))
+	if err != nil {
+		return "", err
+	}
+	if err := store.SetCloudClusterVRRPSecret(ctx, tx, cl.ID, sealed); err != nil {
+		return "", err
+	}
+	cl.VRRPSecretSealed = sealed
+	return sec, nil
 }
 
 // ConfigHash is the short hash a proxy config is recorded by.
@@ -345,15 +435,15 @@ func ProxyNodeHash(cfg []byte, keepalived string) string {
 	return ConfigHash(append(append([]byte{}, cfg...), keepalived...))
 }
 
-// ProxySyncParams are the proxy_sync parameters for the proxy at position.
+// ProxySyncParams are the proxy_sync parameters for one proxy, with its
+// keepalived config kc ("": no VIP).
 // The Caddy config carries acme-dns and storage credentials, so it travels
 // as a secret (scrubbed once applied).
-func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute, position int) map[string]string {
+func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute, kc string) map[string]string {
 	hosts := make([]string, len(routes))
 	for i, r := range routes {
 		hosts[i] = r.Hostname
 	}
-	kc := KeepalivedConfig(cl, position)
 	p := map[string]string{
 		"CLUSTER_ID":           cl.ID.String(),
 		"CONFIG_HASH":          ProxyNodeHash(cfg, kc),
@@ -362,7 +452,8 @@ func ProxySyncParams(cl store.CloudCluster, cfg []byte, routes []ProxyRoute, pos
 		"HOSTS":                strings.Join(hosts, " "),
 		"SECRET_CONFIG_B64":    base64.StdEncoding.EncodeToString(cfg),
 		"VIP":                  cl.ProxyVIP,
-		"VRRP_CONF_B64":        base64.StdEncoding.EncodeToString([]byte(kc)),
+		// holds the VRRP secret: redacted and scrubbed like other secrets
+		"SECRET_VRRP_CONF_B64": base64.StdEncoding.EncodeToString([]byte(kc)),
 	}
 	// Only the image built from our Dockerfile has to match it; an image
 	// the operator chose (RMM_CADDY_IMAGE) is used as it is.
@@ -464,12 +555,24 @@ func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 		if err != nil {
 			return nil, err
 		}
+		secret, err := ClusterVRRPSecret(ctx, tx, box, tenantID, &cl)
+		if err != nil {
+			return nil, err
+		}
+		nodes := map[uuid.UUID]store.CloudServer{}
+		var peers []VRRPPeer
 		for _, node := range cl.Proxies {
 			ps, err := store.GetCloudServer(ctx, tx, node.ServerID)
 			if err != nil {
 				return nil, err
 			}
-			hash := ProxyNodeHash(cfg, KeepalivedConfig(cl, node.Position))
+			nodes[ps.ID] = ps
+			peers = append(peers, VRRPPeer{ServerID: ps.ID, Address: UpstreamAddress(ps)})
+		}
+		for _, node := range cl.Proxies {
+			ps := nodes[node.ServerID]
+			kc := KeepalivedConfig(cl, node.Position, VRRPPeer{ServerID: ps.ID, Address: UpstreamAddress(ps)}, peers, secret)
+			hash := ProxyNodeHash(cfg, kc)
 			if !force {
 				if node.AppliedHash != nil && *node.AppliedHash == hash {
 					continue
@@ -489,7 +592,7 @@ func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 				continue
 			}
 			t, err := CreateTask(ctx, tx, tenantID, ps, nil, ActionProxySync,
-				ProxySyncParams(cl, cfg, routes, node.Position), createdBy, 0)
+				ProxySyncParams(cl, cfg, routes, kc), createdBy, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -636,7 +739,9 @@ func ReconfigureTenants(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenant
 			continue
 		}
 		spec := EffectiveSpec(t, specs)
-		if spec == nil || strings.TrimSpace(spec.PostInstall) == "" {
+		// Nothing to push into a stack with no post-install hook, unless
+		// it publishes its ports on the bind address.
+		if spec == nil || (strings.TrimSpace(spec.PostInstall) == "" && !strings.Contains(spec.Compose, "BIND_ADDR")) {
 			continue
 		}
 		cs, ok := servers[t.ServerID]

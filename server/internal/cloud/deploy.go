@@ -95,6 +95,21 @@ func EnsureBuiltinTemplates(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) 
 				}
 			}
 		}
+		// Built-ins seeded with a compose file that publishes tenant ports
+		// on every address get the one that honours BIND_ADDR once, if the
+		// MSP didn't change it (a new template version: tenants pick it up
+		// on their next upgrade).
+		if old := supersededCompose(b.Key); len(old) > 0 {
+			if claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key+"#bind-addr"); err != nil {
+				return err
+			} else if claimed {
+				for _, c := range old {
+					if err := store.ReplaceCloudTemplateCompose(ctx, tx, b.Key, c, b.Compose); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key)
 		if err != nil {
 			return err

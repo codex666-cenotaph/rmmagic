@@ -6,6 +6,7 @@
 #
 # Inputs (all RMM_PARAM_*, nothing spliced into this script):
 #   NAME, DATA_PATH, PUBLIC_HOST, ADMIN_EMAIL
+#   BIND_ADDR         host address to publish tenant ports on (optional)
 #   COMPOSE_B64       the template's docker-compose.yml, base64
 #   PRE_START_B64     hook run before `up` (optional)
 #   POST_INSTALL_B64  hook run after `up` (optional)
@@ -80,6 +81,11 @@ for key in $(param IMAGE_KEYS); do
 	fi
 done
 
+# Tenant ports go on the cluster's private address only (BIND_ADDR), for
+# templates that publish them as ${BIND_ADDR:-0.0.0.0}:${PORT}:...
+BIND=$(bind_addr)
+[ -n "$BIND" ] && echo "Publishing tenant ports on $BIND"
+
 # .env values are single-quoted: compose takes them literally (no $
 # interpolation). The server refuses values containing quotes or newlines.
 {
@@ -87,6 +93,7 @@ done
 	printf "TENANT='%s'\n" "$NAME"
 	printf "PUBLIC_HOST='%s'\n" "$(param PUBLIC_HOST)"
 	printf "ADMIN_EMAIL='%s'\n" "$(param ADMIN_EMAIL)"
+	[ -n "$BIND" ] && printf "BIND_ADDR='%s'\n" "$BIND"
 	for v in $(compgen -A variable RMM_PARAM_VAR_ || true); do
 		printf "%s='%s'\n" "${v#RMM_PARAM_VAR_}" "${!v}"
 	done

@@ -369,3 +369,13 @@ func ReplaceCloudTemplatePostInstall(ctx context.Context, tx pgx.Tx, builtinKey,
 		WHERE builtin_key = $1 AND post_install = $2`, builtinKey, old, hook)
 	return err
 }
+
+// ReplaceCloudTemplateCompose moves a built-in template whose compose file
+// is still a shipped old one to the new file (a new template version; an
+// MSP's own edit is left alone).
+func ReplaceCloudTemplateCompose(ctx context.Context, tx pgx.Tx, builtinKey, old, compose string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_templates SET compose = $3, version = version + 1, updated_at = now()
+		WHERE builtin_key = $1 AND compose = $2`, builtinKey, old, compose)
+	return err
+}

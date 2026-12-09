@@ -336,8 +336,8 @@ exit 0
 	t.Setenv("CM_PROXY_DIR", dir)
 	calls := func() string { b, _ := os.ReadFile(log); return string(b) }
 	cfg, _ := BuildCaddyConfig(store.CloudCluster{}, []ProxyRoute{{Hostname: "a.b.nl", Upstream: "10.0.0.1:8100"}}, nil)
-	params := ProxySyncParams(store.CloudCluster{ID: uuid.New()}, cfg, []ProxyRoute{{Hostname: "a.b.nl"}}, 0)
-	if params["CADDY_BUILD_ID"] != CaddyBuildID() || params["VIP"] != "" || params["VRRP_CONF_B64"] != "" {
+	params := ProxySyncParams(store.CloudCluster{ID: uuid.New()}, cfg, []ProxyRoute{{Hostname: "a.b.nl"}}, "")
+	if params["CADDY_BUILD_ID"] != CaddyBuildID() || params["VIP"] != "" || params["SECRET_VRRP_CONF_B64"] != "" {
 		t.Fatalf("params %v", params)
 	}
 	os.WriteFile(filepath.Join(bin, "label"), []byte(CaddyBuildID()), 0o644)
@@ -419,7 +419,8 @@ exit 0
 	// Floating IP: keepalived gets the proxy's config on the VIP's interface.
 	vid := 42
 	cl := store.CloudCluster{ID: uuid.New(), Name: "wh1", ProxyVIP: "192.168.5.250", VRRPID: &vid}
-	vp := ProxySyncParams(cl, cfg, nil, 1)
+	self := VRRPPeer{ServerID: uuid.New(), Address: "192.168.5.12"}
+	vp := ProxySyncParams(cl, cfg, nil, KeepalivedConfig(cl, 1, self, []VRRPPeer{self}, "s3cretPw"))
 	os.Remove(log)
 	out, err = runScript(t, ActionProxySync, vp)
 	if err != nil || !strings.Contains(out, "PROXY_SYNC_OK") {
@@ -429,7 +430,7 @@ exit 0
 		t.Errorf("vrrp_state %q\n%s", v, out)
 	}
 	kc, _ := os.ReadFile(filepath.Join(dir, "vrrp", "keepalived.conf"))
-	for _, w := range []string{"interface eth7", "192.168.5.250/32 dev eth7", "virtual_router_id 42", "priority 190"} {
+	for _, w := range []string{"interface eth7", "192.168.5.250/32 dev eth7", "virtual_router_id 42", "priority 190", "auth_pass s3cretPw"} {
 		if !strings.Contains(string(kc), w) {
 			t.Errorf("keepalived.conf lacks %q:\n%s", w, kc)
 		}
@@ -457,14 +458,36 @@ exit 0
 
 func TestKeepalivedAndStorage(t *testing.T) {
 	cl := store.CloudCluster{ID: uuid.New(), Name: "c"}
-	if KeepalivedConfig(cl, 0) != "" {
+	p1 := VRRPPeer{ServerID: uuid.New(), Address: "10.1.1.11"}
+	p2 := VRRPPeer{ServerID: uuid.New(), Address: "10.1.1.12"}
+	peers := []VRRPPeer{p1, p2}
+	if KeepalivedConfig(cl, 0, p1, peers, "pw") != "" {
 		t.Fatal("keepalived config without a VIP")
 	}
 	vid := 7
 	cl.ProxyVIP, cl.VRRPID = "10.1.1.10", &vid
-	a, b := KeepalivedConfig(cl, 0), KeepalivedConfig(cl, 1)
+	if KeepalivedConfig(cl, 0, p1, peers, "") != "" {
+		t.Fatal("keepalived config without a secret")
+	}
+	a, b := KeepalivedConfig(cl, 0, p1, peers, "Abc23xyz"), KeepalivedConfig(cl, 1, p2, peers, "Abc23xyz")
 	if !strings.Contains(a, "priority 200") || !strings.Contains(b, "priority 190") || !strings.Contains(a, "10.1.1.10/32") {
 		t.Errorf("keepalived:\n%s", a)
+	}
+	// Unicast to the other proxy only, with the cluster's secret (not one
+	// anyone can derive from the cluster id).
+	if !strings.Contains(a, "unicast_src_ip 10.1.1.11") || !strings.Contains(a, "\t\t10.1.1.12\n") ||
+		strings.Contains(a, "\t\t10.1.1.11\n") || !strings.Contains(a, "auth_pass Abc23xyz") {
+		t.Errorf("keepalived unicast/auth:\n%s", a)
+	}
+	// A peer known only by name: multicast, as before.
+	named := KeepalivedConfig(cl, 0, p1, []VRRPPeer{p1, {ServerID: uuid.New(), Address: "proxy2.lan"}}, "Abc23xyz")
+	if strings.Contains(named, "unicast") {
+		t.Errorf("unicast with a named peer:\n%s", named)
+	}
+	s1, _ := NewVRRPSecret()
+	s2, _ := NewVRRPSecret()
+	if len(s1) != 8 || s1 == s2 {
+		t.Errorf("VRRP secrets %q %q", s1, s2)
 	}
 	cfg, _ := BuildCaddyConfig(cl, nil, nil)
 	if ProxyNodeHash(cfg, a) == ProxyNodeHash(cfg, b) {
@@ -525,5 +548,91 @@ func TestStuckAfterCancel(t *testing.T) {
 	m.UpdatedAt, m.Stage = now.Add(-5*time.Minute), StageFinal
 	if r := StuckReason(m, job, now); r != "" {
 		t.Fatalf("frozen step abortable after cancel: %q", r)
+	}
+}
+
+func TestBindAddress(t *testing.T) {
+	cid := uuid.New()
+	for _, c := range []struct {
+		srv  store.CloudServer
+		want string
+	}{
+		{store.CloudServer{PrivateAddress: "10.30.0.13"}, ""}, // not in a cluster
+		{store.CloudServer{ClusterID: &cid, PrivateAddress: "10.30.0.13"}, "10.30.0.13"},
+		{store.CloudServer{ClusterID: &cid, PrivateAddress: " fd00::13 "}, "fd00::13"},
+		{store.CloudServer{ClusterID: &cid, PrivateAddress: "node1.lan"}, ""},
+		{store.CloudServer{ClusterID: &cid, PrivateAddress: "127.0.0.1"}, ""},
+		{store.CloudServer{ClusterID: &cid}, ""},
+	} {
+		if got := BindAddress(c.srv); got != c.want {
+			t.Errorf("BindAddress(%+v) = %q, want %q", c.srv, got, c.want)
+		}
+	}
+	// The bind address is part of the access: a stack learns it from a
+	// reconfigure, and a hash without one is unchanged from before.
+	spec := builtinSpec(t)
+	cl := store.CloudCluster{BaseDomain: "cloud.msp.nl"}
+	without := ClusterAccess(cl, nil, store.CloudServer{PublicHost: "n1"}, "acme", spec, nil)
+	with := ClusterAccess(cl, nil, store.CloudServer{PublicHost: "n1", ClusterID: &cid, PrivateAddress: "10.30.0.13"}, "acme", spec, nil)
+	if without.Hash() == with.Hash() || with.Params()["BIND_ADDR"] != "10.30.0.13" {
+		t.Fatalf("bind address not carried: %v", with.Params())
+	}
+	if _, ok := without.Params()["BIND_ADDR"]; ok {
+		t.Fatal("BIND_ADDR set without a private address")
+	}
+}
+
+// TestReconfigureBindAddress: a stack whose server joined a cluster moves
+// its published ports to the private address (services recreated); an
+// address the host doesn't have leaves them on every address.
+func TestReconfigureBindAddress(t *testing.T) {
+	log := fakeDocker(t)
+	bin := t.TempDir()
+	ip := "#!/bin/sh\necho '2: eth1    inet 10.30.0.13/24 brd 10.30.0.255 scope global eth1'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ip"), []byte(ip), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	path := filepath.Join(t.TempDir(), "acme")
+	params := builtinParams(t, path)
+	if out, err := runScript(t, ActionProvision, params); err != nil {
+		t.Fatalf("provision: %v\n%s", err, out)
+	}
+	compose, _ := os.ReadFile(filepath.Join(path, "docker-compose.yml"))
+	if !strings.Contains(string(compose), "${BIND_ADDR:-0.0.0.0}:${NC_PORT}:80") {
+		t.Fatalf("built-in compose doesn't publish on BIND_ADDR:\n%s", compose)
+	}
+	_ = os.Truncate(log, 0)
+
+	cid := uuid.New()
+	spec := builtinSpec(t)
+	cl := store.CloudCluster{BaseDomain: "cloud.msp.nl"}
+	srv := store.CloudServer{PublicHost: "n1", ClusterID: &cid, PrivateAddress: "10.30.0.13"}
+	SetAccessParams(params, ClusterAccess(cl, nil, srv, "acme", spec, nil))
+	out, err := runScript(t, ActionReconfigure, params)
+	if err != nil {
+		t.Fatalf("reconfigure: %v\n%s", err, out)
+	}
+	env, _ := os.ReadFile(filepath.Join(path, ".env"))
+	calls, _ := os.ReadFile(log)
+	if !strings.Contains(string(env), "BIND_ADDR='10.30.0.13'") || !strings.Contains(string(calls), "compose up -d") {
+		t.Fatalf("ports not moved:\n%s\n%s\n%s", env, calls, out)
+	}
+
+	// Same address again: nothing is recreated.
+	_ = os.Truncate(log, 0)
+	if out, err := runScript(t, ActionReconfigure, params); err != nil {
+		t.Fatalf("reconfigure: %v\n%s", err, out)
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "compose up") {
+		t.Fatalf("unchanged bind address recreated services:\n%s", calls)
+	}
+
+	// An address this host doesn't have (NAT): every address, with a warning.
+	params["BIND_ADDR"] = "10.99.0.1"
+	out, err = runScript(t, ActionProvision, params)
+	env, _ = os.ReadFile(filepath.Join(path, ".env"))
+	if err != nil || !strings.Contains(out, "not an address of this server") || !strings.Contains(string(env), "BIND_ADDR='0.0.0.0'") {
+		t.Fatalf("foreign address: %v\n%s\n%s", err, out, env)
 	}
 }

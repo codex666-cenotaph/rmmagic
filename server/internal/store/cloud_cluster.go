@@ -30,9 +30,15 @@ type CloudCluster struct {
 	ACMEEmail             string
 	ACMECA                string
 	Notes                 string
-	ServerCount           int
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	// VRRP adverts' secret, sealed (nil until the cluster has a VIP).
+	VRRPSecretSealed []byte
+	// HostFirewall: the cluster's servers run the RMMagic nftables table;
+	// FirewallAllow are extra sources (IPs/CIDRs) let to tenant ports.
+	HostFirewall  bool
+	FirewallAllow []string
+	ServerCount   int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 	// Proxies in order (primary first), loaded with the cluster.
 	Proxies []CloudClusterProxy
 }
@@ -87,6 +93,7 @@ type CloudClusterProxy struct {
 const cloudClusterSelect = `
 	SELECT cl.id, cl.name, cl.public_ip, cl.base_domain, cl.proxy_vip, cl.vrrp_id, cl.cert_storage,
 	       cl.cert_storage_sealed, cl.default_backup_policy_id, cl.acme_email, cl.acme_ca, cl.notes,
+	       cl.vrrp_secret_sealed, cl.host_firewall, cl.firewall_allow,
 	       (SELECT count(*) FROM cloud_servers s WHERE s.cluster_id = cl.id),
 	       cl.created_at, cl.updated_at
 	FROM cloud_clusters cl`
@@ -97,6 +104,7 @@ func scanCloudCluster(row pgx.Row) (CloudCluster, error) {
 	var storage []byte
 	err := row.Scan(&c.ID, &c.Name, &c.PublicIP, &c.BaseDomain, &c.ProxyVIP, &vrrp, &storage,
 		&c.CertStorageSealed, &c.DefaultBackupPolicyID, &c.ACMEEmail, &c.ACMECA, &c.Notes,
+		&c.VRRPSecretSealed, &c.HostFirewall, &c.FirewallAllow,
 		&c.ServerCount, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -207,6 +215,8 @@ type CloudClusterInput struct {
 	ACMEEmail             string
 	ACMECA                string
 	Notes                 string
+	HostFirewall          bool
+	FirewallAllow         []string
 }
 
 func CreateCloudCluster(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CloudClusterInput) (uuid.UUID, error) {
@@ -214,10 +224,11 @@ func CreateCloudCluster(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in C
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO cloud_clusters (tenant_id, name, public_ip, base_domain, proxy_vip, vrrp_id, cert_storage,
-		                            cert_storage_sealed, default_backup_policy_id, acme_email, acme_ca, notes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+		                            cert_storage_sealed, default_backup_policy_id, acme_email, acme_ca, notes,
+		                            host_firewall, firewall_allow)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
 		tenantID, in.Name, in.PublicIP, in.BaseDomain, in.ProxyVIP, in.VRRPID, storage, in.CertStorageSealed,
-		in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes).Scan(&id)
+		in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes, in.HostFirewall, nonNilStrings(in.FirewallAllow)).Scan(&id)
 	return id, err
 }
 
@@ -226,9 +237,10 @@ func UpdateCloudCluster(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudCl
 	tag, err := tx.Exec(ctx, `
 		UPDATE cloud_clusters SET name=$2, public_ip=$3, base_domain=$4, proxy_vip=$5, vrrp_id=$6,
 		       cert_storage=$7, cert_storage_sealed=$8, default_backup_policy_id=$9, acme_email=$10,
-		       acme_ca=$11, notes=$12, updated_at=now()
+		       acme_ca=$11, notes=$12, host_firewall=$13, firewall_allow=$14, updated_at=now()
 		WHERE id=$1`, id, in.Name, in.PublicIP, in.BaseDomain, in.ProxyVIP, in.VRRPID, storage,
-		in.CertStorageSealed, in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes)
+		in.CertStorageSealed, in.DefaultBackupPolicyID, in.ACMEEmail, in.ACMECA, in.Notes,
+		in.HostFirewall, nonNilStrings(in.FirewallAllow))
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -657,4 +669,17 @@ func ListCloudClusterTasks(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, 
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// SetCloudClusterVRRPSecret stores a cluster's sealed VRRP secret.
+func SetCloudClusterVRRPSecret(ctx context.Context, tx pgx.Tx, id uuid.UUID, sealed []byte) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET vrrp_secret_sealed = $2 WHERE id = $1`, id, sealed)
+	return err
 }

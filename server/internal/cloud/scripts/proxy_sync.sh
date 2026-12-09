@@ -9,7 +9,7 @@
 #   CADDY_IMAGE        proxy image (Caddy with the acmedns DNS provider)
 #   CONFIG_HASH        reported back once the config is live
 #   CADDY_BUILD_ID     label rmmagic.build the image must carry ("" = any)
-#   VIP, VRRP_CONF_B64 the cluster's floating IP and this proxy's
+#   VIP, SECRET_VRRP_CONF_B64  the cluster's floating IP and this proxy's
 #                      keepalived config (both empty: no floating IP)
 DIR=${CM_PROXY_DIR:-/opt/rmmagic-proxy} # tests point it elsewhere
 NAME=rmm-proxy
@@ -103,7 +103,9 @@ fi
 # this server is directly on.
 VNAME=rmm-vrrp
 VIP=$(param VIP)
-vconf=$(param VRRP_CONF_B64 | base64 -d 2>/dev/null || true)
+# SECRET_: it carries the VRRP secret (tasks queued before that used the
+# plain name)
+vconf=$( { param SECRET_VRRP_CONF_B64; [ -n "$(param SECRET_VRRP_CONF_B64)" ] || param VRRP_CONF_B64; } | base64 -d 2>/dev/null || true)
 if [ -n "$VIP" ] && [ -n "$vconf" ]; then
 	command -v ip >/dev/null 2>&1 || die "the ip command (iproute2) is missing on the proxy server"
 	iface=$(ip -o -4 addr show 2>/dev/null | awk -v vip="$VIP" '{split($4, a, "/"); if (a[1] == vip) {print $2; exit}}')

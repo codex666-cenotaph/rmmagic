@@ -96,8 +96,15 @@ type CloudServer struct {
 	ClusterID      *uuid.UUID
 	ClusterName    *string
 	PrivateAddress string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// Host firewall (see cloud_clusters.host_firewall): hash of the
+	// ruleset the server runs ("" = none), of the last one sent.
+	FirewallAppliedHash *string
+	FirewallAppliedAt   *time.Time
+	FirewallSyncHash    *string
+	FirewallSyncAt      *time.Time
+	FirewallError       *string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 
 	// From the device.
 	Hostname       string
@@ -115,6 +122,8 @@ const cloudServerSelect = `
 	       cs.cpu_cores, cs.ram_gb, cs.disk_gb, cs.disk_used_gb, cs.os_info, cs.kernel,
 	       cs.docker_version, cs.docker_containers, cs.probed_at, cs.last_error, cs.health_queued_at,
 	       cs.cluster_id, cl.name, cs.private_address,
+	       cs.firewall_applied_hash, cs.firewall_applied_at, cs.firewall_sync_hash, cs.firewall_sync_at,
+	       cs.firewall_error,
 	       cs.created_at, cs.updated_at,
 	       d.hostname, d.os, d.status, d.last_seen_at, d.site_id, s.name, s.customer_id, c.name
 	FROM cloud_servers cs
@@ -129,6 +138,8 @@ func scanCloudServer(row pgx.Row) (CloudServer, error) {
 		&cs.CPUCores, &cs.RAMGB, &cs.DiskGB, &cs.DiskUsedGB, &cs.OSInfo, &cs.Kernel,
 		&cs.DockerVersion, &cs.DockerContainers, &cs.ProbedAt, &cs.LastError, &cs.HealthQueuedAt,
 		&cs.ClusterID, &cs.ClusterName, &cs.PrivateAddress,
+		&cs.FirewallAppliedHash, &cs.FirewallAppliedAt, &cs.FirewallSyncHash, &cs.FirewallSyncAt,
+		&cs.FirewallError,
 		&cs.CreatedAt, &cs.UpdatedAt,
 		&cs.Hostname, &cs.DeviceOS, &cs.DeviceStatus, &cs.DeviceLastSeen, &cs.SiteID, &cs.SiteName,
 		&cs.CustomerID, &cs.CustomerName)
@@ -775,5 +786,29 @@ func TenantsNeedingManifest(ctx context.Context, tx pgx.Tx, limit int) ([]uuid.U
 // tenant's stack is now configured with.
 func SetCloudTenantAccessHash(ctx context.Context, tx pgx.Tx, id uuid.UUID, hash string) error {
 	_, err := tx.Exec(ctx, `UPDATE cloud_tenants SET access_hash = $2 WHERE id = $1`, id, hash)
+	return err
+}
+
+// MarkCloudFirewallSyncSent records that a ruleset (by hash) was sent.
+func MarkCloudFirewallSyncSent(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, hash string) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_servers SET firewall_sync_hash = $2, firewall_sync_at = now() WHERE id = $1`, serverID, hash)
+	return err
+}
+
+// MarkCloudFirewallApplied records a firewall_sync's outcome: on success
+// the hash the server now runs ("" = the table was removed), else the error.
+func MarkCloudFirewallApplied(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, ok bool, hash, errMsg string) error {
+	if !ok {
+		_, err := tx.Exec(ctx, `UPDATE cloud_servers SET firewall_error = $2 WHERE id = $1`, serverID, errMsg)
+		return err
+	}
+	var h *string
+	if hash != "" {
+		h = &hash
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_servers SET firewall_applied_hash = $2, firewall_applied_at = now(), firewall_error = NULL
+		WHERE id = $1`, serverID, h)
 	return err
 }
