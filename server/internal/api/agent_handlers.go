@@ -69,7 +69,10 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		tok, err = store.LookupEnrollmentToken(ctx, tx, auth.HashToken(req.Token))
 		return err
 	})
-	if err != nil || tok.RevokedAt != nil || tok.ExpiresAt.Before(time.Now()) || tok.UseCount >= tok.MaxUses {
+	// A collector token never enrolls a device: collectors get no
+	// remote execution, and their tokens must not mint agents that do.
+	if err != nil || tok.Kind != store.TokenKindAgent || tok.RevokedAt != nil ||
+		tok.ExpiresAt.Before(time.Now()) || tok.UseCount >= tok.MaxUses {
 		writeError(w, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}

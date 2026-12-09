@@ -23,6 +23,14 @@ type Hardware struct {
 	MemTotal        int64          `json:"mem_total"`
 	Disks           []HardwareDisk `json:"disks"`
 	NICs            []HardwareNIC  `json:"nics"`
+	// Machine identity (DMI / machine-id), used to link the device to
+	// its BMC for out-of-band hardware monitoring and to keep
+	// collectors off cloud servers. Older agents leave them empty.
+	SystemVendor string `json:"system_vendor,omitempty"`
+	SystemModel  string `json:"system_model,omitempty"`
+	SystemSerial string `json:"system_serial,omitempty"`
+	SystemUUID   string `json:"system_uuid,omitempty"`
+	MachineID    string `json:"machine_id,omitempty"`
 }
 
 type HardwareDisk struct {

@@ -162,6 +162,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/devices/{id}", Perm: auth.PermDevicesRead, Handler: s.handleGetDevice},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/stats", Perm: auth.PermDevicesRead, Handler: s.handleDeviceStats},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/health", Perm: auth.PermDevicesRead, Handler: s.handleDeviceHealth},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/hardware", Perm: auth.PermDevicesRead, Handler: s.handleDeviceHardware},
 		{Method: "PUT", Pattern: "/api/v1/devices/{id}/tags", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceTags},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/decommission", Perm: auth.PermDevicesManage, Handler: s.handleDecommissionDevice},
 
@@ -317,6 +318,25 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/find", Perm: auth.PermCloudManage, Handler: s.handleFindInSnapshot},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/restore-files", Perm: auth.PermCloudManage, Handler: s.handleRestoreFiles},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/restore", Perm: auth.PermCloudManage, Handler: s.handleRestoreCloudTenant},
+
+		// Out-of-band hardware monitoring: collectors and BMC targets
+		// (tenant-scope permission checked in-handler).
+		{Method: "GET", Pattern: "/api/v1/collectors", Perm: auth.PermDevicesRead, Handler: s.handleListCollectors},
+		{Method: "PATCH", Pattern: "/api/v1/collectors/{id}", Perm: auth.PermDevicesManage, Handler: s.handleUpdateCollector},
+		{Method: "POST", Pattern: "/api/v1/collectors/{id}/revoke", Perm: auth.PermDevicesManage, Handler: s.handleRevokeCollector},
+		{Method: "DELETE", Pattern: "/api/v1/collectors/{id}", Perm: auth.PermDevicesManage, Handler: s.handleDeleteCollector},
+		{Method: "GET", Pattern: "/api/v1/bmc-targets", Perm: auth.PermDevicesRead, Handler: s.handleListBMCTargets},
+		{Method: "POST", Pattern: "/api/v1/bmc-targets", Perm: auth.PermDevicesManage, Handler: s.handleCreateBMCTarget},
+		{Method: "GET", Pattern: "/api/v1/bmc-targets/{id}", Perm: auth.PermDevicesRead, Handler: s.handleGetBMCTarget},
+		{Method: "PATCH", Pattern: "/api/v1/bmc-targets/{id}", Perm: auth.PermDevicesManage, Handler: s.handleUpdateBMCTarget},
+		{Method: "DELETE", Pattern: "/api/v1/bmc-targets/{id}", Perm: auth.PermDevicesManage, Handler: s.handleDeleteBMCTarget},
+		{Method: "POST", Pattern: "/api/v1/bmc-targets/{id}/trust", Perm: auth.PermDevicesManage, Handler: s.handleTrustBMCCertificate},
+
+		// Collector-facing (rmmcollector): enrollment token, then an
+		// Ed25519 request signature; see collector_handlers.go.
+		{Method: "POST", Pattern: "/collector/v1/enroll", Public: true, Handler: s.handleCollectorEnroll},
+		{Method: "GET", Pattern: "/collector/v1/targets", Public: true, Handler: s.handleCollectorTargets},
+		{Method: "POST", Pattern: "/collector/v1/snapshots", Public: true, Handler: s.handleCollectorSnapshots},
 
 		// Agent-facing: no user session; each handler authenticates the
 		// device itself (enrollment token / Ed25519 request signature).

@@ -33,6 +33,10 @@ type DeviceState struct {
 	Services      map[string]string // unit name -> substate (running, exited, failed, ...)
 
 	Software SoftwareState
+
+	// Hardware is the BMC snapshot linked to the device; nil when the
+	// device has no BMC target.
+	Hardware *HardwareState
 }
 
 // Finding is one condition that currently holds for a device.
@@ -202,6 +206,10 @@ func Evaluate(now time.Time, eff Effective, st DeviceState) (findings []Finding,
 	}
 	if eff.Kubernetes != nil {
 		f, ev := evaluateKubernetes(eff.Kubernetes, st)
+		findings, evaluated = append(findings, f...), append(evaluated, ev...)
+	}
+	if eff.Hardware != nil {
+		f, ev := evaluateHardware(now, eff.Hardware, st)
 		findings, evaluated = append(findings, f...), append(evaluated, ev...)
 	}
 

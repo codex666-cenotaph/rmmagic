@@ -1,0 +1,5 @@
+# Environment for rmmcollector.service.
+#
+# Extra CA bundle (PEM) for the rmmagic server certificate, when it is
+# issued by a private CA:
+#RMMCOLLECTOR_CA_FILE=/etc/ssl/certs/rmmagic-ca.pem

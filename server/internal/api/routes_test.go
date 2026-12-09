@@ -27,6 +27,13 @@ func TestEveryRouteDeclaresAuthorization(t *testing.T) {
 		// Device-authenticated in-handler: Ed25519 signature over the
 		// request path (see handleAgentReleaseDownload).
 		"GET /agent/v1/releases/{id}/download": true,
+		// Collector-authenticated in-handler: collector enrollment token /
+		// Ed25519 signature over the body or the request path (see
+		// collector_handlers.go). Collectors can only read their own
+		// targets and write their snapshots.
+		"POST /collector/v1/enroll":    true,
+		"GET /collector/v1/targets":    true,
+		"POST /collector/v1/snapshots": true,
 		// Unauthenticated by design: installers fetch the agent before the
 		// device has an identity. Serves only signed release binaries (no
 		// secrets; the agent embeds a public key) for a fixed os/arch

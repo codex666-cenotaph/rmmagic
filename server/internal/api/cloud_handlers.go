@@ -663,6 +663,13 @@ func (s *Server) handleCreateCloudServer(w http.ResponseWriter, r *http.Request)
 		if dev.OS != "linux" {
 			return errCloudConflict{"cloud servers must run Linux (this device runs " + dev.OS + ")"}
 		}
+		// A hardware collector holds BMC credentials; customer workloads
+		// must not run next to it.
+		if name, err := store.CollectorOnDevice(ctx, tx, dev.ID); err != nil {
+			return err
+		} else if name != "" {
+			return errCloudConflict{"the hardware collector " + name + " runs on this machine; cloud servers and collectors must be separate hosts"}
+		}
 		if req.Name == "" {
 			req.Name = dev.Hostname
 		}

@@ -216,6 +216,10 @@ type EvalDevice struct {
 	DiscoveryRules    []string
 	InstalledSoftware []string
 	Monitors          map[string]MonitorSnapshot
+
+	// Hardware is the latest BMC snapshot of the target linked to the
+	// device (out-of-band monitoring), nil when there is none.
+	Hardware *EvalHardware
 }
 
 // CollectEvalDevices loads all active devices with recent stats
@@ -299,6 +303,9 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 	svcRows.Close()
 
 	if err := loadEvalDiscovery(ctx, tx, out, idx); err != nil {
+		return nil, err
+	}
+	if err := loadEvalHardware(ctx, tx, out, idx); err != nil {
 		return nil, err
 	}
 	return out, nil

@@ -1,0 +1,53 @@
+[Unit]
+Description=rmmagic hardware collector (BMC / iLO monitoring)
+Documentation=https://github.com/codex666-cenotaph/rmmagic/blob/main/docs/HARDWARE.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/rmmcollector/identity.json
+
+[Service]
+Type=simple
+User=rmmcollector
+Group=rmmcollector
+EnvironmentFile=-/etc/default/rmmcollector
+ExecStart=/usr/bin/rmmcollector run --state-dir /var/lib/rmmcollector
+Restart=always
+RestartSec=10s
+
+# The collector only makes outbound HTTPS requests (to the BMCs and to
+# the rmmagic server) and keeps one file of state. Unlike the agent it
+# never runs scripts or installs anything, so it gets the full sandbox.
+StateDirectory=rmmcollector
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

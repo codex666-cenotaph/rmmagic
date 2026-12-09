@@ -10,6 +10,7 @@ COPY shared/ ./shared/
 COPY server/ ./server/
 COPY agent/ ./agent/
 COPY mcp/ ./mcp/
+COPY collector/ ./collector/
 
 RUN CGO_ENABLED=0 go build -o /app/rmmserver ./server/cmd/rmmserver
 

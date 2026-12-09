@@ -158,6 +158,8 @@ func ruleConfigured(eff alerts.Effective, ruleType string) bool {
 		return eff.Docker != nil
 	case alerts.RuleKubernetes:
 		return eff.Kubernetes != nil
+	case alerts.RuleHardware:
+		return eff.Hardware != nil
 	}
 	return false
 }
@@ -196,6 +198,25 @@ func evalState(now time.Time, dev store.EvalDevice) alerts.DeviceState {
 		}
 	}
 	st.Software = softwareState(now, dev)
+	st.Hardware = hardwareState(dev)
+	return st
+}
+
+// hardwareState decodes the device's BMC snapshot. Staleness is judged
+// by the evaluator (the rule sets the limit), so the age is passed on.
+// An undecodable document is treated as no component data.
+func hardwareState(dev store.EvalDevice) *alerts.HardwareState {
+	h := dev.Hardware
+	if h == nil {
+		return nil
+	}
+	st := &alerts.HardwareState{TargetName: h.TargetName, Error: h.Error, CollectedAt: h.CollectedAt}
+	if h.Status == "error" && st.Error == "" {
+		st.Error = "poll failed"
+	}
+	if len(h.Data) > 0 {
+		_ = json.Unmarshal(h.Data, &st.Data)
+	}
 	return st
 }
 

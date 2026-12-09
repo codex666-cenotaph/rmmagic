@@ -2,7 +2,11 @@ package collect
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -37,6 +41,14 @@ type Hardware struct {
 	MemTotal        int64          `json:"mem_total"`
 	Disks           []HardwareDisk `json:"disks"`
 	NICs            []HardwareNIC  `json:"nics"`
+	// Machine identity. The server links the device to its BMC (out-of-
+	// band hardware monitoring) by serial number / SMBIOS UUID, and uses
+	// the machine id to keep hardware collectors off cloud servers.
+	SystemVendor string `json:"system_vendor,omitempty"`
+	SystemModel  string `json:"system_model,omitempty"`
+	SystemSerial string `json:"system_serial,omitempty"`
+	SystemUUID   string `json:"system_uuid,omitempty"`
+	MachineID    string `json:"machine_id,omitempty"`
 }
 
 // Package and Service inventory comes from the OS-specific collectors in
@@ -111,7 +123,31 @@ func CollectHardware(ctx context.Context) (Hardware, error) {
 		hw.NICs = []HardwareNIC{}
 	}
 
+	readIdentity(&hw, "/")
 	return hw, nil
+}
+
+// readIdentity fills the machine identity from DMI (sysfs; the serial
+// and UUID files are root-only, which the agent is) and machine-id.
+// Missing files (other OSes, containers) leave the fields empty. root
+// is "/" outside tests.
+func readIdentity(hw *Hardware, root string) {
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			return ""
+		}
+		v := strings.TrimSpace(string(b))
+		if len(v) > 128 || !utf8.ValidString(v) {
+			return ""
+		}
+		return v
+	}
+	hw.SystemVendor = read("sys/class/dmi/id/sys_vendor")
+	hw.SystemModel = read("sys/class/dmi/id/product_name")
+	hw.SystemSerial = read("sys/class/dmi/id/product_serial")
+	hw.SystemUUID = strings.ToLower(read("sys/class/dmi/id/product_uuid"))
+	hw.MachineID = read("etc/machine-id")
 }
 
 // CollectPackages reports installed software via the OS-specific collector

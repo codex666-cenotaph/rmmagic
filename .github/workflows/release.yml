@@ -51,6 +51,9 @@ jobs:
           # Strip a leading "v" from the tag for the package version.
           export VERSION="${VERSION#v}"
           agent/packaging/build.sh --targets "linux/amd64 linux/arm64 windows/amd64"
+          # Hardware collector (separate, unprivileged package; no self-update).
+          collector/packaging/build.sh --targets "linux/amd64 linux/arm64"
+          (cd collector/packaging/dist && sha256sum rmmcollector* > SHA256SUMS.collector)
 
       # Authenticode-sign the Windows agent with the code-signing certificate
       # in Azure Key Vault. Must precede the Ed25519 update signature and the
@@ -118,5 +121,10 @@ jobs:
             agent/packaging/dist/rmmagent-windows-amd64.exe
             agent/packaging/dist/*.deb
             agent/packaging/dist/*.rpm
+            collector/packaging/dist/rmmcollector-linux-amd64
+            collector/packaging/dist/rmmcollector-linux-arm64
+            collector/packaging/dist/*.deb
+            collector/packaging/dist/*.rpm
+            collector/packaging/dist/SHA256SUMS.collector
             agent/packaging/dist/SHA256SUMS
             agent/packaging/dist/agent_releases.json

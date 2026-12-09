@@ -20,6 +20,7 @@ type enrollmentTokenJSON struct {
 	UseCount  int        `json:"use_count"`
 	RevokedAt *time.Time `json:"revoked_at"`
 	CreatedAt time.Time  `json:"created_at"`
+	Kind      string     `json:"kind"`
 }
 
 func (s *Server) handleListEnrollmentTokens(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +39,7 @@ func (s *Server) handleListEnrollmentTokens(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			out = append(out, enrollmentTokenJSON{t.ID, t.SiteID, t.SiteName,
-				t.ExpiresAt, t.MaxUses, t.UseCount, t.RevokedAt, t.CreatedAt})
+				t.ExpiresAt, t.MaxUses, t.UseCount, t.RevokedAt, t.CreatedAt, t.Kind})
 		}
 		return nil
 	})
@@ -56,8 +57,19 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 		SiteID    uuid.UUID  `json:"site_id"`
 		ExpiresAt *time.Time `json:"expires_at"`
 		MaxUses   int        `json:"max_uses"`
+		// Kind: "agent" (default) or "collector". A token enrolls only
+		// its own kind, so an agent token cannot enroll a collector and
+		// a collector token cannot enroll a device.
+		Kind string `json:"kind"`
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Kind == "" {
+		req.Kind = store.TokenKindAgent
+	}
+	if req.Kind != store.TokenKindAgent && req.Kind != store.TokenKindCollector {
+		writeError(w, http.StatusBadRequest, "kind must be agent or collector")
 		return
 	}
 	if req.MaxUses == 0 {
@@ -93,11 +105,11 @@ func (s *Server) handleCreateEnrollmentToken(w http.ResponseWriter, r *http.Requ
 		}
 		var err error
 		if id, err = store.CreateEnrollmentToken(ctx, tx, p.TenantID, req.SiteID,
-			p.UserID, hash, expires, req.MaxUses); err != nil {
+			p.UserID, hash, expires, req.MaxUses, req.Kind); err != nil {
 			return err
 		}
 		return recordAudit(ctx, tx, "enrollment_token.create", "enrollment_token", id, map[string]any{
-			"site_id": req.SiteID, "max_uses": req.MaxUses, "expires_at": expires,
+			"site_id": req.SiteID, "max_uses": req.MaxUses, "expires_at": expires, "kind": req.Kind,
 		})
 	})
 	if err != nil {

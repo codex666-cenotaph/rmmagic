@@ -215,6 +215,8 @@ func runServe(log *slog.Logger) {
 			mux.Handle("/agent/v1/monitors", srv.Handler())
 			// Subtree mount so the {id} download route reaches the API mux.
 			mux.Handle("/agent/v1/releases/", srv.Handler())
+			// Hardware collectors (rmmcollector): enroll, targets, snapshots.
+			mux.Handle("/collector/v1/", srv.Handler())
 			// Public installer downloads (latest agent binary per os/arch).
 			mux.Handle("/releases/", srv.Handler())
 			// Register the agent binaries compiled into this image (signed

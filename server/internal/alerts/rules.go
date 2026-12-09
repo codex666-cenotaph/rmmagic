@@ -63,6 +63,8 @@ type Rules struct {
 	// Discovered software (see software.go).
 	Docker     *DockerRule     `json:"docker,omitempty"`
 	Kubernetes *KubernetesRule `json:"kubernetes,omitempty"`
+	// Out-of-band hardware health from a BMC (see hardware.go).
+	Hardware *HardwareRule `json:"hardware,omitempty"`
 }
 
 func validSeverity(s Severity) bool {
@@ -71,8 +73,8 @@ func validSeverity(s Severity) bool {
 
 func (r Rules) Validate() error {
 	if r.CPUPct == nil && r.MemPct == nil && r.DiskPct == nil && r.Offline == nil && r.ServiceDown == nil &&
-		r.Docker == nil && r.Kubernetes == nil {
-		return errors.New("rules must define at least one of cpu_pct, mem_pct, disk_pct, offline, service_down, docker, kubernetes")
+		r.Docker == nil && r.Kubernetes == nil && r.Hardware == nil {
+		return errors.New("rules must define at least one of cpu_pct, mem_pct, disk_pct, offline, service_down, docker, kubernetes, hardware")
 	}
 	checkPct := func(name string, threshold float64, sev Severity) error {
 		if threshold <= 0 || threshold > 100 {
@@ -135,6 +137,11 @@ func (r Rules) Validate() error {
 			return err
 		}
 	}
+	if r.Hardware != nil {
+		if err := r.Hardware.validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -189,6 +196,7 @@ type Effective struct {
 	ServiceDown *RuleWithSource[ServiceRule]
 	Docker      *RuleWithSource[DockerRule]
 	Kubernetes  *RuleWithSource[KubernetesRule]
+	Hardware    *RuleWithSource[HardwareRule]
 }
 
 // Merge resolves policy inheritance for one device: policies are
@@ -223,6 +231,9 @@ func Merge(policies []ScopedPolicy) Effective {
 			}
 			if r := p.Rules.Kubernetes; r != nil {
 				eff.Kubernetes = &RuleWithSource[KubernetesRule]{Rule: *r, PolicyID: p.ID, ChannelIDs: p.ChannelIDs}
+			}
+			if r := p.Rules.Hardware; r != nil {
+				eff.Hardware = &RuleWithSource[HardwareRule]{Rule: *r, PolicyID: p.ID, ChannelIDs: p.ChannelIDs}
 			}
 		}
 	}

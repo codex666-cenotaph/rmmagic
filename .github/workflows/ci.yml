@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        module: [server, agent, shared]
+        module: [server, agent, shared, collector]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -161,6 +161,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           (cd server && govulncheck ./...)
           (cd agent && govulncheck ./...)
+          (cd collector && govulncheck ./...)
       # Scan the full history deterministically. gitleaks-action@v2 derives a
       # commit range from the event (<before>^..<head>); after force-pushes or
       # resets that base ref is unreachable, so it scanned 0 bytes and reported

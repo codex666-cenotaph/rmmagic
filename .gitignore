@@ -12,11 +12,14 @@ go.work.sum
 # a directory of the same name is re-included below).
 rmmagent
 rmmserver
+rmmcollector
 !rmmagent/
 !rmmserver/
+!rmmcollector/
 *.tsbuildinfo
 .run/
 deploy/rmmagic.env
 agent/packaging/.staging/
+collector/packaging/.staging/
 .dev-releases/
 deploy/acme-dns/config.cfg
