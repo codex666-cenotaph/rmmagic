@@ -274,19 +274,24 @@ Install methods (`install_method`, default `packages`):
   and rules for them, also need `scripts.execute` tenant-wide, because a
   rule runs the script unattended. Stored as `install: {method: "script",
   script_id, parameters}`; responses add `script_name`.
-- `winget` (Windows only): install winget package `winget.id`. Saving
-  generates three PowerShell scripts in the script library (category "App
-  deployment", tags `winget` and the package id): Install, Update and
-  Uninstall `<name>` (winget). Rules run the install script like a script
-  package; the update and uninstall scripts are run from Scripts or a
-  schedule. Updating the package regenerates the scripts it owns in place
-  (an archived one is recreated). `version` pins a version (empty =
-  latest); `scope` `machine` (default) installs for all users and falls
-  back to no scope when the package has no machine installer. Needs
-  `scripts.manage` and `scripts.execute` tenant-wide. Detection defaults to
-  `package_contains` the package name. Stored as `install: {method:
-  "winget", script_id, update_script_id, uninstall_script_id, winget: {id,
-  name, version, scope}}`.
+- `winget` (Windows only): install winget package `winget.id`. All winget
+  packages share three generic PowerShell scripts in the script library
+  (category "App deployment", tags `winget` and `winget-generic-<action>`):
+  Install, Update and Uninstall winget package. They read the package
+  from the script parameters `PackageId`, `PackageName`, `Version` and
+  `Scope`; the package stores those values. Saving a winget package
+  creates the scripts if missing and restores them if changed or archived
+  (a rename is kept). Rules run the install script like a script package;
+  the update and uninstall scripts are run from Scripts or a schedule with
+  the same `PackageId`. `version` pins a version (empty = latest); `scope`
+  `machine` (default) installs for all users and falls back to no scope
+  when the package has no machine installer. Needs `scripts.manage` and
+  `scripts.execute` tenant-wide. Detection defaults to `package_contains`
+  the package name. Stored as `install: {method: "winget", script_id,
+  update_script_id, uninstall_script_id, parameters: {PackageId,
+  PackageName, Version?, Scope}, winget: {id, name, version, scope}}`.
+  Packages saved before the generic scripts existed are moved onto them by
+  the deployment worker, and their own scripts are archived.
 
   The catalog is downloaded from
   `https://cdn.winget.microsoft.com/cache/source2.msix` on first search and
