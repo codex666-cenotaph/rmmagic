@@ -133,7 +133,7 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
       <div className="panel device-card">
         <h2>Online / offline</h2>
         <Donut
-          size={112}
+          size={120}
           thickness={14}
           centerLabel="active"
           segments={[
@@ -176,7 +176,7 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
       <div className="panel device-card">
         <h2>Server / workstation</h2>
         <Donut
-          size={112}
+          size={120}
           thickness={14}
           centerLabel="devices"
           segments={[
@@ -209,7 +209,7 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
         ) : (
           <>
             <Donut
-              size={112}
+              size={120}
               thickness={14}
               centerLabel="scanned"
               segments={stateSegs}

@@ -251,6 +251,7 @@ package installs, `script` jobs for script installs.
 | GET /app-packages | apps.read | `?archived=true` to include archived → `{packages: [AppPackage]}` |
 | POST /app-packages | apps.manage | `{name, description?, os: linux\|windows\|darwin, install_method?: packages\|script\|winget, packages?: [string], script_id?, script_parameters?: {NAME: value}, winget?: {id, name?, version?, scope?: machine\|any}, detection_method?: package_name\|package_contains\|service_contains, detection_names?: [string], timeout_s?}` → 201 `{id}` |
 | GET /app-packages/{id} | apps.read | → `AppPackage` |
+| GET /app-packages/{id}/status | apps.read | every device an enabled rule of the package targets → `{devices: [{device_id, hostname, customer_id, customer_name, site_name, online, rules: [string], state: installed\|succeeded\|installing\|pending\|failed, job_id, job_status, job_at, exit_code, error}], summary: {state: count}}`; `error` is the output tail of a failed install |
 | PUT /app-packages/{id} | apps.manage | same body as POST → 204 |
 | DELETE /app-packages/{id} | apps.manage | archive (soft-delete) → 204 |
 | GET /deployment-rules | apps.read | → `{rules: [DeploymentRule]}` |

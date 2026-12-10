@@ -182,6 +182,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/app-packages", Perm: auth.PermAppsRead, Handler: s.handleListAppPackages},
 		{Method: "POST", Pattern: "/api/v1/app-packages", Perm: auth.PermAppsManage, Handler: s.handleCreateAppPackage},
 		{Method: "GET", Pattern: "/api/v1/app-packages/{id}", Perm: auth.PermAppsRead, Handler: s.handleGetAppPackage},
+		{Method: "GET", Pattern: "/api/v1/app-packages/{id}/status", Perm: auth.PermAppsRead, Handler: s.handleAppPackageStatus},
 		{Method: "PUT", Pattern: "/api/v1/app-packages/{id}", Perm: auth.PermAppsManage, Handler: s.handleUpdateAppPackage},
 		{Method: "DELETE", Pattern: "/api/v1/app-packages/{id}", Perm: auth.PermAppsManage, Handler: s.handleArchiveAppPackage},
 

@@ -1355,6 +1355,32 @@ export const listAppPackages = (archived = false) =>
 export const getAppPackage = (id: string) =>
   request<AppPackage>("GET", `/app-packages/${id}`);
 
+export type PackageDeployState = "installed" | "installing" | "succeeded" | "failed" | "pending";
+
+export interface PackageDeviceStatus {
+  device_id: string;
+  hostname: string;
+  customer_id: string;
+  customer_name: string;
+  site_name: string;
+  online: boolean;
+  rules: string[];
+  state: PackageDeployState;
+  job_id: string | null;
+  job_status: string;
+  job_at: string | null;
+  exit_code: number | null;
+  // Output tail of a failed install.
+  error: string;
+}
+
+// Per-device deployment status of a package across its enabled rules.
+export const getAppPackageStatus = (id: string) =>
+  request<{ devices: PackageDeviceStatus[]; summary: Partial<Record<PackageDeployState, number>> }>(
+    "GET",
+    `/app-packages/${id}/status`,
+  );
+
 export const createAppPackage = (body: AppPackageBody) =>
   request<{ id: string }>("POST", "/app-packages", body);
 

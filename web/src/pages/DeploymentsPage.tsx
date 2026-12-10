@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, PageHeader, SectionHeader, fmtTime, IconActions, IconButton } from "../components/ui";
+import { ErrorText, Modal, PageHeader, SectionHeader, fmtTime, IconActions, IconButton } from "../components/ui";
 import { SiteSelect } from "../components/SiteSelect";
 import { WingetPicker } from "../components/WingetPicker";
 import { ArchiveIcon, EditIcon, TrashIcon } from "../components/icons";
@@ -13,16 +13,48 @@ import { ArchiveIcon, EditIcon, TrashIcon } from "../components/icons";
 // Deployment Rules that bind a package to a scope with tag/hostname
 // filters. The worker reconciles enabled rules hourly, pushing installs
 // to in-scope devices that don't already have the app.
+export const OS_LABEL: Record<api.PackageOS, string> = {
+  windows: "Windows",
+  linux: "Linux",
+  darwin: "macOS",
+};
+
+export const SOURCE_LABEL: Record<api.AppInstallMethod, string> = {
+  packages: "OS packages",
+  script: "Script",
+  winget: "winget",
+};
+
+export const pkgSource = (pkg: api.AppPackage): api.AppInstallMethod => pkg.install?.method ?? "packages";
+
+// What a package installs, as one short line.
+export function installSummary(pkg: api.AppPackage): string {
+  const m = pkgSource(pkg);
+  if (m === "winget") return pkg.install.winget?.id ?? "";
+  if (m === "script") return pkg.script_name ?? "";
+  return (pkg.install?.packages ?? []).join(", ");
+}
+
 export function DeploymentsPage() {
   const { can } = useAuth();
   const canManage = can("apps.manage");
   const qc = useQueryClient();
   const [showNewPkg, setShowNewPkg] = useState(false);
-  const [editingPkg, setEditingPkg] = useState<api.AppPackage | null>(null);
   const [showNewRule, setShowNewRule] = useState(false);
   const [editingRule, setEditingRule] = useState<api.DeploymentRule | null>(
     null,
   );
+  const [params, setParams] = useSearchParams();
+  const q = params.get("q") ?? "";
+  const customer = params.get("customer") ?? "";
+  const osF = params.get("os") ?? "";
+  const source = params.get("source") ?? "";
+  const setFilter = (k: string, v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set(k, v);
+    else next.delete(k);
+    setParams(next, { replace: true });
+  };
 
   const packages = useQuery({
     queryKey: ["app-packages"],
@@ -32,6 +64,15 @@ export function DeploymentsPage() {
     queryKey: ["deployment-rules"],
     queryFn: api.listDeploymentRules,
   });
+  // Customers and devices resolve each rule's scope to customers, for the
+  // customer filter.
+  const customersQ = useQuery({
+    queryKey: ["customers"],
+    queryFn: api.listCustomers,
+    enabled: can("org.read"),
+    staleTime: 60_000,
+  });
+  const devicesQ = useQuery({ queryKey: ["devices"], queryFn: api.listDevices, staleTime: 60_000 });
 
   const archivePkgMut = useMutation({
     mutationFn: (id: string) => api.archiveAppPackage(id),
@@ -44,6 +85,46 @@ export function DeploymentsPage() {
   });
 
   const pkgList = packages.data?.packages ?? [];
+  const ruleList = rules.data?.rules ?? [];
+  const customers = [...(customersQ.data?.customers ?? [])].sort((x, y) => x.name.localeCompare(y.name));
+
+  // Rule scope -> customer id ("*" = every customer).
+  const siteCustomer = new Map<string, string>();
+  const deviceCustomer = new Map<string, string>();
+  for (const d of devicesQ.data?.devices ?? []) {
+    siteCustomer.set(d.site_id, d.customer_id);
+    deviceCustomer.set(d.id, d.customer_id);
+  }
+  const ruleCustomer = (r: api.DeploymentRule): string | undefined => {
+    if (r.scope_type === "tenant") return "*";
+    if (r.scope_type === "customer") return r.scope_id ?? undefined;
+    if (r.scope_type === "site") return siteCustomer.get(r.scope_id ?? "");
+    return deviceCustomer.get(r.scope_id ?? "");
+  };
+  const rulesByPkg = new Map<string, api.DeploymentRule[]>();
+  for (const r of ruleList) rulesByPkg.set(r.package_id, [...(rulesByPkg.get(r.package_id) ?? []), r]);
+  const customerName = (id: string) => customers.find((c) => c.id === id)?.name;
+  const scopeText = (pkgRules: api.DeploymentRule[]) => {
+    const ids = new Set(pkgRules.map(ruleCustomer).filter((x): x is string => !!x));
+    if (ids.has("*")) return "All customers";
+    const names = [...ids].map((id) => customerName(id) ?? "—");
+    return names.length === 0 ? "—" : names.length <= 2 ? names.join(", ") : `${names.length} customers`;
+  };
+
+  const ql = q.trim().toLowerCase();
+  const visible = pkgList
+    .filter((pkg) => {
+      if (osF && pkg.os !== osF) return false;
+      if (source && pkgSource(pkg) !== source) return false;
+      if (customer) {
+        const ids = (rulesByPkg.get(pkg.id) ?? []).map(ruleCustomer);
+        if (!ids.includes("*") && !ids.includes(customer)) return false;
+      }
+      if (ql && !`${pkg.name} ${pkg.description} ${installSummary(pkg)}`.toLowerCase().includes(ql)) return false;
+      return true;
+    })
+    .sort((x, y) => x.name.localeCompare(y.name));
+  const filtered = !!(q || customer || osF || source);
 
   return (
     <div>
@@ -55,10 +136,10 @@ export function DeploymentsPage() {
       <section className="page-section">
         <SectionHeader
           title="Packages"
-          description="What to install, and how to detect it's already there."
+          description="What to install, and how to detect it's already there. Open a package for its deployment status."
           actions={
             canManage && (
-              <button type="button" onClick={() => setShowNewPkg(true)}>
+              <button type="button" className="primary" onClick={() => setShowNewPkg(true)}>
                 New package
               </button>
             )
@@ -66,35 +147,148 @@ export function DeploymentsPage() {
         />
         <ErrorText error={packages.error} />
         {packages.isLoading && <p>Loading…</p>}
-        {(showNewPkg || editingPkg) && (
+        {showNewPkg && (
           <PackageForm
-            pkg={editingPkg ?? undefined}
-            onClose={() => {
-              setShowNewPkg(false);
-              setEditingPkg(null);
-            }}
+            onClose={() => setShowNewPkg(false)}
             onSaved={() => {
               setShowNewPkg(false);
-              setEditingPkg(null);
               void qc.invalidateQueries({ queryKey: ["app-packages"] });
             }}
           />
         )}
-        {pkgList.length === 0 && !packages.isLoading && (
+        {pkgList.length === 0 && !packages.isLoading ? (
           <p className="muted">No packages yet.</p>
+        ) : (
+          <>
+            <div className="toolbar">
+              <input
+                type="search"
+                className="filter-input"
+                placeholder="Search packages…"
+                aria-label="Search packages"
+                value={q}
+                onChange={(e) => setFilter("q", e.target.value)}
+              />
+              {customers.length > 0 && (
+                <select
+                  className="filter-select"
+                  aria-label="Customer"
+                  value={customer}
+                  onChange={(e) => setFilter("customer", e.target.value)}
+                >
+                  <option value="">All customers</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                className="filter-select"
+                aria-label="Operating system"
+                value={osF}
+                onChange={(e) => setFilter("os", e.target.value)}
+              >
+                <option value="">All platforms</option>
+                {(Object.keys(OS_LABEL) as api.PackageOS[]).map((o) => (
+                  <option key={o} value={o}>
+                    {OS_LABEL[o]}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="filter-select"
+                aria-label="Source"
+                value={source}
+                onChange={(e) => setFilter("source", e.target.value)}
+              >
+                <option value="">All sources</option>
+                {(Object.keys(SOURCE_LABEL) as api.AppInstallMethod[]).map((m) => (
+                  <option key={m} value={m}>
+                    {SOURCE_LABEL[m]}
+                  </option>
+                ))}
+              </select>
+              {filtered && (
+                <button type="button" className="link-btn" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+                  Clear filters
+                </button>
+              )}
+              <span className="muted toolbar-count">
+                {visible.length === pkgList.length ? `${pkgList.length} packages` : `${visible.length} of ${pkgList.length}`}
+              </span>
+            </div>
+            <div className="card table-card">
+              <table className="data package-table">
+                <thead>
+                  <tr>
+                    <th>Package</th>
+                    <th>OS</th>
+                    <th>Source</th>
+                    <th>Installs</th>
+                    <th>Customers</th>
+                    <th>Rules</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((pkg) => {
+                    const pkgRules = rulesByPkg.get(pkg.id) ?? [];
+                    const enabled = pkgRules.filter((r) => r.enabled).length;
+                    return (
+                      <tr key={pkg.id}>
+                        <td className="package-name-cell">
+                          <Link to={`/deployments/packages/${pkg.id}`} className="device-link">
+                            {pkg.name}
+                          </Link>
+                          {pkg.description && <span className="muted package-desc"> {pkg.description}</span>}
+                        </td>
+                        <td>{OS_LABEL[pkg.os]}</td>
+                        <td>
+                          <span className="badge badge-sm">{SOURCE_LABEL[pkgSource(pkg)]}</span>
+                        </td>
+                        <td className="mono nowrap-ellipsis" title={installSummary(pkg)}>
+                          {installSummary(pkg) || "—"}
+                        </td>
+                        <td className="nowrap">{scopeText(pkgRules)}</td>
+                        <td className="nowrap">
+                          {pkgRules.length === 0 ? (
+                            <span className="muted">none</span>
+                          ) : (
+                            `${enabled} of ${pkgRules.length} enabled`
+                          )}
+                        </td>
+                        <td>
+                          {canManage && (
+                            <IconActions>
+                              <IconButton
+                                label="Archive"
+                                name={pkg.name}
+                                icon={<ArchiveIcon />}
+                                tone="danger"
+                                onClick={() => {
+                                  if (confirm(`Archive package "${pkg.name}"?`)) archivePkgMut.mutate(pkg.id);
+                                }}
+                              />
+                            </IconActions>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {visible.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="muted">
+                        No packages match these filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
-        {pkgList.map((pkg) => (
-          <PackageCard
-            key={pkg.id}
-            pkg={pkg}
-            canManage={canManage}
-            onEdit={() => setEditingPkg(pkg)}
-            onArchive={() => {
-              if (confirm(`Archive package "${pkg.name}"?`))
-                archivePkgMut.mutate(pkg.id);
-            }}
-          />
-        ))}
       </section>
 
       <section className="page-section">
@@ -131,33 +325,35 @@ export function DeploymentsPage() {
             }}
           />
         )}
-        {(rules.data?.rules ?? []).length === 0 && !rules.isLoading && (
+        {ruleList.length === 0 && !rules.isLoading && (
           <p className="muted">No deployment rules yet.</p>
         )}
-        {(rules.data?.rules ?? []).map((rule) => (
-          <RuleCard
-            key={rule.id}
-            rule={rule}
-            canManage={canManage}
-            onEdit={() => setEditingRule(rule)}
-            onDelete={() => {
-              if (confirm(`Delete rule "${rule.name}"?`))
-                deleteRuleMut.mutate(rule.id);
-            }}
-          />
-        ))}
+        {ruleList
+          .filter((r) => !customer || [customer, "*"].includes(ruleCustomer(r) ?? ""))
+          .map((rule) => (
+            <RuleCard
+              key={rule.id}
+              rule={rule}
+              canManage={canManage}
+              onEdit={() => setEditingRule(rule)}
+              onDelete={() => {
+                if (confirm(`Delete rule "${rule.name}"?`))
+                  deleteRuleMut.mutate(rule.id);
+              }}
+            />
+          ))}
       </section>
     </div>
   );
 }
 
-const DETECTION_LABEL: Record<api.AppDetectionMethod, string> = {
+export const DETECTION_LABEL: Record<api.AppDetectionMethod, string> = {
   package_name: "Installed package (exact name)",
   package_contains: "Installed software name contains",
   service_contains: "Service name contains",
 };
 
-function PackageCard({
+export function PackageCard({
   pkg,
   canManage,
   onEdit,
@@ -250,7 +446,7 @@ function PackageCard({
   );
 }
 
-function RuleCard({
+export function RuleCard({
   rule,
   canManage,
   onEdit,
@@ -313,7 +509,7 @@ const LANGS_FOR_OS: Record<api.PackageOS, api.ScriptLanguage[]> = {
   darwin: ["bash", "python"],
 };
 
-function PackageForm({
+export function PackageForm({
   pkg,
   onClose,
   onSaved,
@@ -348,6 +544,7 @@ function PackageForm({
   );
   const [timeoutS, setTimeoutS] = useState(String(pkg?.timeout_s ?? 600));
   const [err, setErr] = useState("");
+  const [step, setStep] = useState(0);
   // winget installs
   const prevWinget = pkg?.install?.method === "winget" ? pkg.install.winget : undefined;
   const [wingetPkg, setWingetPkg] = useState<api.WingetPackage | null>(
@@ -466,222 +663,364 @@ function PackageForm({
     mut.mutate({ ...base, script_id: scriptId, script_parameters });
   }
 
-  return (
-    <form className="card form" onSubmit={submit}>
-      <h3>{isEditing ? "Edit package" : "New package"}</h3>
-      <label>
-        Name
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
-        />
-      </label>
-      <label>
-        Description
-        <input
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-        />
-      </label>
-      <label>
-        Platform
-        <select
-          value={os}
-          onChange={(e) => chooseOS(e.target.value as api.PackageOS)}
-        >
-          <option value="linux">Linux</option>
-          <option value="windows">Windows</option>
-          <option value="darwin">macOS</option>
-        </select>
-      </label>
-      <div>
-        <span className="field-label">Install with</span>
-        <div className="tabs segmented" role="group" aria-label="Install method">
-          {methods.map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={method === m ? "tab active" : "tab"}
-              aria-pressed={method === m}
-              onClick={() => setMethod(m)}
-            >
-              {m === "packages" ? "OS packages" : m === "script" ? "Script" : "winget"}
-            </button>
-          ))}
-        </div>
-      </div>
+  const STEPS = ["Basics", "Install", "Detection", "Review"];
+  const last = STEPS.length - 1;
+  // Per-step checks, so Next only moves on when the step is complete.
+  function stepError(n: number): string {
+    if (n === 0 && !name.trim()) return "Give the package a name";
+    if (n === 1) {
+      if (method === "winget" && !wingetPkg) return "Search for and choose a winget package";
+      if (method === "winget" && !canWinget) return "winget packages need the scripts.manage and scripts.execute permissions";
+      if (method === "packages" && tokenize(packagesText, false).length === 0) return "At least one package is required";
+      if (method === "script" && !scriptId) return "Choose the install script";
+      if (method === "script") {
+        const missing = (script?.parameters ?? []).find((d) => d.required && !d.default && !params[d.name]);
+        if (missing) return `Fill in the required parameter ${missing.name}`;
+      }
+    }
+    if (n === 2 && method !== "packages" && tokenize(detectText, detectMethod !== "package_name").length === 0)
+      return "Script and winget installs need detection names, or the installer would rerun every hour";
+    return "";
+  }
+  function next() {
+    const e = stepError(step);
+    setErr(e);
+    if (!e) setStep((x) => Math.min(last, x + 1));
+  }
+  const methodLabel = method === "packages" ? "OS packages" : method === "script" ? "Script" : "winget";
+  const detectNamesPreview = tokenize(detectText, detectMethod !== "package_name");
 
-      {method === "winget" ? (
-        <>
-          <div>
-            <span className="field-label">winget package</span>
-            <WingetPicker selected={wingetPkg} onSelect={chooseWinget} />
-          </div>
-          <div className="form-row">
-            <label>
-              Version
-              <input
-                value={wingetVersion}
-                onChange={(e) => setWingetVersion(e.target.value)}
-                placeholder={wingetPkg?.version ? `latest (${wingetPkg.version})` : "latest"}
-              />
-              <span className="muted">Leave blank to always install the latest version.</span>
-            </label>
-            <label>
-              Scope
-              <select
-                value={wingetScope}
-                onChange={(e) => setWingetScope(e.target.value as "machine" | "any")}
+  return (
+    <Modal title={isEditing ? `Edit package: ${pkg!.name}` : "New package"} onClose={onClose}>
+      <form
+        className="form wizard"
+        onSubmit={(ev) => {
+          if (step < last) {
+            ev.preventDefault();
+            next();
+            return;
+          }
+          submit(ev);
+        }}
+      >
+        <ol className="wizard-steps" aria-label="Steps">
+          {STEPS.map((label, n) => (
+            <li key={label} className={n === step ? "current" : n < step ? "done" : ""}>
+              <button
+                type="button"
+                disabled={n > step && !!stepError(step)}
+                onClick={() => {
+                  // Jump back freely; forward only through valid steps.
+                  for (let k = step; k < n; k++) {
+                    const e = stepError(k);
+                    if (e) {
+                      setErr(e);
+                      setStep(k);
+                      return;
+                    }
+                  }
+                  setErr("");
+                  setStep(n);
+                }}
               >
-                <option value="machine">Machine-wide (all users)</option>
-                <option value="any">Any (let winget choose)</option>
-              </select>
-              <span className="muted">Falls back to any scope when there's no machine-wide installer.</span>
-            </label>
-          </div>
-          <p className="muted">
-            Saving generates three PowerShell scripts in the script library:{" "}
-            <strong>Install</strong>, <strong>Update</strong> and <strong>Uninstall</strong>{" "}
-            {wingetPkg ? wingetPkg.name : "the package"} (winget). Deployment rules run the install
-            script; run the update and uninstall scripts from Scripts or a schedule. Editing this
-            package regenerates them. winget needs Windows 10 1809+, Windows 11 or Server 2022+; the
-            scripts install it if it's missing.
-          </p>
-          {!canWinget && (
-            <p className="error">winget packages need the scripts.manage and scripts.execute permissions.</p>
-          )}
-        </>
-      ) : method === "packages" ? (
-        <label>
-          Install packages
-          <input
-            value={packagesText}
-            onChange={(e) => setPackagesText(e.target.value)}
-            placeholder="nginx curl"
-            required
-          />
-          <span className="muted">
-            Space- or comma-separated names for the host package manager (apt/dnf).
-          </span>
-        </label>
-      ) : (
-        <>
+                <span className="wizard-num">{n + 1}</span> {label}
+              </button>
+            </li>
+          ))}
+        </ol>
+
+        {step === 0 && (
+          <>
           <label>
-            Install script
-            <select
-              value={scriptId}
-              onChange={(e) => setScriptId(e.target.value)}
+            Name
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
               required
-              disabled={!can("scripts.read")}
+            />
+          </label>
+          <label>
+            Description
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </label>
+          <label>
+            Platform
+            <select
+              value={os}
+              onChange={(e) => chooseOS(e.target.value as api.PackageOS)}
             >
-              <option value="">
-                {scripts.isLoading ? "Loading scripts…" : "Choose a script from the library…"}
-              </option>
-              {usableScripts.map((sc) => (
-                <option key={sc.id} value={sc.id}>
-                  {sc.name} ({sc.language})
+              <option value="linux">Linux</option>
+              <option value="windows">Windows</option>
+              <option value="darwin">macOS</option>
+            </select>
+          </label>
+          </>
+        )}
+
+        {step === 1 && (
+          <>
+          <div>
+            <span className="field-label">Install with</span>
+            <div className="tabs segmented" role="group" aria-label="Install method">
+              {methods.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={method === m ? "tab active" : "tab"}
+                  aria-pressed={method === m}
+                  onClick={() => setMethod(m)}
+                >
+                  {m === "packages" ? "OS packages" : m === "script" ? "Script" : "winget"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {method === "winget" ? (
+            <>
+              <div>
+                <span className="field-label">winget package</span>
+                <WingetPicker selected={wingetPkg} onSelect={chooseWinget} />
+              </div>
+              <div className="form-row">
+                <label>
+                  Version
+                  <input
+                    value={wingetVersion}
+                    onChange={(e) => setWingetVersion(e.target.value)}
+                    placeholder={wingetPkg?.version ? `latest (${wingetPkg.version})` : "latest"}
+                  />
+                  <span className="muted">Leave blank to always install the latest version.</span>
+                </label>
+                <label>
+                  Scope
+                  <select
+                    value={wingetScope}
+                    onChange={(e) => setWingetScope(e.target.value as "machine" | "any")}
+                  >
+                    <option value="machine">Machine-wide (all users)</option>
+                    <option value="any">Any (let winget choose)</option>
+                  </select>
+                  <span className="muted">Falls back to any scope when there's no machine-wide installer.</span>
+                </label>
+              </div>
+              <p className="muted">
+                Saving generates three PowerShell scripts in the script library:{" "}
+                <strong>Install</strong>, <strong>Update</strong> and <strong>Uninstall</strong>{" "}
+                {wingetPkg ? wingetPkg.name : "the package"} (winget). Deployment rules run the install
+                script; run the update and uninstall scripts from Scripts or a schedule. Editing this
+                package regenerates them. winget needs Windows 10 1809+, Windows 11 or Server 2022+; the
+                scripts install it if it's missing.
+              </p>
+              {!canWinget && (
+                <p className="error">winget packages need the scripts.manage and scripts.execute permissions.</p>
+              )}
+            </>
+          ) : method === "packages" ? (
+            <label>
+              Install packages
+              <input
+                value={packagesText}
+                onChange={(e) => setPackagesText(e.target.value)}
+                placeholder="nginx curl"
+                required
+              />
+              <span className="muted">
+                Space- or comma-separated names for the host package manager (apt/dnf).
+              </span>
+            </label>
+          ) : (
+            <>
+              <label>
+                Install script
+                <select
+                  value={scriptId}
+                  onChange={(e) => setScriptId(e.target.value)}
+                  required
+                  disabled={!can("scripts.read")}
+                >
+                  <option value="">
+                    {scripts.isLoading ? "Loading scripts…" : "Choose a script from the library…"}
+                  </option>
+                  {usableScripts.map((sc) => (
+                    <option key={sc.id} value={sc.id}>
+                      {sc.name} ({sc.language})
+                    </option>
+                  ))}
+                </select>
+                <span className="muted">
+                  Runs on each target device like a script job (as SYSTEM / root). Only{" "}
+                  {LANGS_FOR_OS[os].join(", ")} scripts can run on {os}.{" "}
+                  {scripts.isSuccess && usableScripts.length === 0 && (
+                    <>
+                      No matching scripts — <Link to="/scripts">add one in Scripts</Link>.
+                    </>
+                  )}
+                  {!can("scripts.read") && "You need scripts.read to pick a script."}
+                </span>
+              </label>
+              {script && script.parameters.length > 0 && (
+                <fieldset>
+                  <legend>Script parameters</legend>
+                  {script.parameters.map((d) => (
+                    <label key={d.name}>
+                      <span>
+                        <span className="mono">{d.name}</span>
+                        {d.required && !d.default && " *"}
+                      </span>
+                      <input
+                        value={params[d.name] ?? ""}
+                        placeholder={d.default ? `default: ${d.default}` : ""}
+                        required={!!d.required && !d.default}
+                        onChange={(e) =>
+                          setParams((p) => ({ ...p, [d.name]: e.target.value }))
+                        }
+                      />
+                      {d.description && <span className="muted">{d.description}</span>}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+            </>
+          )}
+
+          </>
+        )}
+
+        {step === 2 && (
+          <>
+          <label>
+            Detect installed by
+            <select
+              value={detectMethod}
+              onChange={(e) => setDetectMethod(e.target.value as api.AppDetectionMethod)}
+            >
+              {(Object.keys(DETECTION_LABEL) as api.AppDetectionMethod[]).map((m) => (
+                <option key={m} value={m}>
+                  {DETECTION_LABEL[m]}
                 </option>
               ))}
             </select>
+          </label>
+          <label>
+            {method !== "packages" ? "Detection names" : "Detection names (optional)"}
+            <input
+              value={detectText}
+              onChange={(e) => setDetectText(e.target.value)}
+              required={method === "script"}
+              placeholder={
+                detectMethod === "service_contains"
+                  ? "ScreenConnect Client"
+                  : detectMethod === "package_contains"
+                    ? "ScreenConnect"
+                    : "leave blank to detect by install packages"
+              }
+            />
             <span className="muted">
-              Runs on each target device like a script job (as SYSTEM / root). Only{" "}
-              {LANGS_FOR_OS[os].join(", ")} scripts can run on {os}.{" "}
-              {scripts.isSuccess && usableScripts.length === 0 && (
-                <>
-                  No matching scripts — <Link to="/scripts">add one in Scripts</Link>.
-                </>
-              )}
-              {!can("scripts.read") && "You need scripts.read to pick a script."}
+              {detectMethod === "package_name"
+                ? "Space- or comma-separated package names; every one must be installed."
+                : "Comma-separated; every one must match (case-insensitive) a name in the device's inventory."}{" "}
+              Devices that match are skipped.
             </span>
           </label>
-          {script && script.parameters.length > 0 && (
-            <fieldset>
-              <legend>Script parameters</legend>
-              {script.parameters.map((d) => (
-                <label key={d.name}>
-                  <span>
-                    <span className="mono">{d.name}</span>
-                    {d.required && !d.default && " *"}
-                  </span>
-                  <input
-                    value={params[d.name] ?? ""}
-                    placeholder={d.default ? `default: ${d.default}` : ""}
-                    required={!!d.required && !d.default}
-                    onChange={(e) =>
-                      setParams((p) => ({ ...p, [d.name]: e.target.value }))
-                    }
-                  />
-                  {d.description && <span className="muted">{d.description}</span>}
-                </label>
-              ))}
-            </fieldset>
-          )}
-        </>
-      )}
+          <label>
+            Timeout (seconds)
+            <input
+              type="number"
+              min={1}
+              max={86400}
+              value={timeoutS}
+              onChange={(e) => setTimeoutS(e.target.value)}
+            />
+          </label>
+          </>
+        )}
 
-      <label>
-        Detect installed by
-        <select
-          value={detectMethod}
-          onChange={(e) => setDetectMethod(e.target.value as api.AppDetectionMethod)}
-        >
-          {(Object.keys(DETECTION_LABEL) as api.AppDetectionMethod[]).map((m) => (
-            <option key={m} value={m}>
-              {DETECTION_LABEL[m]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        {method !== "packages" ? "Detection names" : "Detection names (optional)"}
-        <input
-          value={detectText}
-          onChange={(e) => setDetectText(e.target.value)}
-          required={method === "script"}
-          placeholder={
-            detectMethod === "service_contains"
-              ? "ScreenConnect Client"
-              : detectMethod === "package_contains"
-                ? "ScreenConnect"
-                : "leave blank to detect by install packages"
-          }
-        />
-        <span className="muted">
-          {detectMethod === "package_name"
-            ? "Space- or comma-separated package names; every one must be installed."
-            : "Comma-separated; every one must match (case-insensitive) a name in the device's inventory."}{" "}
-          Devices that match are skipped.
-        </span>
-      </label>
-      <label>
-        Timeout (seconds)
-        <input
-          type="number"
-          min={1}
-          max={86400}
-          value={timeoutS}
-          onChange={(e) => setTimeoutS(e.target.value)}
-        />
-      </label>
-      {err && <p className="error">{err}</p>}
-      <div className="form-actions">
-        <button
-          type="submit"
-          className="primary"
-          disabled={mut.isPending || (method === "winget" && (!wingetPkg || !canWinget))}
-        >
-          {isEditing ? "Save" : "Create"}
-        </button>
-        <button type="button" onClick={onClose}>
-          Cancel
-        </button>
-      </div>
-    </form>
+        {step === 3 && (
+          <dl className="meta-grid wizard-review">
+            <div>
+              <dt>Name</dt>
+              <dd>{name}</dd>
+            </div>
+            {description && (
+              <div>
+                <dt>Description</dt>
+                <dd>{description}</dd>
+              </div>
+            )}
+            <div>
+              <dt>Platform</dt>
+              <dd>{OS_LABEL[os]}</dd>
+            </div>
+            <div>
+              <dt>Install with</dt>
+              <dd>
+                {methodLabel}:{" "}
+                <span className="mono">
+                  {method === "winget"
+                    ? `${wingetPkg?.id ?? ""}${wingetVersion ? ` ${wingetVersion}` : ""}`
+                    : method === "packages"
+                      ? tokenize(packagesText, false).join(", ")
+                      : script?.name ?? ""}
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt>Detected by</dt>
+              <dd>
+                {detectNamesPreview.length > 0 ? (
+                  <>
+                    <span className="muted">{DETECTION_LABEL[detectMethod]}:</span>{" "}
+                    <span className="mono">{detectNamesPreview.join(", ")}</span>
+                  </>
+                ) : (
+                  "install packages"
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Timeout</dt>
+              <dd>{Math.round((Number(timeoutS) || 600) / 60)} min</dd>
+            </div>
+          </dl>
+        )}
+
+        {err && <p className="error">{err}</p>}
+        <div className="form-actions wizard-actions">
+          {step > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setErr("");
+                setStep((x) => x - 1);
+              }}
+            >
+              Back
+            </button>
+          )}
+          <span className="spacer" />
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          {step < last ? (
+            <button type="submit" className="primary">
+              Next
+            </button>
+          ) : (
+            <button type="submit" className="primary" disabled={mut.isPending}>
+              {mut.isPending ? "Saving…" : isEditing ? "Save" : "Create package"}
+            </button>
+          )}
+        </div>
+      </form>
+    </Modal>
   );
 }
 
-function RuleForm({
+export function RuleForm({
   rule,
   packages,
   onClose,

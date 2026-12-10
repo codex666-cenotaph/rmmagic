@@ -20,6 +20,7 @@ import { SchedulesPage, HealthChecksPage } from "./pages/SchedulesPage";
 import { SoftwarePage } from "./pages/SoftwarePage";
 import { AppsPage } from "./pages/AppsPage";
 import { DeploymentsPage } from "./pages/DeploymentsPage";
+import { PackageDetailPage } from "./pages/PackageDetailPage";
 import { UpdatesPage } from "./pages/UpdatesPage";
 import { OSUpdatesPage } from "./pages/OSUpdatesPage";
 import { OSUpdatePoliciesPage } from "./pages/OSUpdatePoliciesPage";
@@ -84,6 +85,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/schedules" element={<SchedulesPage />} />
               <Route path="/health-checks" element={<HealthChecksPage />} />
               <Route path="/deployments" element={<DeploymentsPage />} />
+              <Route path="/deployments/packages/:id" element={<PackageDetailPage />} />
               <Route path="/apps" element={<AppsPage />} />
               <Route path="/update-overview" element={<UpdatesOverviewPage />} />
               <Route path="/os-updates" element={<OSUpdatesPage />} />

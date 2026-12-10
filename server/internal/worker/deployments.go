@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -195,101 +194,16 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 	return created, nil
 }
 
-// deviceMatchesRule reports whether a device passes a rule's OS/tag/
-// hostname filters. The package OS is mandatory; a rule never offers an
-// app to a device of a different platform.
+// The matching helpers live in the store so the API can report per-device
+// deployment status with exactly the reconciler's rules.
 func deviceMatchesRule(dev store.Device, packageOS string, f store.DeploymentFilters, hostRe *regexp.Regexp) bool {
-	if !strings.EqualFold(dev.OS, packageOS) {
-		return false
-	}
-	if len(f.Tags) > 0 && !tagsMatch(dev.Tags, f.Tags, f.TagsMatch) {
-		return false
-	}
-	if hostRe != nil && !hostRe.MatchString(dev.Hostname) {
-		return false
-	}
-	return true
+	return store.DeviceMatchesRule(dev, packageOS, f, hostRe)
 }
 
-// tagsMatch implements the any/all semantics over a device's tag set.
-func tagsMatch(deviceTags, want []string, mode string) bool {
-	has := make(map[string]bool, len(deviceTags))
-	for _, t := range deviceTags {
-		has[t] = true
-	}
-	if mode == "all" {
-		for _, t := range want {
-			if !has[t] {
-				return false
-			}
-		}
-		return true
-	}
-	// default: any
-	for _, t := range want {
-		if has[t] {
-			return true
-		}
-	}
-	return false
-}
-
-// deviceHasApp reports whether the device's inventory satisfies the
-// detection: every name must match (exactly, for package_name; as a
-// case-insensitive substring of a software or service name for the
-// *_contains methods). A device with no inventory is treated as not having
-// the app, so the rule will offer the install.
 func deviceHasApp(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, det store.AppDetection) (bool, error) {
-	if len(det.Names) == 0 {
-		return false, nil
-	}
-	inv, err := store.GetInventory(ctx, tx, deviceID)
-	if err != nil {
-		return false, err
-	}
-	var have []string
-	switch det.Method {
-	case store.DetectServiceContains:
-		var svcs []store.ServiceState
-		if len(inv.Services) > 0 {
-			_ = json.Unmarshal(inv.Services, &svcs)
-		}
-		for _, s := range svcs {
-			have = append(have, strings.ToLower(s.Name))
-		}
-	default:
-		var pkgs []store.SoftwarePackage
-		if len(inv.Packages) > 0 {
-			_ = json.Unmarshal(inv.Packages, &pkgs)
-		}
-		for _, p := range pkgs {
-			have = append(have, strings.ToLower(p.Name))
-		}
-	}
-	if len(have) == 0 {
-		return false, nil
-	}
-	return detectionMatches(have, det), nil
+	return store.DeviceHasApp(ctx, tx, deviceID, det)
 }
 
-// detectionMatches applies the detection to lowercased inventory names.
 func detectionMatches(have []string, det store.AppDetection) bool {
-	for _, want := range det.Names {
-		want = strings.ToLower(want)
-		found := false
-		for _, h := range have {
-			if det.Method == store.DetectPackageName {
-				found = h == want
-			} else {
-				found = strings.Contains(h, want)
-			}
-			if found {
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	return store.DetectionMatches(have, det)
 }

@@ -6501,12 +6501,35 @@ label.choice-card > span {
   margin: 10px 0 0;
 }
 .device-card .donut-wrap {
-  justify-content: flex-start;
-  gap: 18px;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: nowrap;
+}
+.device-card .donut-wrap > :first-child {
+  flex-shrink: 0;
 }
 .device-card .legend {
   min-width: 0;
-  flex: 1;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.device-card .legend li,
+.device-card .legend button.legend-btn {
+  font-size: 12.5px;
+  gap: 6px;
+  min-width: 0;
+}
+.device-card .legend-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-card .legend-value {
+  min-width: 0;
 }
 .device-list-rollup {
   padding: 0;
@@ -6522,6 +6545,8 @@ label.choice-card > span {
   color: var(--text);
   font: inherit;
   text-align: left;
+  justify-content: flex-start;
+  box-shadow: none;
   cursor: pointer;
   border-radius: 12px;
 }
@@ -6534,4 +6559,115 @@ label.choice-card > span {
 }
 .device-list-body > .toolbar {
   margin-top: 14px;
+}
+
+/* ============================================================
+   App deployment — package table, wizard, package page
+   ============================================================ */
+
+.package-table td {
+  white-space: nowrap;
+}
+.package-table .package-name-cell {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.package-table .package-desc {
+  font-size: 12.5px;
+}
+.package-table .nowrap-ellipsis {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wizard-steps {
+  display: flex;
+  gap: 6px;
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+  flex-wrap: wrap;
+}
+.wizard-steps li {
+  flex: 1;
+  min-width: 110px;
+}
+.wizard-steps button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid var(--border-soft);
+  border-radius: 0;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.wizard-steps button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.wizard-steps .wizard-num {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--border-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.wizard-steps li.current button {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.wizard-steps li.current .wizard-num {
+  background: var(--accent);
+  color: #fff;
+}
+.wizard-steps li.done .wizard-num {
+  background: var(--green);
+  color: #fff;
+}
+.wizard-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wizard-actions .spacer {
+  flex: 1;
+}
+.modal form.wizard {
+  max-width: none;
+  min-width: min(560px, 100%);
+}
+
+.breadcrumb {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.package-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  gap: 18px;
+  margin-bottom: 8px;
+}
+@media (max-width: 900px) {
+  .package-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.package-error {
+  max-height: 240px;
+  margin: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
 }
