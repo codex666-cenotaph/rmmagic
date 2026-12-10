@@ -754,6 +754,8 @@ label:has(> input[type="radio"]:first-child) {
   right: 0;
   top: calc(100% + 6px);
   min-width: 230px;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 32px));
   padding: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1598,7 +1600,7 @@ pre.details {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  width: 520px;
+  width: 720px;
   max-width: 100%;
   max-height: 80vh;
   display: flex;
@@ -1625,7 +1627,8 @@ pre.details {
 
 .modal-body {
   padding: 18px 22px 22px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .modal-body > form,
