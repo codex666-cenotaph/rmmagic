@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import type { DeviceSort, DeviceState } from "../api/client";
 import { useAuth } from "../auth";
@@ -14,7 +14,7 @@ import {
   Pagination,
   usePageSize,
 } from "../components/ui";
-import { CHART, Donut, StatCard } from "../components/charts";
+import { BarRows, CHART, Donut } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 
 // The list is paged and filtered on the server: nobody reads a table of
@@ -38,6 +38,198 @@ const SORTS = new Set<string>(["hostname", "customer", "os", "agent", "status", 
 
 const nf = new Intl.NumberFormat();
 
+const OS_STATE_LABELS: Record<api.OSUpdateState, string> = {
+  security_updates: "Security updates",
+  updates_available: "Updates available",
+  reboot_required: "Reboot pending",
+  error: "Scan error",
+  not_scanned: "Not scanned",
+  unsupported: "Unsupported",
+  up_to_date: "Up to date",
+};
+const OS_STATE_COLORS: Record<api.OSUpdateState, string> = {
+  security_updates: CHART.critical,
+  updates_available: CHART.warning,
+  reboot_required: CHART.series[3],
+  error: CHART.offline,
+  not_scanned: CHART.decommissioned,
+  unsupported: CHART.series[7],
+  up_to_date: CHART.online,
+};
+
+// Server vs workstation: the OS-update class when known (tag, else
+// detected), otherwise the server tag or a server OS name.
+function deviceClass(d: api.Device, cls?: api.DeviceClass): "server" | "workstation" {
+  if (cls) return cls;
+  if ((d.tags ?? []).includes("server")) return "server";
+  if ((d.tags ?? []).includes("workstation")) return "workstation";
+  return /server/i.test(d.os) ? "server" : "workstation";
+}
+
+// Short OS family + version for grouping, e.g. "Windows 11", "Ubuntu 24.04".
+function osLabel(d: api.Device, st?: api.DeviceOSStatus): string {
+  if (st?.os_name) return [st.os_name, st.os_version].filter(Boolean).join(" ");
+  return d.os || "Unknown";
+}
+
+// Overview cards above the (collapsed) device list. Built client-side
+// from the full device list plus the OS-update fleet status.
+function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string>) => void }) {
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const devicesQ = useQuery({ queryKey: ["devices"], queryFn: api.listDevices, refetchInterval: 30_000 });
+  const osQ = useQuery({
+    queryKey: ["os-updates"],
+    queryFn: api.listOSUpdates,
+    enabled: can("devices.read"),
+    staleTime: 60_000,
+  });
+  const all = devicesQ.data?.devices ?? [];
+  const active = all.filter((d) => d.status !== "decommissioned");
+  const osById = new Map((osQ.data?.devices ?? []).map((x) => [x.device_id, x]));
+
+  const online = active.filter((d) => d.online).length;
+  const offline = active.length - online;
+  const decom = all.length - active.length;
+
+  // Customers: device count and how many have something offline.
+  const byCustomer = new Map<string, { id: string; name: string; total: number; offline: number }>();
+  for (const d of active) {
+    const c = byCustomer.get(d.customer_id) ?? { id: d.customer_id, name: d.customer_name, total: 0, offline: 0 };
+    c.total++;
+    if (!d.online) c.offline++;
+    byCustomer.set(d.customer_id, c);
+  }
+  const customers = [...byCustomer.values()].sort((a, b) => b.offline - a.offline || b.total - a.total);
+  const custIssues = customers.filter((c) => c.offline > 0).length;
+
+  let servers = 0;
+  const osCounts = new Map<string, number>();
+  const stateCounts = new Map<api.OSUpdateState, number>();
+  for (const d of active) {
+    const st = osById.get(d.id);
+    if (deviceClass(d, st?.class) === "server") servers++;
+    const l = osLabel(d, st);
+    osCounts.set(l, (osCounts.get(l) ?? 0) + 1);
+    if (st) stateCounts.set(st.state, (stateCounts.get(st.state) ?? 0) + 1);
+  }
+  const workstations = active.length - servers;
+  const osItems = [...osCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([label, value], i) => ({ label, value, color: CHART.series[i % CHART.series.length] }));
+  const osMore = osCounts.size - osItems.length;
+  const stateOrder = Object.keys(OS_STATE_LABELS) as api.OSUpdateState[];
+  const stateSegs = stateOrder
+    .filter((k) => (stateCounts.get(k) ?? 0) > 0)
+    .map((k) => ({ label: OS_STATE_LABELS[k], value: stateCounts.get(k)!, color: OS_STATE_COLORS[k], key: k }));
+  const needsUpdates =
+    (stateCounts.get("security_updates") ?? 0) + (stateCounts.get("updates_available") ?? 0) + (stateCounts.get("reboot_required") ?? 0);
+
+  if (devicesQ.isLoading) return null;
+
+  return (
+    <div className="device-cards">
+      <div className="panel device-card">
+        <h2>Online / offline</h2>
+        <Donut
+          size={112}
+          thickness={14}
+          centerLabel="active"
+          segments={[
+            { label: "Online", value: online, color: CHART.online },
+            { label: "Offline", value: offline, color: CHART.offline },
+            ...(decom > 0 ? [{ label: "Decommissioned", value: decom, color: CHART.decommissioned }] : []),
+          ]}
+          onSegmentClick={(seg) =>
+            onFilter({ state: seg.label === "Online" ? "online" : seg.label === "Offline" ? "offline" : "decommissioned" })
+          }
+        />
+      </div>
+
+      <div className="panel device-card">
+        <h2>
+          Customers <span className="device-card-count">{nf.format(customers.length)}</span>
+        </h2>
+        <p className="device-card-sub">
+          {custIssues > 0 ? (
+            <span className="text-warn">{nf.format(custIssues)} with offline devices</span>
+          ) : (
+            "All customers fully online"
+          )}
+        </p>
+        <BarRows
+          items={customers.slice(0, 5).map((c) => ({
+            label: c.offline > 0 ? `${c.name} (${c.offline} offline)` : c.name,
+            value: c.total,
+            color: c.offline > 0 ? CHART.warning : CHART.online,
+          }))}
+          fmt={(n) => nf.format(n)}
+          emptyText="No customers."
+          onItemClick={(it) => {
+            const c = customers.find((x) => it.label === x.name || it.label.startsWith(`${x.name} (`));
+            if (c) onFilter({ customer: c.id });
+          }}
+        />
+      </div>
+
+      <div className="panel device-card">
+        <h2>Server / workstation</h2>
+        <Donut
+          size={112}
+          thickness={14}
+          centerLabel="devices"
+          segments={[
+            { label: "Servers", value: servers, color: CHART.series[0] },
+            { label: "Workstations", value: workstations, color: CHART.series[2] },
+          ]}
+          onSegmentClick={(seg) => onFilter({ q: seg.label === "Servers" ? "server" : "" })}
+        />
+      </div>
+
+      <div className="panel device-card">
+        <h2>
+          Operating systems <span className="device-card-count">{nf.format(osCounts.size)}</span>
+        </h2>
+        <BarRows
+          items={osItems}
+          fmt={(n) => nf.format(n)}
+          emptyText="No devices."
+          onItemClick={(it) => onFilter({ q: it.label })}
+        />
+        {osMore > 0 && <p className="device-card-sub">+{osMore} more</p>}
+      </div>
+
+      <div className="panel device-card">
+        <h2>OS update status</h2>
+        {osQ.isLoading ? (
+          <p className="muted">Loading…</p>
+        ) : stateSegs.length === 0 ? (
+          <p className="muted">No OS update data yet.</p>
+        ) : (
+          <>
+            <Donut
+              size={112}
+              thickness={14}
+              centerLabel="scanned"
+              segments={stateSegs}
+              onSegmentClick={(seg) => {
+                const k = stateSegs.find((x) => x.label === seg.label)?.key;
+                navigate(k ? `/os-updates?filter=${k}` : "/os-updates");
+              }}
+            />
+            {needsUpdates > 0 && (
+              <p className="device-card-sub">
+                <Link to="/os-updates?filter=attention">{nf.format(needsUpdates)} need updates or a reboot</Link>
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DevicesPage() {
   const { can } = useAuth();
   const [params, setParams] = useSearchParams();
@@ -51,6 +243,13 @@ export function DevicesPage() {
   const sort = (SORTS.has(sortParam.replace(/^-/, "")) ? sortParam : "hostname") as DeviceSort | `-${DeviceSort}`;
   const page = Math.max(0, (parseInt(params.get("page") ?? "1", 10) || 1) - 1);
   const [pageSize, setPageSize] = usePageSize("devices", 50);
+  // The device list is rolled up by default; any filter (from a link or
+  // a card) opens it.
+  const hasFilter = !!(q || stateParam || params.get("customer") || params.get("os") || params.get("page"));
+  const [listOpen, setListOpen] = useState(hasFilter);
+  useEffect(() => {
+    if (hasFilter) setListOpen(true);
+  }, [hasFilter]);
 
   // Changing any filter resets to the first page.
   const update = (changes: Record<string, string>, keepPage = false) => {
@@ -155,45 +354,31 @@ export function DevicesPage() {
         </EmptyState>
       ) : (
         <>
-          {counts && (
-            <div className="summary-row">
-              <div className="panel summary-chart">
-                <h2>Status{filtered ? " (filtered)" : ""}</h2>
-                <Donut
-                  size={132}
-                  thickness={16}
-                  centerLabel="devices"
-                  segments={[
-                    { label: "Online", value: counts.online, color: CHART.online },
-                    { label: "Offline", value: counts.offline, color: CHART.offline },
-                    { label: "Decommissioned", value: counts.decommissioned, color: CHART.decommissioned },
-                  ]}
-                />
-              </div>
-              <div className="mini-stats">
-                <StatCard
-                  label="Total devices"
-                  value={nf.format(counts.all - counts.decommissioned)}
-                  sub={counts.decommissioned > 0 ? `${nf.format(counts.decommissioned)} decommissioned` : "all active"}
-                  tone="accent"
-                />
-                <StatCard label="Online" value={nf.format(counts.online)} sub="reporting now" tone="ok" />
-                <StatCard
-                  label="Offline"
-                  value={nf.format(counts.offline)}
-                  sub={counts.stale > 0 ? `${nf.format(counts.stale)} for over 24h` : counts.offline > 0 ? "needs attention" : "all reporting"}
-                  tone={counts.offline > 0 ? "warn" : "ok"}
-                />
-                <StatCard
-                  label="Outdated agents"
-                  value={nf.format(counts.outdated)}
-                  sub={data?.newest_agent ? `latest ${data.newest_agent}` : "—"}
-                  tone={counts.outdated > 0 ? "warn" : "ok"}
-                />
-              </div>
-            </div>
-          )}
+          <DeviceSummary
+            onFilter={(changes) => {
+              setText(changes.q ?? "");
+              update({ q: "", state: "", customer: "", os: "", ...changes });
+              setListOpen(true);
+            }}
+          />
 
+          <div className="panel device-list-rollup">
+            <button
+              type="button"
+              className="device-list-toggle"
+              aria-expanded={listOpen}
+              onClick={() => setListOpen((o) => !o)}
+            >
+              <span aria-hidden="true">{listOpen ? "▾" : "▸"}</span>
+              <strong>Device list</strong>
+              <span className="muted">
+                {filtered || state
+                  ? `${nf.format(data?.total ?? 0)} of ${nf.format(counts?.all ?? 0)} devices`
+                  : `${nf.format(counts?.all ?? 0)} devices`}
+              </span>
+            </button>
+            {listOpen && (
+              <div className="device-list-body">
           <div className="toolbar">
             <input
               type="search"
@@ -371,6 +556,9 @@ export function DevicesPage() {
               window.scrollTo({ top: 0 });
             }}
           />
+              </div>
+            )}
+          </div>
         </>
       )}
     </div>
