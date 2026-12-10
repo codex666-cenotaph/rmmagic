@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,14 +167,17 @@ func TestCatalogUnavailable(t *testing.T) {
 }
 
 func TestScripts(t *testing.T) {
-	spec := Spec{ID: "Google.Chrome", Name: "Google Chrome"}
 	for _, action := range Actions {
-		body, err := Script(action, spec)
+		body, err := Script(action)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(body, "$PackageId   = 'Google.Chrome'") || !strings.Contains(body, "'--exact'") {
-			t.Fatalf("%s script lacks the package id:\n%s", action, body)
+		// Generic: the package comes from the agent's parameter env vars.
+		if !strings.Contains(body, "$env:RMM_PARAM_PackageId") || !strings.Contains(body, "'--exact'") {
+			t.Fatalf("%s script doesn't read the package id parameter:\n%s", action, body)
+		}
+		if strings.Contains(body, "Google.Chrome") {
+			t.Fatalf("%s script is package specific", action)
 		}
 		verb := map[string]string{ActionInstall: "@('install')", ActionUpdate: "@('upgrade')", ActionUninstall: "@('uninstall')"}[action]
 		if !strings.Contains(body, verb) {
@@ -182,30 +186,35 @@ func TestScripts(t *testing.T) {
 		if strings.Count(body, "{{") > 0 {
 			t.Fatalf("unrendered template in %s", action)
 		}
+		// The id is validated in the script before winget sees it.
+		if !strings.Contains(body, `$PackageId -notmatch '^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$'`) {
+			t.Fatalf("%s script doesn't validate the id", action)
+		}
 	}
-	inst, _ := Script(ActionInstall, Spec{ID: "Mozilla.Firefox", Version: "125.0.2", Scope: ScopeAny})
-	if !strings.Contains(inst, "$Version     = '125.0.2'") || !strings.Contains(inst, "$Scope       = 'any'") {
-		t.Fatalf("version/scope not set:\n%s", inst)
+	if _, err := Script("explode"); err == nil {
+		t.Fatal("accepted an unknown action")
 	}
-
-	// Names are free text: quotes can't end the string.
-	evil, err := Script(ActionInstall, Spec{ID: "Evil.App", Name: "x'; Remove-Item C:\\ -Recurse; '\n"})
-	if err != nil {
+	var defs []map[string]any
+	if err := json.Unmarshal(ScriptParameters(ActionInstall), &defs); err != nil || len(defs) != 4 || defs[0]["name"] != ParamPackageID || defs[0]["required"] != true {
+		t.Fatalf("install parameters: %v %v", defs, err)
+	}
+	spec := Spec{ID: "Mozilla.Firefox", Version: "125.0.2", Scope: ScopeAny}
+	if err := spec.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(evil, "$PackageName = 'x''; Remove-Item C:\\ -Recurse; '' '") {
-		t.Fatalf("name not escaped:\n%s", evil)
+	if p := spec.Params(); p[ParamPackageID] != "Mozilla.Firefox" || p[ParamVersion] != "125.0.2" || p[ParamScope] != "any" || p[ParamPackageName] != "Mozilla.Firefox" {
+		t.Fatalf("params: %v", p)
 	}
-	// Ids and versions are validated, never escaped.
+	// Ids and versions are validated.
 	for _, bad := range []Spec{{ID: "Bad'Id"}, {ID: "Bad Id"}, {ID: ""}, {ID: "Ok.Id", Version: "1.0'"}, {ID: "Ok.Id", Scope: "user"}} {
-		if _, err := Script(ActionInstall, bad); err == nil {
+		if err := bad.Validate(); err == nil {
 			t.Fatalf("accepted %+v", bad)
 		}
 	}
 	if Tag("Notepad++.Notepad++") != "notepad---notepad" || Tag("Microsoft.VisualStudioCode.Insiders.Extra.LongName") != "microsoft-visualstudiocode-insid" {
 		t.Fatal(Tag("Notepad++.Notepad++"), Tag("Microsoft.VisualStudioCode.Insiders.Extra.LongName"))
 	}
-	if ScriptName(ActionUninstall, "Google Chrome") != "Uninstall Google Chrome (winget)" {
-		t.Fatal(ScriptName(ActionUninstall, "Google Chrome"))
+	if ScriptName(ActionUninstall) != "Uninstall winget package" || len(MarkerTag(ActionUninstall)) > 32 {
+		t.Fatal(ScriptName(ActionUninstall), MarkerTag(ActionUninstall))
 	}
 }

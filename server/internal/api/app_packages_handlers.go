@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -55,10 +54,6 @@ type wingetReq struct {
 func (w *wingetReq) spec() winget.Spec {
 	return winget.Spec{ID: w.ID, Name: w.Name, Version: w.Version, Scope: w.Scope}
 }
-
-// wingetScriptCategory is the script library category of generated
-// winget scripts.
-const wingetScriptCategory = "App deployment"
 
 const (
 	maxDetectionNameLen = 200
@@ -230,75 +225,29 @@ func resolveAppInstall(ctx context.Context, tx pgx.Tx, p *auth.Principal, req *a
 	return install, nil
 }
 
-// resolveWingetInstall writes the package's Install, Update and Uninstall
-// scripts to the script library and returns the install JSON. Scripts the
-// package already owns are updated in place (keeping their ids and
-// history); missing or archived ones are created anew.
+// resolveWingetInstall points a winget package at the tenant's generic
+// Install, Update and Uninstall winget scripts (creating or refreshing
+// them as needed) with the package as script parameters. Scripts an older
+// version of the package generated for itself are archived.
 func resolveWingetInstall(ctx context.Context, tx pgx.Tx, p *auth.Principal, req *appPackageReq, prev *store.AppInstall) (json.RawMessage, error) {
 	if !p.HasTenantWide(auth.PermScriptsExecute) || !p.HasTenantWide(auth.PermScriptsManage) {
 		return nil, errAppPackage{"winget packages require the scripts.manage and scripts.execute permissions tenant-wide"}
 	}
 	spec := req.Winget.spec()
-	var owned [3]*uuid.UUID
-	if prev != nil && prev.Method == store.InstallWinget {
-		owned = [3]*uuid.UUID{prev.ScriptID, prev.UpdateScriptID, prev.UninstallScriptID}
+	if err := spec.Validate(); err != nil {
+		return nil, errAppPackage{err.Error()}
 	}
-	var ids [3]*uuid.UUID
-	for i, action := range winget.Actions {
-		body, err := winget.Script(action, spec)
-		if err != nil {
-			return nil, errAppPackage{err.Error()}
-		}
-		name := winget.ScriptName(action, req.Name)
-		desc := winget.ScriptDescription(action, spec)
-		tags := []string{"winget"}
-		if t := winget.Tag(spec.ID); t != "" && t != "winget" {
-			tags = append(tags, t)
-			sort.Strings(tags) // as normalizeTags stores them
-		}
-		id, err := saveGeneratedScript(ctx, tx, p, owned[i], name, desc, tags, body)
-		if err != nil {
+	lib, err := winget.EnsureScripts(ctx, tx, p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if prev != nil && prev.Method == store.InstallWinget {
+		if err := winget.ArchiveOwnScripts(ctx, tx, p.TenantID, p.UserID, lib, *prev); err != nil {
 			return nil, err
 		}
-		ids[i] = &id
 	}
-	install, _ := json.Marshal(store.AppInstall{
-		Method: store.InstallWinget, ScriptID: ids[0], Parameters: map[string]string{},
-		Winget:         &store.WingetInstall{ID: spec.ID, Name: spec.Name, Version: spec.Version, Scope: spec.Scope},
-		UpdateScriptID: ids[1], UninstallScriptID: ids[2],
-	})
+	install, _ := json.Marshal(lib.InstallSpec(spec))
 	return install, nil
-}
-
-// saveGeneratedScript updates script *existing when it is still live and
-// differs, or creates the script, and returns its id.
-func saveGeneratedScript(ctx context.Context, tx pgx.Tx, p *auth.Principal, existing *uuid.UUID,
-	name, desc string, tags []string, body string) (uuid.UUID, error) {
-	const lang = "powershell"
-	params := json.RawMessage("[]")
-	if existing != nil {
-		sc, err := store.GetScript(ctx, tx, *existing)
-		switch {
-		case err == nil && sc.ArchivedAt == nil:
-			if sc.Name == name && sc.Description == desc && sc.Body == body && sc.Language == lang {
-				return sc.ID, nil
-			}
-			category := wingetScriptCategory
-			if err := store.UpdateScript(ctx, tx, sc.ID, p.UserID, name, desc, &category, tags, lang, body, params); err != nil {
-				return uuid.Nil, err
-			}
-			return sc.ID, recordAudit(ctx, tx, "script.update", "script", sc.ID,
-				map[string]any{"name": name, "generated_by": "winget"})
-		case err != nil && !errors.Is(err, store.ErrNotFound):
-			return uuid.Nil, err
-		}
-	}
-	id, err := store.CreateScript(ctx, tx, p.TenantID, p.UserID, name, desc, wingetScriptCategory, tags, lang, body, params)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return id, recordAudit(ctx, tx, "script.create", "script", id,
-		map[string]any{"name": name, "generated_by": "winget"})
 }
 
 func writeAppPackageError(w http.ResponseWriter, err error) {

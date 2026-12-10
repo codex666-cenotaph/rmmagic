@@ -396,8 +396,13 @@ func DeviceHasInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID
 
 // DeviceHasScriptInstallInFlight is DeviceHasInstallInFlight for
 // script-based packages: a run of the script on the device that is queued,
-// running, or succeeded within the last day.
-func DeviceHasScriptInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID, scriptID uuid.UUID) (bool, error) {
+// running, or succeeded within the last day. match narrows it to runs
+// with these parameter values: winget packages share one generic script
+// and differ only in PackageId.
+func DeviceHasScriptInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID, scriptID uuid.UUID, match map[string]string) (bool, error) {
+	if match == nil {
+		match = map[string]string{}
+	}
 	var exists bool
 	err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -405,11 +410,12 @@ func DeviceHasScriptInstallInFlight(ctx context.Context, tx pgx.Tx, deviceID, sc
 			WHERE device_id = $1
 			  AND kind = 'script'
 			  AND script_id = $2
+			  AND parameters @> $3::jsonb
 			  AND (
 			        status IN ('pending', 'sent', 'running')
 			        OR (status = 'succeeded' AND finished_at > now() - interval '24 hours')
 			      )
-		)`, deviceID, scriptID).Scan(&exists)
+		)`, deviceID, scriptID, match).Scan(&exists)
 	return exists, err
 }
 

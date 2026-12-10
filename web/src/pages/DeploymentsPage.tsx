@@ -808,12 +808,13 @@ export function PackageForm({
                 </label>
               </div>
               <p className="muted">
-                Saving generates three PowerShell scripts in the script library:{" "}
-                <strong>Install</strong>, <strong>Update</strong> and <strong>Uninstall</strong>{" "}
-                {wingetPkg ? wingetPkg.name : "the package"} (winget). Deployment rules run the install
-                script; run the update and uninstall scripts from Scripts or a schedule. Editing this
-                package regenerates them. winget needs Windows 10 1809+, Windows 11 or Server 2022+; the
-                scripts install it if it's missing.
+                All winget packages share three scripts in the script library:{" "}
+                <strong>Install</strong>, <strong>Update</strong> and <strong>Uninstall winget package</strong>.
+                This package only sets their parameters (<span className="mono">PackageId</span>
+                {wingetPkg ? <> = <span className="mono">{wingetPkg.id}</span></> : null}, version and scope).
+                Deployment rules run the install script; to update or uninstall, run those scripts from
+                Scripts or a schedule with the same <span className="mono">PackageId</span>. winget needs
+                Windows 10 1809+, Windows 11 or Server 2022+; the scripts install it if it's missing.
               </p>
               {!canWinget && (
                 <p className="error">winget packages need the scripts.manage and scripts.execute permissions.</p>

@@ -12,6 +12,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/winget"
 )
 
 // packageDeviceStatus is one device's deployment state for a package.
@@ -110,12 +111,16 @@ func (s *Server) handleAppPackageStatus(w http.ResponseWriter, r *http.Request) 
 
 		var pkgs []string
 		var scriptID *uuid.UUID
+		var match map[string]string
 		if install.RunsScript() {
 			scriptID = install.ScriptID
+			if id := install.Parameters[winget.ParamPackageID]; install.Method == store.InstallWinget && id != "" {
+				match = map[string]string{winget.ParamPackageID: id}
+			}
 		} else {
 			pkgs = install.Packages
 		}
-		jobs, err := store.LatestPackageInstallJobs(ctx, tx, pkgs, scriptID)
+		jobs, err := store.LatestPackageInstallJobs(ctx, tx, pkgs, scriptID, match)
 		if err != nil {
 			return err
 		}

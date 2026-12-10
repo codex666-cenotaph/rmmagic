@@ -124,14 +124,18 @@ type PackageInstallJob struct {
 
 // LatestPackageInstallJobs returns, per device, the newest install job for
 // a package: a package_install job naming any of packages, or a run of
-// scriptID. Either selector may be empty.
-func LatestPackageInstallJobs(ctx context.Context, tx pgx.Tx, packages []string, scriptID *uuid.UUID) (map[uuid.UUID]PackageInstallJob, error) {
+// scriptID with (at least) the parameter values in match. Either selector
+// may be empty.
+func LatestPackageInstallJobs(ctx context.Context, tx pgx.Tx, packages []string, scriptID *uuid.UUID, match map[string]string) (map[uuid.UUID]PackageInstallJob, error) {
 	out := map[uuid.UUID]PackageInstallJob{}
 	if len(packages) == 0 && scriptID == nil {
 		return out, nil
 	}
 	if packages == nil {
 		packages = []string{}
+	}
+	if match == nil {
+		match = map[string]string{}
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT DISTINCT ON (j.device_id)
@@ -141,8 +145,8 @@ func LatestPackageInstallJobs(ctx context.Context, tx pgx.Tx, packages []string,
 		FROM jobs j
 		LEFT JOIN job_outputs o ON o.job_id = j.id
 		WHERE (j.kind = 'package_install' AND cardinality($1::text[]) > 0 AND j.spec->'packages' ?| $1::text[])
-		   OR ($2::uuid IS NOT NULL AND j.kind = 'script' AND j.script_id = $2)
-		ORDER BY j.device_id, j.created_at DESC`, packages, scriptID)
+		   OR ($2::uuid IS NOT NULL AND j.kind = 'script' AND j.script_id = $2 AND j.parameters @> $3::jsonb)
+		ORDER BY j.device_id, j.created_at DESC`, packages, scriptID, match)
 	if err != nil {
 		return nil, err
 	}

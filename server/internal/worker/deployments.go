@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/winget"
 )
 
 const (
@@ -29,6 +30,12 @@ const (
 func (w *Worker) reconcileDeployments(ctx context.Context, tenantID uuid.UUID) error {
 	var created []store.PendingJob
 	err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		// Winget packages from before the shared scripts move onto them.
+		if n, err := winget.MigratePackages(ctx, tx, tenantID); err != nil {
+			return err
+		} else if n > 0 {
+			w.Log.Info("winget packages moved to the generic scripts", "tenant_id", tenantID, "packages", n)
+		}
 		rules, err := store.ClaimDueDeploymentRules(ctx, tx, dueRuleClaims)
 		if err != nil {
 			return err
@@ -124,8 +131,9 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 			return store.CreateJob(ctx, tx, tenantID, scriptID, deviceID, nil, nil,
 				pkg.TimeoutS, expiresAt, rawParams, sc.Body, sc.Language)
 		}
+		match := installMatch(install)
 		inFlight = func(deviceID uuid.UUID) (bool, error) {
-			return store.DeviceHasScriptInstallInFlight(ctx, tx, deviceID, scriptID)
+			return store.DeviceHasScriptInstallInFlight(ctx, tx, deviceID, scriptID, match)
 		}
 	default:
 		w.Log.Warn("deployment rule: unknown install method", "rule_id", rule.ID, "method", install.Method)
@@ -192,6 +200,15 @@ func (w *Worker) reconcileRule(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 		w.Log.Info("deployment rule reconciled", "rule_id", rule.ID, "name", rule.Name, "jobs", len(created))
 	}
 	return created, nil
+}
+
+// installMatch is the parameter values that tell a package's script runs
+// apart: winget packages share the generic scripts and differ in PackageId.
+func installMatch(in store.AppInstall) map[string]string {
+	if in.Method == store.InstallWinget && in.Parameters[winget.ParamPackageID] != "" {
+		return map[string]string{winget.ParamPackageID: in.Parameters[winget.ParamPackageID]}
+	}
+	return nil
 }
 
 // The matching helpers live in the store so the API can report per-device

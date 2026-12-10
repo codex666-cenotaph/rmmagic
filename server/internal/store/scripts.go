@@ -75,11 +75,16 @@ func CreateScript(ctx context.Context, tx pgx.Tx, tenantID, createdBy uuid.UUID,
 	if tags == nil {
 		tags = []string{}
 	}
+	// uuid.Nil: created by the system (e.g. generated scripts).
+	var by any
+	if createdBy != uuid.Nil {
+		by = createdBy
+	}
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO scripts (tenant_id, name, description, category, tags, language, body, parameters, created_by)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-		tenantID, name, description, category, tags, language, body, parameters, createdBy).Scan(&id)
+		tenantID, name, description, category, tags, language, body, parameters, by).Scan(&id)
 	return id, err
 }
 
