@@ -59,9 +59,6 @@ interface NavGroup {
   items: NavItem[];
   // Pinned to the bottom of the rail.
   bottom?: boolean;
-  // Clicking the section always opens its first page (an overview),
-  // instead of the page last visited in it.
-  landing?: boolean;
   // Optional grouping for single-page sections: a separator is drawn
   // where it changes, and search lists pages under it.
   group?: string;
@@ -91,7 +88,6 @@ const NAV: NavGroup[] = [
     id: "updates",
     title: "Updates",
     icon: UpdatesIcon,
-    landing: true,
     items: [
       { to: "/update-overview", label: "Overview", icon: DashboardIcon, perm: "devices.read" },
       { to: "/os-updates", label: "OS Updates", icon: PatchIcon, perm: "devices.read" },
@@ -203,8 +199,6 @@ function matchItem(sections: NavGroup[], pathname: string, home: string) {
   }
   return best;
 }
-
-const lastPageKey = (sectionId: string) => `rmm.nav.last.${sectionId}`;
 
 // Sibling pages of the active section, as tabs above the page.
 function SectionTabs({ section, home }: { section: NavGroup; home: string }) {
@@ -405,27 +399,8 @@ export function AppShell() {
   const groups = visibleGroups(activeApp.nav);
   const current = matchItem(groups, pathname, activeApp.home);
 
-  // Remember the last page opened in each section, so its rail icon
-  // returns there (e.g. Endpoints -> Agent Updates).
-  useEffect(() => {
-    if (!current) return;
-    try {
-      localStorage.setItem(lastPageKey(current.section.id), current.item.to);
-    } catch {
-      /* storage unavailable: fall back to the first page */
-    }
-  }, [current?.section.id, current?.item.to]);
-
-  const sectionTarget = (section: NavGroup) => {
-    if (section.landing) return section.items[0].to;
-    let last: string | null = null;
-    try {
-      last = localStorage.getItem(lastPageKey(section.id));
-    } catch {
-      /* ignore */
-    }
-    return section.items.some((i) => i.to === last) ? last! : section.items[0].to;
-  };
+  // A rail icon always opens the section's first page.
+  const sectionTarget = (section: NavGroup) => section.items[0].to;
 
   // Search covers every app the user can open, not just the active one.
   const paletteNav: PaletteNavItem[] = apps.flatMap((a) =>
