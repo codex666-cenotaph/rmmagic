@@ -754,6 +754,8 @@ label:has(> input[type="radio"]:first-child) {
   right: 0;
   top: calc(100% + 6px);
   min-width: 230px;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 32px));
   padding: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1598,7 +1600,7 @@ pre.details {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  width: 520px;
+  width: 720px;
   max-width: 100%;
   max-height: 80vh;
   display: flex;
@@ -1625,7 +1627,8 @@ pre.details {
 
 .modal-body {
   padding: 18px 22px 22px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .modal-body > form,
@@ -6441,3 +6444,23 @@ label.choice-card > span {
 .cmap-key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 .cmap-key-line { display: inline-block; width: 22px; border-top: 2px solid var(--accent); }
 .cmap-key-dashed { border-top: 2px dashed var(--muted-2); }
+
+.group-toggle {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-transform: inherit;
+}
+.group-toggle:disabled {
+  cursor: default;
+}
+.group-toggle:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+.group-chevron {
+  width: 1em;
+  color: var(--text-faint);
+}
