@@ -6441,3 +6441,23 @@ label.choice-card > span {
 .cmap-key { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 .cmap-key-line { display: inline-block; width: 22px; border-top: 2px solid var(--accent); }
 .cmap-key-dashed { border-top: 2px dashed var(--muted-2); }
+
+.group-toggle {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-transform: inherit;
+}
+.group-toggle:disabled {
+  cursor: default;
+}
+.group-toggle:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+.group-chevron {
+  width: 1em;
+  color: var(--text-faint);
+}

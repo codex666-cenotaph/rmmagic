@@ -75,6 +75,8 @@ export function ScriptsPage() {
   // just that script, e.g. a winget package's uninstall script).
   const [searchParams] = useSearchParams();
   const [query, setQuery] = useState("");
+  // Categories the user has expanded; all start collapsed.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [osFilter, setOsFilter] = useState<"all" | ScriptOS>("all");
   const [tagFilter, setTagFilter] = useState(searchParams.get("tag") ?? "");
   const linkedScript = searchParams.get("script");
@@ -209,14 +211,35 @@ export function ScriptsPage() {
                   <th aria-label="Actions" />
                 </tr>
               </thead>
-              {groups.map(([category, items]) => (
-                <tbody key={category || "_none"}>
+              {groups.map(([category, items]) => {
+                const key = category || "_none";
+                // While searching or filtering, show every match.
+                const open = filtered || expanded.has(key);
+                return (
+                <tbody key={key}>
                   <tr className="group-row">
                     <th colSpan={7} scope="rowgroup">
-                      {category || "Uncategorized"} <span className="group-count">{items.length}</span>
+                      <button
+                        type="button"
+                        className="group-toggle"
+                        aria-expanded={open}
+                        disabled={filtered}
+                        onClick={() =>
+                          setExpanded((prev) => {
+                            const next = new Set(prev);
+                            if (!next.delete(key)) next.add(key);
+                            return next;
+                          })
+                        }
+                      >
+                        <span className="group-chevron" aria-hidden="true">
+                          {open ? "▾" : "▸"}
+                        </span>
+                        {category || "Uncategorized"} <span className="group-count">{items.length}</span>
+                      </button>
                     </th>
                   </tr>
-                  {items.map((s) => (
+                  {open && items.map((s) => (
                     <tr key={s.id}>
                       <td>
                         <span className="script-name" tabIndex={s.description ? 0 : undefined}>
@@ -344,7 +367,8 @@ export function ScriptsPage() {
                     </tr>
                   ))}
                 </tbody>
-              ))}
+                );
+              })}
               {visible.length === 0 && (
                 <tbody>
                   <tr>
