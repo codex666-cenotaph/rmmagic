@@ -32,6 +32,7 @@ import (
 func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID string,
 	appStore *store.Store, gw *gateway.Gateway) {
 	ctx := context.Background()
+	alphaTenant := mustTenantOf(t, alpha)
 
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
 	pub, priv, err := ed25519.GenerateKey(nil)
@@ -100,6 +101,7 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		}
 		wsWrite(t, ctx, ws, &rmmpb.Envelope{MessageId: "r-" + cmd.CommandId, Payload: &rmmpb.Envelope_CommandResult{
 			CommandResult: &rmmpb.CommandResult{CommandId: cmd.CommandId, Status: st, ExitCode: code, Output: []byte(output)}}})
+		waitJobDone(t, ctx, appStore, alphaTenant, cmd.CommandId)
 	}
 	waitFor := func(what string, get func() bool) {
 		t.Helper()
@@ -655,7 +657,7 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		case spec.Parameters["SPEC_B64"] != "" && spec.Parameters["COMPOSE_B64"] == "":
 			reply(cmd, true, "MANIFEST_OK\n") // the key also enables the manifest back-fill
 		default:
-			t.Fatalf("unexpected task with parameters %v", len(spec.Parameters))
+			t.Fatalf("unexpected task with %d parameters: %.200q", len(spec.Parameters), spec.Body)
 		}
 	}
 	if !sawSync || !sawReconf {
@@ -911,6 +913,30 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+tenantID, nil, 200)
 	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+tn2["id"].(string)+"?force=true", nil, 200)
 	alpha.req(t, "DELETE", "/api/v1/cloud/servers/"+serverID, nil, 200)
+}
+
+// waitJobDone waits until the server has recorded an agent's result for a
+// command. The agent's reply is only written to the socket; the server
+// completes the job and applies a cloud task's outcome in one transaction
+// shortly after. A test that acts again straight away (changes a cluster,
+// ticks the worker) would otherwise race it: the earlier task still counts
+// as pending, so the next one is skipped or a duplicate is queued.
+func waitJobDone(t *testing.T, ctx context.Context, st *store.Store, tenantID uuid.UUID, commandID string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var status string
+		err := st.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT status FROM jobs WHERE command_id = $1`, commandID).Scan(&status)
+		})
+		if err == nil && status != "pending" && status != "sent" && status != "running" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("result of command %s not recorded (status %q, err %v)", commandID, status, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func mustTenantOf(t *testing.T, c *client) uuid.UUID {

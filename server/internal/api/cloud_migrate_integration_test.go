@@ -34,6 +34,8 @@ type fakeCloudAgent struct {
 	ws       *websocket.Conn
 	deviceID string
 	name     string
+	// waitDone, when set, waits until the server recorded a reply.
+	waitDone func(commandID string)
 }
 
 type fakeCmd struct {
@@ -111,6 +113,9 @@ func (a *fakeCloudAgent) reply(c fakeCmd, ok bool, output string) {
 	}
 	wsWrite(a.t, a.ctx, a.ws, &rmmpb.Envelope{MessageId: "r-" + c.req.CommandId, Payload: &rmmpb.Envelope_CommandResult{
 		CommandResult: &rmmpb.CommandResult{CommandId: c.req.CommandId, Status: st, ExitCode: code, Output: []byte(output)}}})
+	if a.waitDone != nil {
+		a.waitDone(c.req.CommandId)
+	}
 }
 
 // testCloudMigrationFlow drives tenant moves/copies and backups across two
@@ -135,8 +140,11 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	migration := func(id string) obj { return alpha.get(t, "/api/v1/cloud/migrations/"+id, 200) }
 	const hostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
+	alphaTenant := mustTenantOf(t, alpha)
+	waitDone := func(id string) { waitJobDone(t, ctx, appStore, alphaTenant, id) }
 	src := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "src-box")
 	dst := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "dst-box")
+	src.waitDone, dst.waitDone = waitDone, waitDone
 	srcID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": src.deviceID, "name": "src",
 		"public_host": "src.example.test", "data_root": "/srv/a"}, 201)["id"].(string)
 	src.reply(src.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
@@ -934,6 +942,7 @@ func testCloudMigrationFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	// --- the host is decommissioned and added back: discover + reattach/import ---
 	alpha.post(t, "/api/v1/devices/"+src.deviceID+"/decommission", nil, 200)
 	src2 := newFakeCloudAgent(t, ctx, baseURL, alpha, siteID, "src-box-again")
+	src2.waitDone = waitDone
 	src2ID := alpha.post(t, "/api/v1/cloud/servers", obj{"device_id": src2.deviceID, "name": "src-again",
 		"public_host": "src.example.test", "data_root": "/srv/a"}, 201)["id"].(string)
 	src2.reply(src2.next("probe", "PROBE_OK"), true, "PROBE_OK\n")
