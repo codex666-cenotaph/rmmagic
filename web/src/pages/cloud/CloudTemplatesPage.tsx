@@ -43,6 +43,8 @@ function blankTemplate(): api.CloudTemplateDef {
     variables: [{ key: "APP_IMAGE", label: "Image", kind: "constant", type: "image", default: "nginx:1.27" }],
     ports: [{ key: "APP_PORT", label: "App", base: 8300, public: true, health_path: "/" }],
     data_dirs: ["data"],
+    provides: [],
+    uses: [],
   };
 }
 
@@ -63,8 +65,12 @@ function defOf(t: api.CloudTemplateDef): api.CloudTemplateDef {
     variables: t.variables.map((v) => ({ ...v })),
     ports: t.ports.map((p) => ({ ...p })),
     data_dirs: [...t.data_dirs],
+    provides: (t.provides ?? []).map((p) => ({ ...p, ports: [...(p.ports ?? [])], values: [...(p.values ?? [])] })),
+    uses: (t.uses ?? []).map((u) => ({ ...u })),
   };
 }
+
+const words = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 
 export function CloudTemplatesPage() {
   const { can, hasTenantWide } = useAuth();
@@ -284,6 +290,12 @@ export function CloudTemplateEditPage() {
     setForm((f) => (f ? { ...f, [k]: v } : f));
   const setPort = (i: number, patch: Partial<api.CloudTemplatePort>) =>
     set("ports", form.ports.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const provides = form.provides ?? [];
+  const uses = form.uses ?? [];
+  const setProvide = (i: number, patch: Partial<api.CloudTemplateProvide>) =>
+    set("provides", provides.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const setUse = (i: number, patch: Partial<api.CloudTemplateUse>) =>
+    set("uses", uses.map((u, j) => (j === i ? { ...u, ...patch } : u)));
   const setVar = (i: number, patch: Partial<api.CloudTemplateVar>) =>
     set("variables", form.variables.map((v, j) => (j === i ? { ...v, ...patch } : v)));
   const submit = (e: FormEvent) => {
@@ -510,6 +522,121 @@ export function CloudTemplateEditPage() {
               <button type="button" className="btn-sm" style={{ marginTop: 10 }}
                 onClick={() => set("variables", [...form.variables, { key: "", label: "", kind: "input", type: "text" }])}>
                 Add variable
+              </button>
+            </div>
+          </section>
+
+          <section className="settings-section wide">
+            <div className="settings-section-text">
+              <h2>Links to the customer's other tenants</h2>
+              <p>
+                A customer runs one tenant per application. <b>Provides</b> is what this stack offers them (e.g.{" "}
+                <code>oidc</code> from Keycloak): linked tenants get its URLs, the <b>ports</b> listed here (the host
+                firewall opens them to linked tenants only) and the <b>values</b> listed here. <b>Uses</b> is what
+                this stack can take from another tenant: with key <code>SSO</code> the compose file and hooks see{" "}
+                <code>LINK_SSO_ENABLED</code>, <code>LINK_SSO_URL</code>, <code>LINK_SSO_HOST</code>,{" "}
+                <code>LINK_SSO_ADDR</code>, <code>LINK_SSO_PORT_&lt;PORT&gt;</code> and{" "}
+                <code>LINK_SSO_&lt;VALUE&gt;</code>. Every stack also gets <code>CUSTOMER_NAME</code>,{" "}
+                <code>CUSTOMER_DOMAIN</code> and <code>CUSTOMER_ADMIN_EMAIL</code>.
+              </p>
+            </div>
+            <div className="card settings-section-body">
+              <h3 className="tpl-sub">Provides</h3>
+              {provides.length > 0 && (
+                <div style={{ overflowX: "auto" }}>
+                  <table className="data tpl-grid">
+                    <thead>
+                      <tr>
+                        <th>Capability</th>
+                        <th>Label</th>
+                        <th>Ports linked tenants reach</th>
+                        <th>Values shared</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {provides.map((p, i) => (
+                        <tr key={i}>
+                          <td>
+                            <input className="mono" value={p.name} required size={10} placeholder="oidc"
+                              onChange={(e) => setProvide(i, { name: e.target.value.toLowerCase() })} />
+                          </td>
+                          <td>
+                            <input value={p.label ?? ""} size={14} placeholder="OpenID Connect"
+                              onChange={(e) => setProvide(i, { label: e.target.value })} />
+                          </td>
+                          <td>
+                            <input className="mono" value={(p.ports ?? []).join(" ")} size={16}
+                              placeholder={form.ports.map((x) => x.key).slice(0, 2).join(" ")}
+                              onChange={(e) => setProvide(i, { ports: words(e.target.value.toUpperCase()) })} />
+                          </td>
+                          <td>
+                            <input className="mono" value={(p.values ?? []).join(" ")} size={16} placeholder="REALM"
+                              onChange={(e) => setProvide(i, { values: words(e.target.value.toUpperCase()) })} />
+                          </td>
+                          <td>
+                            <IconButton label="Remove" name={p.name} icon={<TrashIcon />} tone="danger"
+                              onClick={() => set("provides", provides.filter((_, j) => j !== i))} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <button type="button" className="btn-sm" style={{ marginTop: 8 }}
+                onClick={() => set("provides", [...provides, { name: "", label: "", ports: [], values: [] }])}>
+                Add capability
+              </button>
+
+              <h3 className="tpl-sub" style={{ marginTop: 18 }}>Uses</h3>
+              {uses.length > 0 && (
+                <div style={{ overflowX: "auto" }}>
+                  <table className="data tpl-grid">
+                    <thead>
+                      <tr>
+                        <th>Key</th>
+                        <th>Label</th>
+                        <th>Needs</th>
+                        <th>Required</th>
+                        <th>Help</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {uses.map((u, i) => (
+                        <tr key={i}>
+                          <td>
+                            <input className="mono" value={u.key} required size={8} placeholder="SSO"
+                              onChange={(e) => setUse(i, { key: e.target.value.toUpperCase() })} />
+                          </td>
+                          <td>
+                            <input value={u.label ?? ""} size={14} placeholder="Single sign-on"
+                              onChange={(e) => setUse(i, { label: e.target.value })} />
+                          </td>
+                          <td>
+                            <input className="mono" value={u.provides} required size={10} placeholder="oidc"
+                              onChange={(e) => setUse(i, { provides: e.target.value.toLowerCase() })} />
+                          </td>
+                          <td>
+                            <input type="checkbox" checked={!!u.required} onChange={(e) => setUse(i, { required: e.target.checked })} />
+                          </td>
+                          <td>
+                            <input value={u.help ?? ""} size={20} onChange={(e) => setUse(i, { help: e.target.value })} />
+                          </td>
+                          <td>
+                            <IconButton label="Remove" name={u.key} icon={<TrashIcon />} tone="danger"
+                              onClick={() => set("uses", uses.filter((_, j) => j !== i))} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <button type="button" className="btn-sm" style={{ marginTop: 8 }}
+                onClick={() => set("uses", [...uses, { key: "", label: "", provides: "" }])}>
+                Add use
               </button>
             </div>
           </section>

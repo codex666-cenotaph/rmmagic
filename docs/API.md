@@ -573,6 +573,20 @@ backup_excludes, freeze_first}`:
   Docker secrets, and to `.env` only with `env: true`. `image` variables
   are pinned per tenant.
 - `data_dirs`: folders created in the tenant folder before start-up.
+- `provides`: `[{name, label?, ports?, values?}]` — what the stack offers
+  the customer's other tenants under a capability name (e.g. `oidc`,
+  `smtp`): `ports` are port keys linked tenants may reach directly (the
+  host firewall opens them to those tenants only), `values` non-secret
+  variable keys they are told.
+- `uses`: `[{key, label?, provides, required?, help?}]` — what the stack can
+  use from another tenant of the same customer. With key `SSO` the
+  compose file and hooks see `LINK_SSO_ENABLED` (1/0), `LINK_SSO_TENANT`,
+  `LINK_SSO_URL`, `LINK_SSO_HOST`, `LINK_SSO_URL_<PORT>`, `LINK_SSO_ADDR`,
+  `LINK_SSO_PORT_<PORT>` and `LINK_SSO_<VALUE>`. Every stack also gets
+  `CUSTOMER_NAME`, `CUSTOMER_DOMAIN` and `CUSTOMER_ADMIN_EMAIL` (empty
+  without a customer). A changed link, customer setting or provider
+  address reaches running stacks by a reconfigure, which recreates the
+  services that use them.
 - Hooks (bash, run as root in the tenant folder): `pre_start` after the
   images are pulled, before `up` (a failure aborts the deploy; e.g. load a
   restored database dump); `post_install` after `up` on every deploy (a
@@ -768,6 +782,10 @@ carries a warning. Copies start without a policy.
 | PATCH /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | same body |
 | DELETE /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
 | PUT /cloud/tenants/{id}/backup-policy | cloud.manage | `{policy_id}` (null = no backups) |
+| PUT /cloud/tenants/{id}/links | cloud.manage | `{links: {KEY: tenant id \| null}}`: link uses of the tenant's template to tenants of the same customer that provide them (400 otherwise). Tenant responses carry `provides` (capability names) and `links` (`[{key, label, provides, required, help, target_id, target_name}]`). Changing a tenant's customer drops links to other customers; deleting a provider removes the links to it |
+| GET /cloud/customers | cloud.read | customers with CloudManager settings → `{customers: [{customer_id, customer_name, domain, admin_email}]}` |
+| GET /cloud/customers/{id} | cloud.read | one customer's settings (empty when none were saved) |
+| PUT /cloud/customers/{id} | cloud.manage | `{domain, admin_email}`: shared by the customer's tenants. New tenants are prefilled with the admin email and offered a host name under the domain; stacks see `CUSTOMER_DOMAIN` |
 | PUT /cloud/tenants/{id}/customer | cloud.manage | `{customer_id}` (null = none): the RMM customer the tenant belongs to. A tenant is one application stack, so a customer with Nextcloud, mail and Keycloak has three tenants. Tenant responses carry `customer_id` and `customer_name`; a copy keeps its source's customer; deleting the customer unassigns its tenants |
 | GET /cloud/tenants/{id}/backups | cloud.read | `{backups: [{kind: backup\|restore, trigger, status, snapshot_id, snapshot_time, added_bytes, total_bytes, pruned, error, server_name, destination_name, ...}]}` |
 | POST /cloud/tenants/{id}/backup | cloud.manage | backup now → `202 {task_id}` |

@@ -1896,6 +1896,10 @@ export interface CloudTenant {
   /** RMM customer the tenant belongs to (null: unassigned). */
   customer_id: string | null;
   customer_name: string | null;
+  /** Capabilities the tenant's template offers the customer's other tenants. */
+  provides: string[];
+  /** The template's uses, each with the tenant linked to it. */
+  links: CloudTenantLink[];
   name: string;
   display_name: string;
   admin_email: string;
@@ -1960,6 +1964,28 @@ export interface CloudTemplatePort {
   subdomain?: string;
 }
 
+/** Something a template's stack offers a customer's other tenants. */
+export interface CloudTemplateProvide {
+  /** Capability name, e.g. oidc or smtp. */
+  name: string;
+  label?: string;
+  /** Port keys linked tenants may reach directly (opened in the host firewall). */
+  ports?: string[];
+  /** Non-secret variable keys linked tenants are told. */
+  values?: string[];
+}
+
+/** Something a template's stack can use from another tenant of the customer. */
+export interface CloudTemplateUse {
+  /** LINK_<KEY>_* in .env. */
+  key: string;
+  label?: string;
+  /** The capability the linked tenant must provide. */
+  provides: string;
+  required?: boolean;
+  help?: string;
+}
+
 export interface CloudTemplateDef {
   slug: string;
   name: string;
@@ -1983,6 +2009,8 @@ export interface CloudTemplateDef {
   variables: CloudTemplateVar[];
   ports: CloudTemplatePort[];
   data_dirs: string[];
+  provides?: CloudTemplateProvide[];
+  uses?: CloudTemplateUse[];
 }
 
 export interface CloudTemplate extends CloudTemplateDef {
@@ -2440,6 +2468,32 @@ export const updateBackupPolicy = (id: string, body: BackupPolicyBody) =>
   request<{ id: string }>("PATCH", `/cloud/backup/policies/${id}`, body);
 export const deleteBackupPolicy = (id: string) =>
   request<{ ok: true }>("DELETE", `/cloud/backup/policies/${id}`);
+export interface CloudTenantLink {
+  key: string;
+  label: string;
+  provides: string;
+  required: boolean;
+  help?: string;
+  target_id: string | null;
+  target_name: string | null;
+}
+export const setCloudTenantLinks = (id: string, links: Record<string, string | null>) =>
+  request<{ ok: true }>("PUT", `/cloud/tenants/${id}/links`, { links });
+
+/** What a customer's CloudManager tenants share. */
+export interface CloudCustomerSettings {
+  customer_id: string;
+  customer_name: string;
+  domain: string;
+  admin_email: string;
+}
+export const listCloudCustomerSettings = () =>
+  request<{ customers: CloudCustomerSettings[] }>("GET", "/cloud/customers");
+export const getCloudCustomerSettings = (id: string) =>
+  request<CloudCustomerSettings>("GET", `/cloud/customers/${id}`);
+export const setCloudCustomerSettings = (id: string, body: { domain: string; admin_email: string }) =>
+  request<{ ok: true }>("PUT", `/cloud/customers/${id}`, body);
+
 export const setCloudTenantCustomer = (id: string, customerId: string | null) =>
   request<{ ok: true }>("PUT", `/cloud/tenants/${id}/customer`, { customer_id: customerId });
 export const setCloudTenantBackupPolicy = (id: string, policyId: string | null) =>

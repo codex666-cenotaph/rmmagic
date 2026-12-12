@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../../api/client";
@@ -162,6 +162,8 @@ export function TenantTable({
   onSelect?: (ids: string[], on: boolean) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
+  const [customerSettings, setCustomerSettings] = useState<{ id: string; name: string } | null>(null);
+  const canManageCloud = useAuth().can("cloud.manage");
   const selectable = !!selected && !!onSelect;
   const allOn = selectable && tenants.length > 0 && tenants.every((t) => selected!.has(t.id));
   const cols = 7 + (selectable ? 1 : 0) + (showServer ? 1 : 0);
@@ -207,6 +209,15 @@ export function TenantTable({
                   <span className="group-count">
                     {sec.tenants.length} {sec.tenants.length === 1 ? "tenant" : "tenants"}
                   </span>
+                  {sec.key && canManageCloud && (
+                    <button
+                      type="button"
+                      className="link-btn group-action"
+                      onClick={() => setCustomerSettings({ id: sec.key, name: sec.name ?? "" })}
+                    >
+                      Customer settings
+                    </button>
+                  )}
                 </th>
               </tr>
             )}
@@ -299,6 +310,13 @@ export function TenantTable({
         </table>
       </div>
       {open && <TenantModal id={open} onClose={() => setOpen(null)} />}
+      {customerSettings && (
+        <CustomerSettingsModal
+          id={customerSettings.id}
+          name={customerSettings.name}
+          onClose={() => setCustomerSettings(null)}
+        />
+      )}
     </>
   );
 }
@@ -345,15 +363,43 @@ function ProvisionModal({
   const tpl = templateList.find((t) => t.id === templateId);
   const inputs = (tpl?.variables ?? []).filter((v) => v.kind === "input");
   const set = (k: keyof typeof form, v: string | number) => setForm((f) => ({ ...f, [k]: v }));
+  // The customer's shared settings prefill the admin email and offer a
+  // host name under the customer's domain.
+  const custSettings = useQuery({
+    queryKey: ["cloud-customer", form.customer_id],
+    queryFn: () => api.getCloudCustomerSettings(form.customer_id),
+    enabled: !!form.customer_id,
+  });
+  const cs = form.customer_id ? custSettings.data : undefined;
+  useEffect(() => {
+    if (cs?.admin_email) setForm((f) => (f.admin_email ? f : { ...f, admin_email: cs.admin_email }));
+  }, [cs?.admin_email]);
+  const srv = usable.find((s) => s.id === form.server_id);
+  const [addDomain, setAddDomain] = useState(true);
+  const [hostEdited, setHostEdited] = useState("");
+  const suggestedHost = cs?.domain ? `${(tpl?.slug ?? "app").split("-")[0]}.${cs.domain}` : "";
+  const hostname = hostEdited || suggestedHost;
+  const offerDomain = !!cs?.domain && !!srv?.cluster_id;
   const create = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const variables: Record<string, string> = {};
       for (const v of inputs) if (vars[v.key] !== undefined && vars[v.key] !== "") variables[v.key] = vars[v.key];
-      return api.createCloudTenant({ ...form, customer_id: form.customer_id || null, template_id: templateId, variables });
+      const r = await api.createCloudTenant({ ...form, customer_id: form.customer_id || null, template_id: templateId, variables });
+      let domainError = "";
+      if (offerDomain && addDomain && hostname) {
+        try {
+          await api.addCloudTenantDomain(r.id, { hostname, validation: "http01" });
+        } catch (e) {
+          domainError = (e as Error).message;
+        }
+      }
+      return { ...r, domainError };
     },
-    onSuccess: (r) => onDone(r.id),
+    onSuccess: (r) => {
+      if (r.domainError) alert(`The tenant was created, but adding ${hostname} failed: ${r.domainError}`);
+      onDone(r.id);
+    },
   });
-  const srv = usable.find((s) => s.id === form.server_id);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     create.mutate();
@@ -444,6 +490,24 @@ function ProvisionModal({
             </span>
           )}
         </label>
+        {offerDomain && (
+          <fieldset>
+            <legend>Host name</legend>
+            <label className="checkbox-inline">
+              <input type="checkbox" checked={addDomain} onChange={(e) => setAddDomain(e.target.checked)} /> Also serve
+              it under the customer's domain
+            </label>
+            {addDomain && (
+              <label>
+                Host name
+                <input className="mono" value={hostname} onChange={(e) => setHostEdited(e.target.value.trim().toLowerCase())} />
+                <span className="hint">
+                  Added as a custom domain: the customer points it at the cluster, then a certificate is issued.
+                </span>
+              </label>
+            )}
+          </fieldset>
+        )}
         <fieldset>
           <legend>Customer admin</legend>
           <label>
@@ -455,7 +519,10 @@ function ProvisionModal({
               placeholder="admin@acme.com"
               onChange={(e) => set("admin_email", e.target.value)}
             />
-            <span className="hint">Available to the template as ADMIN_EMAIL.</span>
+            <span className="hint">
+              Available to the template as ADMIN_EMAIL.
+              {cs?.admin_email && form.admin_email === cs.admin_email && " From the customer's settings."}
+            </span>
           </label>
           {inputs.map((v) => (
             <TemplateInput
@@ -600,6 +667,7 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                       <TenantCustomer t={t} />
                     </td>
                   </tr>
+                  <TenantLinks t={t} />
                   <tr>
                     <th>Template</th>
                     <td>
@@ -696,6 +764,140 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
           {tab === "backups" && <TenantBackups tenant={t} />}
           {tab === "moves" && <TenantMigrations tenant={t} />}
         </>
+      )}
+    </Modal>
+  );
+}
+
+/** The tenant template's uses, each linked to a tenant of the same
+ * customer that provides it. */
+function TenantLinks({ t }: { t: api.CloudTenant }) {
+  const { can } = useAuth();
+  const canManage = can("cloud.manage");
+  const qc = useQueryClient();
+  const all = useQuery({ queryKey: ["cloud-tenants"], queryFn: () => api.listCloudTenants(), enabled: t.links.length > 0 });
+  const mut = useMutation({
+    mutationFn: (p: { key: string; target: string | null }) => api.setCloudTenantLinks(t.id, { [p.key]: p.target }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["cloud-tenants"] }),
+  });
+  if (t.links.length === 0) return null;
+  const tenants = all.data?.tenants ?? [];
+  return (
+    <tr>
+      <th>Links</th>
+      <td>
+        {!t.customer_id && (
+          <p className="muted" style={{ margin: "0 0 6px" }}>
+            Assign a customer first: links connect a customer's own tenants.
+          </p>
+        )}
+        <div className="link-rows">
+          {t.links.map((l) => {
+            const candidates = tenants.filter(
+              (x) => x.id !== t.id && !!t.customer_id && x.customer_id === t.customer_id && x.provides.includes(l.provides),
+            );
+            return (
+              <div key={l.key} className="link-row">
+                <span title={l.help || undefined}>
+                  {l.label} <span className="muted mono">({l.provides})</span>
+                </span>
+                {canManage ? (
+                  <select
+                    aria-label={l.label}
+                    value={l.target_id ?? ""}
+                    disabled={mut.isPending || !t.customer_id}
+                    onChange={(e) => mut.mutate({ key: l.key, target: e.target.value || null })}
+                  >
+                    <option value="">Not linked</option>
+                    {l.target_id && !candidates.some((c) => c.id === l.target_id) && (
+                      <option value={l.target_id}>{l.target_name}</option>
+                    )}
+                    {candidates.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.display_name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span>{l.target_name ?? <span className="muted">not linked</span>}</span>
+                )}
+                {l.required && !l.target_id && <span className="badge badge-warn">needed</span>}
+                {t.customer_id && candidates.length === 0 && !l.target_id && (
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    No tenant of this customer provides {l.provides}.
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <ErrorText error={mut.error} />
+        <span className="hint">The running stack picks up a changed link within a few minutes.</span>
+      </td>
+    </tr>
+  );
+}
+
+/** A customer's CloudManager settings: the domain its tenants live under
+ * and the admin email new tenants get. */
+function CustomerSettingsModal({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["cloud-customer", id], queryFn: () => api.getCloudCustomerSettings(id) });
+  const [form, setForm] = useState<{ domain: string; admin_email: string } | null>(null);
+  useEffect(() => {
+    if (q.data && !form) setForm({ domain: q.data.domain, admin_email: q.data.admin_email });
+  }, [q.data, form]);
+  const save = useMutation({
+    mutationFn: () => api.setCloudCustomerSettings(id, form!),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["cloud-customer", id] });
+      onClose();
+    },
+  });
+  return (
+    <Modal title={`${name}: cloud settings`} onClose={onClose}>
+      {q.isLoading || !form ? (
+        <p>Loading…</p>
+      ) : (
+        <form
+          className="form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
+          <label>
+            Domain
+            <input
+              className="mono"
+              value={form.domain}
+              placeholder="customer.example"
+              onChange={(e) => setForm({ ...form, domain: e.target.value })}
+            />
+            <span className="hint">
+              New tenants offer a host name under it (e.g. cloud.customer.example). Stacks see it as CUSTOMER_DOMAIN.
+            </span>
+          </label>
+          <label>
+            Admin email
+            <input
+              type="email"
+              value={form.admin_email}
+              placeholder="it@customer.example"
+              onChange={(e) => setForm({ ...form, admin_email: e.target.value })}
+            />
+            <span className="hint">Prefilled for new tenants of this customer.</span>
+          </label>
+          <ErrorText error={save.error} />
+          <div className="form-actions">
+            <button type="submit" className="primary" disabled={save.isPending}>
+              Save
+            </button>
+            <button type="button" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </form>
       )}
     </Modal>
   );
