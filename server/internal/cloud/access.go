@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -97,6 +98,10 @@ type TenantAccess struct {
 	// Extra are the customer and link values (VAR_CUSTOMER_*,
 	// VAR_LINK_<KEY>_*) the stack is deployed with; see StackExtras.
 	Extra map[string]string
+	// Secrets are link secrets (SECRET_LINK_*, SECRET_LINKED_*): written
+	// to secrets/, given to hooks, redacted and scrubbed like the
+	// template's own.
+	Secrets map[string]string
 }
 
 // Hash identifies an access configuration, to tell when a running stack
@@ -130,6 +135,18 @@ func (a TenantAccess) Hash() string {
 			fmt.Fprintf(h, "extra.%s=%s\n", k, a.Extra[k])
 		}
 	}
+	// Secrets count by a digest only (the hash is stored and shown).
+	if len(a.Secrets) > 0 {
+		sk := make([]string, 0, len(a.Secrets))
+		for k := range a.Secrets {
+			sk = append(sk, k)
+		}
+		sort.Strings(sk)
+		for _, k := range sk {
+			d := sha256.Sum256([]byte(a.Secrets[k]))
+			fmt.Fprintf(h, "secret.%s=%x\n", k, d[:8])
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -149,6 +166,9 @@ func (a TenantAccess) Params() map[string]string {
 		p["VAR_URL_"+k] = u
 	}
 	for k, v := range a.Extra {
+		p[k] = v
+	}
+	for k, v := range a.Secrets {
 		p[k] = v
 	}
 	return p
@@ -263,13 +283,14 @@ func UpstreamAddress(srv store.CloudServer) string {
 
 // AccessFor works out a tenant's access on srv (its own server, or a
 // move's target), with its customer and link values.
-func AccessFor(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.CloudServer,
+// box derives the link secrets (nil: none are passed).
+func AccessFor(ctx context.Context, tx pgx.Tx, box *secrets.Box, t store.CloudTenant, srv store.CloudServer,
 	spec TemplateSpec, ports map[string]int) (TenantAccess, error) {
 	a, err := baseAccess(ctx, tx, t, srv, spec, ports)
 	if err != nil {
 		return a, err
 	}
-	a.Extra, err = StackExtras(ctx, tx, t, spec)
+	a.Extra, a.Secrets, err = StackExtras(ctx, tx, box, t, spec)
 	return a, err
 }
 
@@ -363,7 +384,8 @@ func (ix *AccessIndex) URLs(t store.CloudTenant, srv store.CloudServer, spec *Te
 // SetAccessParams replaces the access parameters of a deploy task.
 func SetAccessParams(p map[string]string, a TenantAccess) {
 	for k := range p {
-		if strings.HasPrefix(k, "VAR_URL_") || strings.HasPrefix(k, "VAR_LINK_") || strings.HasPrefix(k, "VAR_CUSTOMER_") {
+		if strings.HasPrefix(k, "VAR_URL_") || strings.HasPrefix(k, "VAR_LINK_") || strings.HasPrefix(k, "VAR_LINKED_") ||
+			strings.HasPrefix(k, "VAR_CUSTOMER_") || strings.HasPrefix(k, "SECRET_LINK_") || strings.HasPrefix(k, "SECRET_LINKED_") {
 			delete(p, k)
 		}
 	}

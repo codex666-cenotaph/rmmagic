@@ -1,0 +1,64 @@
+{
+  "slug": "keycloak",
+  "name": "Keycloak (single sign-on)",
+  "description": "Keycloak identity provider with a private PostgreSQL. Provides single sign-on (OpenID Connect) to the customer's other tenants: link a Nextcloud's Single sign-on to it and Keycloak gets a login client for it automatically.",
+  "ports": [
+    {
+      "key": "KC_PORT",
+      "label": "Keycloak",
+      "base": 8400,
+      "public": true,
+      "health_path": "/realms/master"
+    }
+  ],
+  "variables": [
+    {
+      "key": "KC_IMAGE",
+      "label": "Keycloak image",
+      "kind": "constant",
+      "type": "image",
+      "default": "quay.io/keycloak/keycloak:26.0"
+    },
+    {
+      "key": "DB_IMAGE",
+      "label": "PostgreSQL image",
+      "kind": "constant",
+      "type": "image",
+      "default": "postgres:16-alpine"
+    },
+    {
+      "key": "ADMIN_PASSWORD",
+      "label": "Keycloak admin password",
+      "kind": "input",
+      "type": "password",
+      "required": true,
+      "env": true,
+      "help": "Login \"admin\" in the master realm (the administration console). Only used when Keycloak first starts."
+    },
+    {
+      "key": "REALM",
+      "label": "Realm",
+      "kind": "input",
+      "type": "text",
+      "default": "main",
+      "help": "The realm the customer's users and applications sign in with."
+    },
+    {
+      "key": "DB_PASSWORD",
+      "label": "Database password",
+      "kind": "generated",
+      "length": 24,
+      "env": true
+    }
+  ],
+  "provides": [
+    {
+      "name": "oidc",
+      "label": "Single sign-on (OpenID Connect)",
+      "values": ["REALM"]
+    }
+  ],
+  "data_dirs": ["db-data"],
+  "backup_excludes": ["db-data"],
+  "freeze_first": ["keycloak"]
+}

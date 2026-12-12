@@ -95,7 +95,7 @@ func (a *fakeCloudAgent) next(what, marker string) fakeCmd {
 			a.t.Fatal(err)
 		}
 		if !strings.Contains(spec.Body, marker) {
-			a.t.Fatalf("%s: %s: expected a script containing %q, got params %v", a.name, what, marker, spec.Parameters)
+			a.t.Fatalf("%s: %s: expected a script containing %q, got params %v body %.300q", a.name, what, marker, spec.Parameters, spec.Body[strings.Index(spec.Body, "\n# ")+1:])
 		}
 		return fakeCmd{req: cmd, Body: spec.Body, Params: spec.Parameters}
 	}

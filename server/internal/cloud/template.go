@@ -235,7 +235,7 @@ var reservedKeys = map[string]bool{
 }
 
 var reservedPrefixes = []string{"RMM_", "CM_", "COMPOSE_", "DOCKER_", "BASH", "LC_", "LD_",
-	"SECRET_", "VAR_", "SYSTEMD_", "URL_", "LINK_", "CUSTOMER_"}
+	"SECRET_", "VAR_", "SYSTEMD_", "URL_", "LINK_", "LINKED_", "CUSTOMER_"}
 
 func reservedKey(k string) bool {
 	if reservedKeys[k] {

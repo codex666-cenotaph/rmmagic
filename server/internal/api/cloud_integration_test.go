@@ -325,12 +325,25 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	if d := alpha.get(t, "/api/v1/cloud/tenants/"+tn2["id"].(string), 200); d["template_name"] != "Nextcloud + Euro-Office" {
 		t.Fatalf("legacy tenant not attached to the built-in: %v", d["template_name"])
 	}
+	// The built-ins: Nextcloud (with the legacy tenants) and Keycloak.
+	byBuiltin := func(list []any, key string) map[string]any {
+		for _, x := range list {
+			if m := x.(map[string]any); m["builtin_key"] == key {
+				return m
+			}
+		}
+		return nil
+	}
 	tpls := lib["templates"].([]any)
-	if len(tpls) != 1 || tpls[0].(map[string]any)["builtin_key"] != "nextcloud-eurooffice" ||
-		tpls[0].(map[string]any)["tenant_count"] != float64(2) || len(lib["builtins"].([]any)) < 1 {
+	nct := byBuiltin(tpls, "nextcloud-eurooffice")
+	if len(tpls) != 2 || nct == nil || nct["tenant_count"] != float64(2) || byBuiltin(tpls, "keycloak") == nil ||
+		len(lib["builtins"].([]any)) < 2 {
 		t.Fatalf("template library: %v", lib)
 	}
-	builtinID := tpls[0].(map[string]any)["id"].(string)
+	if u := nct["uses"].([]any); len(u) != 1 || u[0].(map[string]any)["key"] != "SSO" {
+		t.Fatalf("built-in Nextcloud uses: %v", nct["uses"])
+	}
+	builtinID := nct["id"].(string)
 	webTpl := obj{
 		"slug": "static-web", "name": "Static website", "description": "nginx",
 		"compose":      "services:\n  web:\n    image: ${WEB_IMAGE}\n    ports: [\"${WEB_PORT}:80\"]\n",
@@ -483,8 +496,27 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 		lp["VAR_LINK_SSO_URL_KC_PORT"] != lp["VAR_LINK_SSO_URL"] || lp["VAR_CUSTOMER_DOMAIN"] != "acme.example" {
 		t.Fatalf("link values not deployed: %v", lp)
 	}
+	clientSecret := lp["SECRET_LINK_SSO_CLIENT_SECRET"]
+	if lp["VAR_LINK_SSO_CLIENT_ID"] != "acme-app" || len(clientSecret) != 32 {
+		t.Fatalf("link client: id=%q secret len %d", lp["VAR_LINK_SSO_CLIENT_ID"], len(clientSecret))
+	}
 	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
 	waitFor("app redeployed", func() bool { return tenantStatus(appTenant) == "running" })
+	// The provider is told its linked consumers, with the same secret.
+	ssoTask := alpha.post(t, "/api/v1/cloud/tenants/"+ssoTenant+"/action", obj{"action": "redeploy"}, 202)["task_id"].(string)
+	cmd, spec = nextCommand("redeploy sso provider")
+	if c := spec.Parameters["VAR_LINKED_OIDC_CONSUMERS"]; !strings.HasPrefix(c, "acme-app=http://cloud.example.test:") {
+		t.Fatalf("provider consumers: %q", c)
+	}
+	if cl := spec.Parameters["SECRET_LINKED_OIDC_CLIENTS"]; !strings.HasPrefix(cl, "acme-app http://cloud.example.test:") ||
+		!strings.HasSuffix(cl, " "+clientSecret) {
+		t.Fatalf("provider clients: %q", cl)
+	}
+	if raw, _ := json.Marshal(alpha.get(t, "/api/v1/jobs/"+ssoTask, 200)); strings.Contains(string(raw), clientSecret) {
+		t.Fatal("jobs API shows a link secret")
+	}
+	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("sso redeployed", func() bool { return tenantStatus(ssoTenant) == "running" })
 	// Moving the provider to another customer drops the link.
 	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+ssoTenant+"/customer", obj{"customer_id": nil}, 200)
 	if l := alpha.get(t, "/api/v1/cloud/tenants/"+appTenant, 200)["links"].([]any)[0].(map[string]any); l["target_id"] != nil {
@@ -507,18 +539,18 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	// Beta saved Cloud Settings before templates existed (set up right
 	// after bootstrap): its images and port bases seed the built-in.
 	bl := beta.get(t, "/api/v1/cloud/templates", 200)["templates"].([]any)
-	if len(bl) != 1 || bl[0].(map[string]any)["id"] == builtinID {
+	bt := byBuiltin(bl, "nextcloud-eurooffice")
+	if len(bl) != 2 || bt == nil || bt["id"] == builtinID {
 		t.Fatalf("beta's library: %v", bl)
 	}
-	bt := bl[0].(map[string]any)
 	if bt["ports"].([]any)[0].(map[string]any)["base"] != float64(9100) ||
 		bt["variables"].([]any)[0].(map[string]any)["default"] != "nextcloud:29-apache" {
 		t.Fatalf("legacy settings not carried into the built-in: %v", bt)
 	}
 	// Deleting the built-in sticks (it isn't re-seeded).
 	beta.req(t, "DELETE", "/api/v1/cloud/templates/"+bt["id"].(string), nil, 200)
-	if n := len(beta.get(t, "/api/v1/cloud/templates", 200)["templates"].([]any)); n != 0 {
-		t.Fatalf("deleted built-in came back (%d templates)", n)
+	if byBuiltin(beta.get(t, "/api/v1/cloud/templates", 200)["templates"].([]any), "nextcloud-eurooffice") != nil {
+		t.Fatal("deleted built-in came back")
 	}
 	beta.post(t, "/api/v1/cloud/tenants", obj{"name": "evil2", "display_name": "Evil", "admin_email": "e@evil.test",
 		"server_id": serverID, "template_id": webID}, 404)

@@ -74,6 +74,29 @@ $NC config:app:set onlyoffice jwt_secret --value="$JWT_SECRET" >/dev/null || fai
 $NC config:app:set onlyoffice jwt_header --value=Authorization || fail=1
 $NC config:app:set onlyoffice sameTab --value=true || true
 $NC config:app:set onlyoffice enableSharing --value=true || true
+# Single sign-on: with Single sign-on linked to a tenant of the same
+# customer that provides OpenID Connect (e.g. the built-in Keycloak), log
+# in through it ("Log in with SSO"; local accounts keep working). The
+# server gives both ends the client ID and secret, and Keycloak registers
+# this Nextcloud as a client. Unlinking removes the login provider.
+if [ "${LINK_SSO_ENABLED:-0}" = 1 ] && [ -n "${LINK_SSO_URL:-}" ] && [ -n "${LINK_SSO_CLIENT_SECRET:-}" ]; then
+	if $NC app:enable user_oidc >/dev/null 2>&1 || $NC app:install user_oidc >/dev/null 2>&1; then
+		discovery="$LINK_SSO_URL/realms/${LINK_SSO_REALM:-main}/.well-known/openid-configuration"
+		if $NC user_oidc:provider SSO --clientid="$LINK_SSO_CLIENT_ID" --clientsecret="$LINK_SSO_CLIENT_SECRET" \
+			--discoveryuri="$discovery" --unique-uid=0 --mapping-uid=preferred_username \
+			--mapping-display-name=name --mapping-email=email >/dev/null; then
+			echo "Single sign-on through ${LINK_SSO_TENANT:-the linked tenant}: $discovery"
+		else
+			echo "WARNING: could not configure single sign-on"
+			fail=1
+		fi
+	else
+		echo "WARNING: could not enable or install the user_oidc app for single sign-on"
+		fail=1
+	fi
+elif [ "$($NC config:app:get user_oidc enabled 2>/dev/null)" = yes ]; then
+	$NC user_oidc:provider:delete SSO --force >/dev/null 2>&1 && echo "Single sign-on removed"
+fi
 if [ "$fail" != 0 ]; then
 	echo "WARNING: some Nextcloud / Euro-Office settings could not be applied"
 	exit 1

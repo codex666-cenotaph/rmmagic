@@ -391,3 +391,14 @@ func ReplaceCloudTemplateCompose(ctx context.Context, tx pgx.Tx, builtinKey, old
 		WHERE builtin_key = $1 AND compose = $2`, builtinKey, old, compose)
 	return err
 }
+
+// SetCloudTemplateLinksIfUnset gives a built-in template whose post-install
+// hook is the shipped one its provides and uses, where it has none yet (an
+// MSP's own edits are left alone).
+func SetCloudTemplateLinksIfUnset(ctx context.Context, tx pgx.Tx, builtinKey, hook string, provides, uses json.RawMessage) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE cloud_templates SET provides = $3, uses = $4, version = version + 1, updated_at = now()
+		WHERE builtin_key = $1 AND post_install = $2 AND provides = '[]'::jsonb AND uses = '[]'::jsonb
+		  AND ($3::jsonb <> '[]'::jsonb OR $4::jsonb <> '[]'::jsonb)`, builtinKey, hook, provides, uses)
+	return err
+}

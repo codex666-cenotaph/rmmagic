@@ -127,3 +127,24 @@ func ResetCloudFirewallApplied(ctx context.Context, tx pgx.Tx, serverID uuid.UUI
 		WHERE id = $1 AND firewall_applied_hash IS NOT NULL`, serverID)
 	return err
 }
+
+// ListCloudTenantLinksTo lists the links to a provider tenant.
+func ListCloudTenantLinksTo(ctx context.Context, tx pgx.Tx, provider uuid.UUID) ([]CloudTenantLink, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT l.cloud_tenant_id, l.key, l.target_id, t.display_name
+		FROM cloud_tenant_links l JOIN cloud_tenants t ON t.id = l.target_id
+		WHERE l.target_id = $1 ORDER BY l.cloud_tenant_id, l.key`, provider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CloudTenantLink{}
+	for rows.Next() {
+		var l CloudTenantLink
+		if err := rows.Scan(&l.CloudTenantID, &l.Key, &l.TargetID, &l.TargetName); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}

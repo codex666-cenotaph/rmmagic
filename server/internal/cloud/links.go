@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -30,18 +31,30 @@ import (
 //	LINK_<KEY>_ADDR      its server's address, for the ports below
 //	LINK_<KEY>_PORT_<P>  each port the capability opens to consumers
 //	LINK_<KEY>_<VAR>     each value the capability shares
+//	LINK_<KEY>_CLIENT_ID      this tenant's ID, as its client name at the provider
+//	LINK_<KEY>_CLIENT_SECRET  (secret) a secret only this link knows
+//
+// and a provider, per capability it offers:
+//
+//	LINKED_<CAP>_CONSUMERS  "client-id=url ..." of the tenants linked to it
+//	LINKED_<CAP>_CLIENTS    (secret) one "client-id url secret" line each
+//
+// so it can register them (e.g. Keycloak creates an OIDC client per
+// linked Nextcloud). Link secrets are derived from the server's master
+// key and the link, so both ends get the same one without it being stored;
+// relinking gives a new one.
 //
 // They are part of the tenant's access hash, so a changed link or a
 // provider that moved is pushed into running stacks by a reconfigure.
 
 // StackExtras are the customer and link values of a tenant's deploy, as
-// task parameters (VAR_...).
-func StackExtras(ctx context.Context, tx pgx.Tx, t store.CloudTenant, spec TemplateSpec) (map[string]string, error) {
-	out := map[string]string{}
+// task parameters: values (VAR_...) and secrets (SECRET_...).
+func StackExtras(ctx context.Context, tx pgx.Tx, box *secrets.Box, t store.CloudTenant, spec TemplateSpec) (map[string]string, map[string]string, error) {
+	out, sec := map[string]string{}, map[string]string{}
 	if t.CustomerID != nil {
 		cs, err := store.GetCloudCustomerSettings(ctx, tx, *t.CustomerID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, err
+			return nil, nil, err
 		}
 		if err == nil {
 			out["VAR_CUSTOMER_NAME"] = envSafe(cs.CustomerName)
@@ -49,14 +62,17 @@ func StackExtras(ctx context.Context, tx pgx.Tx, t store.CloudTenant, spec Templ
 			out["VAR_CUSTOMER_ADMIN_EMAIL"] = cs.AdminEmail
 		}
 	}
+	if err := providerExtras(ctx, tx, box, t, spec, out, sec); err != nil {
+		return nil, nil, err
+	}
 	if len(spec.Uses) == 0 {
-		return out, nil
+		return out, sec, nil
 	}
 	links := map[string]uuid.UUID{}
 	if t.ID != uuid.Nil {
 		ls, err := store.ListCloudTenantLinks(ctx, tx, &t.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, l := range ls {
 			links[l.Key] = l.TargetID
@@ -64,21 +80,109 @@ func StackExtras(ctx context.Context, tx pgx.Tx, t store.CloudTenant, spec Templ
 	}
 	for _, u := range spec.Uses {
 		pre := "VAR_LINK_" + u.Key + "_"
-		vals := map[string]string{"ENABLED": "0", "TENANT": "", "URL": "", "HOST": "", "ADDR": ""}
+		vals := map[string]string{"ENABLED": "0", "TENANT": "", "URL": "", "HOST": "", "ADDR": "", "CLIENT_ID": ""}
 		if target, ok := links[u.Key]; ok {
 			got, err := linkValues(ctx, tx, t, target, u)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if got != nil {
 				vals = got
+				vals["CLIENT_ID"] = t.Name
+				if box != nil {
+					sec["SECRET_LINK_"+u.Key+"_CLIENT_SECRET"] = LinkSecret(box, t.ID, u.Key, target)
+				}
 			}
 		}
 		for k, v := range vals {
 			out[pre+k] = v
 		}
 	}
-	return out, nil
+	return out, sec, nil
+}
+
+// LinkSecret is the secret shared by the two ends of a link.
+func LinkSecret(box *secrets.Box, consumer uuid.UUID, key string, provider uuid.UUID) string {
+	raw := box.Derive("cloud-link\x00" + consumer.String() + "\x00" + key + "\x00" + provider.String())
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = alphabet[int(raw[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+// capEnv is a capability name as an environment key part (oidc-x → OIDC_X).
+func capEnv(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+}
+
+// providerExtras: for each capability the tenant offers, the tenants
+// linked to it (LINKED_<CAP>_CONSUMERS, and with their secrets
+// LINKED_<CAP>_CLIENTS).
+func providerExtras(ctx context.Context, tx pgx.Tx, box *secrets.Box, t store.CloudTenant, spec TemplateSpec,
+	out, sec map[string]string) error {
+	if len(spec.Provides) == 0 {
+		return nil
+	}
+	type consumer struct{ id, url, secret string }
+	byCap := map[string][]consumer{}
+	if t.ID != uuid.Nil {
+		links, err := store.ListCloudTenantLinksTo(ctx, tx, t.ID)
+		if err != nil {
+			return err
+		}
+		for _, l := range links {
+			c, err := store.GetCloudTenant(ctx, tx, l.CloudTenantID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !SameCustomer(c, t) || c.Status == "deprovisioned" {
+				continue
+			}
+			cspec, _, err := TenantSpec(ctx, tx, c, false)
+			if err != nil {
+				return err
+			}
+			use, ok := cspec.Use(l.Key)
+			if !ok {
+				continue
+			}
+			if _, ok := spec.Provide(use.Provides); !ok {
+				continue
+			}
+			srv, err := store.GetCloudServer(ctx, tx, c.ServerID)
+			if err != nil {
+				return err
+			}
+			a, err := baseAccess(ctx, tx, c, srv, cspec, c.Ports)
+			if err != nil {
+				return err
+			}
+			cn := consumer{id: c.Name, url: a.PrimaryURL}
+			if box != nil {
+				cn.secret = LinkSecret(box, c.ID, l.Key, t.ID)
+			}
+			byCap[use.Provides] = append(byCap[use.Provides], cn)
+		}
+	}
+	for _, p := range spec.Provides {
+		cs := byCap[p.Name]
+		sort.Slice(cs, func(i, j int) bool { return cs[i].id < cs[j].id })
+		var ids, lines []string
+		for _, c := range cs {
+			ids = append(ids, c.id+"="+c.url)
+			lines = append(lines, c.id+" "+c.url+" "+c.secret)
+		}
+		out["VAR_LINKED_"+capEnv(p.Name)+"_CONSUMERS"] = strings.Join(ids, " ")
+		if box != nil && len(lines) > 0 {
+			sec["SECRET_LINKED_"+capEnv(p.Name)+"_CLIENTS"] = strings.Join(lines, "\n")
+		}
+	}
+	return nil
 }
 
 // linkValues are the values of one link; nil when the link no longer

@@ -513,12 +513,14 @@ func TestKeepalivedAndStorage(t *testing.T) {
 
 func TestSupersededHooks(t *testing.T) {
 	old := supersededHooks("nextcloud-eurooffice", "post-install")
-	if len(old) != 1 || old[0] == "" {
-		t.Fatalf("want one superseded hook, got %d", len(old))
+	if len(old) != 2 || old[0] == "" || old[1] == "" {
+		t.Fatalf("want two superseded hooks, got %d", len(old))
 	}
 	for _, b := range Builtins() {
-		if b.Key == "nextcloud-eurooffice" && b.PostInstall == old[0] {
-			t.Fatal("current hook equals the superseded one")
+		for _, h := range old {
+			if b.Key == "nextcloud-eurooffice" && b.PostInstall == h {
+				t.Fatal("current hook equals a superseded one")
+			}
 		}
 	}
 	if len(supersededHooks("nextcloud-eurooffice", "pre-upgrade")) != 0 {

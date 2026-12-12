@@ -7,6 +7,8 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,6 +17,7 @@ import (
 
 type Box struct {
 	aead cipher.AEAD
+	key  []byte
 }
 
 // NewBox builds a Box from a 64-char hex master key (32 bytes).
@@ -31,7 +34,7 @@ func NewBox(masterKeyHex string) (*Box, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Box{aead: aead}, nil
+	return &Box{aead: aead, key: key}, nil
 }
 
 // Seal encrypts plaintext; the additional data binds the ciphertext to
@@ -51,4 +54,15 @@ func (b *Box) Open(ciphertext, additional []byte) ([]byte, error) {
 		return nil, fmt.Errorf("ciphertext too short")
 	}
 	return b.aead.Open(nil, ciphertext[:ns], ciphertext[ns:], additional)
+}
+
+// Derive returns a 32-byte secret derived from the master key for label
+// (HMAC-SHA256 over a domain-separated label). The same label always
+// gives the same secret, so derived values need no storage; distinct
+// labels give unrelated ones.
+func (b *Box) Derive(label string) []byte {
+	m := hmac.New(sha256.New, b.key)
+	m.Write([]byte("rmmagic-derive\x00"))
+	m.Write([]byte(label))
+	return m.Sum(nil)
 }

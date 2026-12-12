@@ -74,6 +74,14 @@
       "env": true
     }
   ],
+  "uses": [
+    {
+      "key": "SSO",
+      "label": "Single sign-on",
+      "provides": "oidc",
+      "help": "Log in through the customer's Keycloak tenant (or another tenant of the same customer that provides OpenID Connect)."
+    }
+  ],
   "data_dirs": [
     "nextcloud-data",
     "db-data",

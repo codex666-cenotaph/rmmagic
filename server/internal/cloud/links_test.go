@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -146,5 +147,63 @@ exit 0
 	}
 	if strings.Contains(r, "Bad") {
 		t.Errorf("invalid tenant slug reached the ruleset:\n%s", r)
+	}
+}
+
+func TestBuiltinKeycloakAndNextcloudSSO(t *testing.T) {
+	kc, ok := BuiltinByKey("keycloak")
+	if !ok {
+		t.Fatal("no built-in keycloak template")
+	}
+	if p, ok := kc.Provide("oidc"); !ok || len(p.Values) != 1 || p.Values[0] != "REALM" {
+		t.Fatalf("keycloak provides: %+v", kc.Provides)
+	}
+	for _, w := range []string{"LINKED_OIDC_CLIENTS", "kcadm.sh", "redirectUris"} {
+		if !strings.Contains(kc.PostInstall, w) {
+			t.Errorf("keycloak post-install lacks %q", w)
+		}
+	}
+	if !strings.Contains(kc.Compose, "KC_HOSTNAME: ${PUBLIC_URL}") || !strings.Contains(kc.Compose, "BIND_ADDR") {
+		t.Error("keycloak compose: hostname or bind address")
+	}
+	nc, _ := BuiltinByKey(BuiltinNextcloud)
+	if u, ok := nc.Use("SSO"); !ok || u.Provides != "oidc" || u.Required {
+		t.Fatalf("nextcloud uses: %+v", nc.Uses)
+	}
+	if !strings.Contains(nc.PostInstall, "user_oidc:provider SSO") || !strings.Contains(nc.PostInstall, "LINK_SSO_CLIENT_SECRET") {
+		t.Error("nextcloud post-install doesn't configure single sign-on")
+	}
+}
+
+func TestLinkSecret(t *testing.T) {
+	box, err := secrets.NewBox(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, p := uuid.New(), uuid.New()
+	s := LinkSecret(box, c, "SSO", p)
+	if len(s) != 32 || s != LinkSecret(box, c, "SSO", p) {
+		t.Fatalf("link secret %q not stable", s)
+	}
+	for _, other := range []string{LinkSecret(box, c, "SMTP", p), LinkSecret(box, p, "SSO", c), LinkSecret(box, c, "SSO", uuid.New())} {
+		if other == s {
+			t.Fatal("different links share a secret")
+		}
+	}
+	box2, _ := secrets.NewBox(strings.Repeat("cd", 32))
+	if LinkSecret(box2, c, "SSO", p) == s {
+		t.Fatal("secret doesn't depend on the master key")
+	}
+	for _, r := range s {
+		if !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", r) {
+			t.Fatalf("secret has %q", r)
+		}
+	}
+	// Secrets reach the access hash only as a digest, but do change it.
+	a := TenantAccess{URLs: map[string]string{}, Secrets: map[string]string{"SECRET_LINK_SSO_CLIENT_SECRET": s}}
+	b := a
+	b.Secrets = map[string]string{"SECRET_LINK_SSO_CLIENT_SECRET": "other"}
+	if a.Hash() == b.Hash() || a.Params()["SECRET_LINK_SSO_CLIENT_SECRET"] != s {
+		t.Error("secrets not in hash/params")
 	}
 }

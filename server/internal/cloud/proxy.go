@@ -757,7 +757,7 @@ func ReconfigureTenants(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenant
 		if cs.ClusterID == nil && t.AccessHash == nil {
 			continue
 		}
-		access, err := AccessFor(ctx, tx, t, cs, *spec, t.Ports)
+		access, err := AccessFor(ctx, tx, box, t, cs, *spec, t.Ports)
 		if err != nil {
 			return nil, err
 		}

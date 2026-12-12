@@ -582,7 +582,15 @@ backup_excludes, freeze_first}`:
   use from another tenant of the same customer. With key `SSO` the
   compose file and hooks see `LINK_SSO_ENABLED` (1/0), `LINK_SSO_TENANT`,
   `LINK_SSO_URL`, `LINK_SSO_HOST`, `LINK_SSO_URL_<PORT>`, `LINK_SSO_ADDR`,
-  `LINK_SSO_PORT_<PORT>` and `LINK_SSO_<VALUE>`. Every stack also gets
+  `LINK_SSO_PORT_<PORT>`, `LINK_SSO_<VALUE>`, `LINK_SSO_CLIENT_ID` (the
+  tenant's ID) and, as a secret, `LINK_SSO_CLIENT_SECRET`. A provider gets,
+  per capability, `LINKED_<CAP>_CONSUMERS` (`client-id=url ...`) and, as a
+  secret, `LINKED_<CAP>_CLIENTS` (one `client-id url secret` line per
+  linked tenant), so it can register them; both ends get the same secret,
+  derived from the server's master key and the link (relinking changes
+  it). The built-in Keycloak template provides `oidc` and creates a realm
+  and a client per linked tenant; the built-in Nextcloud uses `SSO` and
+  configures the user_oidc app against it. Every stack also gets
   `CUSTOMER_NAME`, `CUSTOMER_DOMAIN` and `CUSTOMER_ADMIN_EMAIL` (empty
   without a customer). A changed link, customer setting or provider
   address reaches running stacks by a reconfigure, which recreates the

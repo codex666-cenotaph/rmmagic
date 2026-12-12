@@ -142,6 +142,25 @@ func EnsureBuiltinTemplates(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) 
 				}
 			}
 		}
+		// Built-ins seeded before links between tenants existed get their
+		// provides/uses and the hook that applies them (e.g. Nextcloud's
+		// single sign-on) once, if the MSP didn't change the hook.
+		if len(b.Provides) > 0 || len(b.Uses) > 0 {
+			if claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key+"#links"); err != nil {
+				return err
+			} else if claimed {
+				for _, h := range supersededHooks(b.Key, "post-install") {
+					if err := store.ReplaceCloudTemplatePostInstall(ctx, tx, b.Key, h, b.PostInstall); err != nil {
+						return err
+					}
+				}
+				provides, _ := json.Marshal(b.Provides)
+				uses, _ := json.Marshal(b.Uses)
+				if err := store.SetCloudTemplateLinksIfUnset(ctx, tx, b.Key, b.PostInstall, provides, uses); err != nil {
+					return err
+				}
+			}
+		}
 		claimed, err := store.ClaimCloudTemplateSeed(ctx, tx, tenantID, b.Key)
 		if err != nil {
 			return err
@@ -365,7 +384,7 @@ func DeployParams(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uui
 	if err != nil {
 		return nil, "", err
 	}
-	access, err := AccessFor(ctx, tx, t, d.Server, spec, t.Ports)
+	access, err := AccessFor(ctx, tx, box, t, d.Server, spec, t.Ports)
 	if err != nil {
 		return nil, "", err
 	}
