@@ -1,5 +1,7 @@
-// Ask AI about an issue: every red (failure) or yellow (warning) status tag
-// in the dashboard opens the assistant with a prompt describing the issue.
+// Red (failure) and yellow (warning) status tags: clicking one opens a
+// popup (components/IssuePopover) with what the tag means and, for update
+// tags, a button that installs the update; from there the assistant can be
+// asked about it with a prompt describing the issue.
 //
 // One document-level handler covers every tag, so pages need no wiring.
 // The prompt is built from what is on screen around the tag: its text and
@@ -14,7 +16,8 @@
 export const ISSUE_SELECTOR =
   ".badge-crit, .badge-error, .badge-warn, .badge.off, [data-ai-issue]";
 
-const HINT = "Click to ask AI about this";
+const HINT = "Click for details";
+const UPDATE_HINT = "Click to install";
 const MAX_CELL = 240;
 const MAX_BLOCK = 700;
 
@@ -55,7 +58,57 @@ export function issueSeverity(el: HTMLElement): "failure" | "warning" {
 // The tooltip without the hint markIssueTags adds to it.
 function tooltip(el: HTMLElement): string {
   const t = el.getAttribute("title") ?? "";
-  return t === HINT ? "" : t.endsWith(`\n\n${HINT}`) ? t.slice(0, -HINT.length - 2) : t;
+  for (const h of [HINT, UPDATE_HINT]) {
+    if (t === h) return "";
+    if (t.endsWith(`\n\n${h}`)) return t.slice(0, -h.length - 2);
+  }
+  return t;
+}
+
+// What an update tag installs, from its data-issue-action attribute (JSON).
+// Pages set it on tags that have a fix the user can start right away.
+export type IssueAction =
+  | { kind: "os"; device: { id: string; hostname: string; os: string; online?: boolean } }
+  | { kind: "reboot"; device: { id: string; hostname: string; os: string; online: boolean } }
+  | { kind: "agent"; device: { id: string; hostname: string; os: string; arch: string; agent_version: string }; version?: string }
+  | { kind: "tenant"; tenant: { id: string; name: string } };
+
+export function issueAction(el: HTMLElement): IssueAction | null {
+  const raw = el.getAttribute("data-issue-action");
+  if (!raw) return null;
+  try {
+    const a = JSON.parse(raw) as IssueAction;
+    return a && typeof a.kind === "string" ? a : null;
+  } catch {
+    return null;
+  }
+}
+
+/** issueActionAttr is the attribute value for a tag's install action. */
+export const issueActionAttr = (a: IssueAction) => JSON.stringify(a);
+
+export interface IssueInfo {
+  severity: "failure" | "warning";
+  label: string;
+  /** The tag's tooltip: often the raw error. */
+  detail: string;
+  where: string;
+  facts: string[];
+}
+
+// describeIssue is what the popup shows about a clicked tag.
+export function describeIssue(el: HTMLElement): IssueInfo {
+  const page = pageTitle();
+  const section = sectionTitle(el);
+  const label = text(el, 100) || "(no text)";
+  const tip = clean(tooltip(el), 1000);
+  return {
+    severity: issueSeverity(el),
+    label,
+    detail: tip && tip !== label ? tip : "",
+    where: `${page}${section && section !== page ? ` › ${section}` : ""}`,
+    facts: el.closest("tr") ? rowFacts(el) : blockFacts(el),
+  };
 }
 
 // rowFacts turns the table row around el into "Column: value" pairs.
@@ -64,7 +117,8 @@ function rowFacts(el: HTMLElement): string[] {
   const table = row?.closest("table");
   if (!row || !table) return [];
   const headRow = table.tHead?.rows[table.tHead.rows.length - 1];
-  const heads = headRow ? Array.from(headRow.cells).map((c) => clean(c.textContent, 60)) : [];
+  // Column names without sort arrows.
+  const heads = headRow ? Array.from(headRow.cells).map((c) => clean(c.textContent?.replace(/[▲▼↑↓]/g, ""), 60)) : [];
   const out: string[] = [];
   let col = 0;
   for (const cell of Array.from(row.cells)) {
@@ -76,7 +130,13 @@ function rowFacts(el: HTMLElement): string[] {
       copy.querySelectorAll("button").forEach((b) => b.remove());
       if (!copy.textContent?.trim()) continue;
     }
-    const t = text(cell);
+    // Tags inside a cell read as their own word ("1.2.0 · update").
+    let t = text(cell);
+    if (cell.querySelector(".badge")) {
+      const copy = cell.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll(".badge").forEach((b) => b.replaceWith(` · ${b.textContent?.trim() ?? ""}`));
+      t = clean(copy.textContent).replace(/^·\s*/, "");
+    }
     if (!t) continue;
     out.push(head ? `${head}: ${t}` : t);
   }
@@ -183,7 +243,11 @@ export function markIssueTags(root: ParentNode) {
       el.setAttribute("role", "button");
       el.tabIndex = 0;
     }
+    const hint = el.hasAttribute("data-issue-action") ? UPDATE_HINT : HINT;
     const title = el.getAttribute("title");
-    if (!title?.endsWith(HINT)) el.setAttribute("title", title ? `${title}\n\n${HINT}` : HINT);
+    if (!title?.endsWith(hint)) {
+      const base = title ? tooltip(el) : "";
+      el.setAttribute("title", base ? `${base}\n\n${hint}` : hint);
+    }
   }
 }

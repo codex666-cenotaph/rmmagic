@@ -16,6 +16,7 @@ import {
 } from "../components/ui";
 import { BarRows, CHART, Donut } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
+import { issueActionAttr } from "../components/askAI";
 
 // The list is paged and filtered on the server: nobody reads a table of
 // thousands of rows, so the page shows 50 at a time and the filters do
@@ -509,7 +510,15 @@ export function DevicesPage() {
                       <td>
                         <span className="mono">{d.agent_version}</span>
                         {outdated && (
-                          <span className="badge badge-warn agent-update" title={`Update available: ${data?.newest_agent}`}>
+                          <span
+                            className="badge badge-warn agent-update"
+                            title={`Update available: ${data?.newest_agent}`}
+                            data-issue-action={issueActionAttr({
+                              kind: "agent",
+                              device: { id: d.id, hostname: d.hostname, os: d.os, arch: d.arch, agent_version: d.agent_version },
+                              version: data?.newest_agent,
+                            })}
+                          >
                             update
                           </span>
                         )}

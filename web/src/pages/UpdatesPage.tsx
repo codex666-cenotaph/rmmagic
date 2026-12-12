@@ -436,7 +436,7 @@ function RolloutDialog({
   );
 }
 
-function UpgradeDialog({ devices, onClose }: { devices: api.Device[]; onClose: () => void }) {
+export function UpgradeDialog({ devices, onClose }: { devices: api.Device[]; onClose: () => void }) {
   const qc = useQueryClient();
   const [confirmation, setConfirmation] = useState<api.DispatchConfirmation | null>(null);
   const [results, setResults] = useState<api.AgentUpgradeResult[] | null>(null);

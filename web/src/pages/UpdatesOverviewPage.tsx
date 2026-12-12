@@ -560,7 +560,7 @@ function DeviceListDialog({ list, onClose }: { list: DeviceList; onClose: () => 
                         {d.os_build && <div className="muted mono">{d.os_build}</div>}
                       </td>
                       <td>
-                        <OSStateBadge state={d.state} />
+                        <OSStateBadge state={d.state} device={d} />
                         {d.upgrade_available && d.latest_version && (
                           <div className="muted">upgrade to {d.latest_version}</div>
                         )}

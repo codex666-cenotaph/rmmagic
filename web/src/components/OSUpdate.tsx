@@ -6,6 +6,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, Modal } from "./ui";
 import { OSUpdateIcon, RestartIcon } from "./icons";
+import { IssueAction, issueActionAttr } from "./askAI";
 
 const STATE_LABEL: Record<api.OSUpdateState, string> = {
   unsupported: "unsupported",
@@ -27,8 +28,29 @@ const STATE_CLASS: Record<api.OSUpdateState, string> = {
   up_to_date: "badge-ok",
 };
 
-export function OSStateBadge({ state }: { state: api.OSUpdateState }) {
-  return <span className={`badge ${STATE_CLASS[state] ?? ""}`}>{STATE_LABEL[state] ?? state}</span>;
+/** A device's OS update state. With the device, pending updates and a
+ * pending restart are update tags: clicking one offers to install. */
+export function OSStateBadge({
+  state,
+  device,
+}: {
+  state: api.OSUpdateState;
+  device?: Pick<api.DeviceOSStatus, "device_id" | "hostname" | "os" | "online">;
+}) {
+  let action: IssueAction | null = null;
+  if (device) {
+    const d = { id: device.device_id, hostname: device.hostname, os: device.os, online: device.online };
+    if (state === "security_updates" || state === "updates_available") action = { kind: "os", device: d };
+    else if (state === "reboot_required") action = { kind: "reboot", device: d };
+  }
+  return (
+    <span
+      className={`badge ${STATE_CLASS[state] ?? ""}`}
+      data-issue-action={action ? issueActionAttr(action) : undefined}
+    >
+      {STATE_LABEL[state] ?? state}
+    </span>
+  );
 }
 
 export const OS_LABEL: Record<string, string> = {

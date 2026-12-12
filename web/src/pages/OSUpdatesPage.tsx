@@ -421,7 +421,7 @@ export function OSUpdatesPage() {
                       )}
                     </td>
                     <td>
-                      <OSStateBadge state={d.state} />
+                      <OSStateBadge state={d.state} device={d} />
                       {d.install_in_flight && <div className="muted">installing…</div>}
                       {!d.install_in_flight && d.reboot_in_flight && <div className="muted">restarting…</div>}
                       {!d.install_in_flight && d.scan_in_flight && <div className="muted">scanning…</div>}

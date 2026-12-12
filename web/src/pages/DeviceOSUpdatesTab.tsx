@@ -55,7 +55,7 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
         <div className="section-header">
           <div>
             <h2>
-              {osTitle(s)} <OSStateBadge state={s.state} />
+              {osTitle(s)} <OSStateBadge state={s.state} device={s} />
             </h2>
             <p className="section-desc">
               {s.scanned_at ? `Scanned ${fmtRelative(s.scanned_at)}` : "Not scanned yet"}

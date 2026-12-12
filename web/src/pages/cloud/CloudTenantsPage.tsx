@@ -9,6 +9,7 @@ import { MetricCard } from "../DeviceDetailPage";
 import { primaryCheck, TENANT_BUSY, TenantHealthBadge, TenantStatusBadge } from "./common";
 import { BackupBadge, TenantBackups, TenantMigrations } from "./CloudBackups";
 import { TenantDomains } from "./TenantDomains";
+import { issueActionAttr } from "../../components/askAI";
 import { MIGRATION_ACTIVE, MoveTenantsModal } from "./CloudMigrations";
 import { EyeIcon, PlayIcon, RedoIcon, StopIcon, TrashIcon, XCircleIcon } from "../../components/icons";
 
@@ -255,7 +256,12 @@ export function TenantTable({
                   <div>
                     {t.template_name ?? <span className="muted">no template</span>}
                     {t.template_outdated && (
-                      <span className="badge badge-warn" style={{ marginLeft: 6 }} title="The template changed since this tenant was deployed. Upgrade it (tenant dialog) to apply.">
+                      <span
+                        className="badge badge-warn"
+                        style={{ marginLeft: 6 }}
+                        title="The template changed since this tenant was deployed. Upgrade it to apply."
+                        data-issue-action={issueActionAttr({ kind: "tenant", tenant: { id: t.id, name: t.display_name } })}
+                      >
                         update
                       </span>
                     )}
@@ -680,7 +686,11 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                       )}
                       {t.template_version != null && <span className="muted"> · v{t.template_version}</span>}
                       {t.template_outdated && (
-                        <span className="badge badge-warn" style={{ marginLeft: 6 }}>
+                        <span
+                          className="badge badge-warn"
+                          style={{ marginLeft: 6 }}
+                          data-issue-action={issueActionAttr({ kind: "tenant", tenant: { id: t.id, name: t.display_name } })}
+                        >
                           template changed — upgrade to apply
                         </span>
                       )}

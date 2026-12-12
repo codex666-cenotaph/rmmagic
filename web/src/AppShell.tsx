@@ -6,6 +6,7 @@ import { useAuth } from "./auth";
 import { useTheme } from "./theme";
 import { Assistant, AssistantAsk } from "./components/Assistant";
 import { buildIssuePrompt, isIssueTag, ISSUE_SELECTOR, markIssueTags } from "./components/askAI";
+import { IssuePopover } from "./components/IssuePopover";
 import {
   CommandPalette,
   PaletteAction,
@@ -313,14 +314,18 @@ export function AppShell() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantAsk, setAssistantAsk] = useState<AssistantAsk | null>(null);
 
-  // Red/yellow status tags anywhere open the assistant with the issue
-  // (components/askAI.ts). Capture phase, so a tag inside a link or a
-  // clickable row asks AI instead of navigating.
+  // Red/yellow status tags anywhere open a popup about the issue (what it
+  // means; for update tags, a button that installs the update), from which
+  // the assistant can be asked about it (components/askAI.ts,
+  // IssuePopover). Capture phase, so a tag inside a link or a clickable
+  // row opens the popup instead of navigating.
+  const [issueEl, setIssueEl] = useState<HTMLElement | null>(null);
+  const askAboutIssue = (el: HTMLElement) => {
+    setAssistantAsk({ id: Date.now(), prompt: buildIssuePrompt(el) });
+    setAssistantOpen(true);
+  };
   useEffect(() => {
-    const ask = (el: HTMLElement) => {
-      setAssistantAsk({ id: Date.now(), prompt: buildIssuePrompt(el) });
-      setAssistantOpen(true);
-    };
+    const ask = (el: HTMLElement) => setIssueEl((cur) => (cur === el ? null : el));
     const target = (e: Event) => {
       const el = (e.target as Element | null)?.closest?.(ISSUE_SELECTOR);
       return el && isIssueTag(el) ? el : null;
@@ -538,6 +543,7 @@ export function AppShell() {
             <Outlet />
           </main>
         </div>
+        {issueEl && <IssuePopover el={issueEl} onClose={() => setIssueEl(null)} onAsk={askAboutIssue} />}
         {/* Docked to the right: the page makes room instead of being covered. */}
         <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} ask={assistantAsk} />
       </div>
