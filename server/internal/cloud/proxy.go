@@ -716,7 +716,8 @@ func applyProxyRemove(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool
 // --- reconfigure ---
 
 // ReconfigureTenants pushes changed access (a new host name, a server
-// joining or leaving a cluster) into running stacks: the post-install
+// joining or leaving a cluster, a changed link or customer setting) into
+// running stacks: the post-install
 // hook runs again with the new URL_*/PUBLIC_* values, without a restart.
 // At most one per server per call.
 func ReconfigureTenants(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID) ([]Task, error) {
@@ -741,7 +742,8 @@ func ReconfigureTenants(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenant
 		spec := EffectiveSpec(t, specs)
 		// Nothing to push into a stack with no post-install hook, unless
 		// it publishes its ports on the bind address.
-		if spec == nil || (strings.TrimSpace(spec.PostInstall) == "" && !strings.Contains(spec.Compose, "BIND_ADDR")) {
+		if spec == nil || (strings.TrimSpace(spec.PostInstall) == "" && !strings.Contains(spec.Compose, "BIND_ADDR") &&
+			len(spec.Uses) == 0 && !strings.Contains(spec.Compose, "CUSTOMER_")) {
 			continue
 		}
 		cs, ok := servers[t.ServerID]

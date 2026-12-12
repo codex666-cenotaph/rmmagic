@@ -74,6 +74,29 @@ type TemplatePort struct {
 	Subdomain string `json:"subdomain,omitempty"`
 }
 
+// TemplateProvide is something a stack offers other tenants of the same
+// customer, e.g. "oidc" (Keycloak) or "smtp" (a mail server). Consumers
+// always get the provider's URLs; Ports are the port keys they may also
+// reach directly (the host firewall opens them to linked tenants only),
+// Values the non-secret variables they are told.
+type TemplateProvide struct {
+	Name   string   `json:"name"`
+	Label  string   `json:"label,omitempty"`
+	Ports  []string `json:"ports,omitempty"`
+	Values []string `json:"values,omitempty"`
+}
+
+// TemplateUse is something a stack can use from another tenant of the
+// same customer: Key names the link (LINK_<KEY>_* in .env), Provides the
+// capability the linked tenant must offer.
+type TemplateUse struct {
+	Key      string `json:"key"`
+	Label    string `json:"label,omitempty"`
+	Provides string `json:"provides"`
+	Required bool   `json:"required,omitempty"`
+	Help     string `json:"help,omitempty"`
+}
+
 // TemplateSpec is the deployable part of a template. A tenant keeps the
 // spec of its last successful deploy (cloud_tenants.spec).
 type TemplateSpec struct {
@@ -102,10 +125,33 @@ type TemplateSpec struct {
 	// browser opens in (e.g. nextcloud-data/data); "" is the tenant folder.
 	FileRoot string `json:"file_root,omitempty"`
 	// FreezeFirst are services a move stops before the rest of the stack.
-	FreezeFirst []string       `json:"freeze_first"`
-	Variables   []TemplateVar  `json:"variables"`
-	Ports       []TemplatePort `json:"ports"`
-	DataDirs    []string       `json:"data_dirs"`
+	FreezeFirst []string `json:"freeze_first"`
+	// Links to other tenants of the same customer.
+	Provides  []TemplateProvide `json:"provides"`
+	Uses      []TemplateUse     `json:"uses"`
+	Variables []TemplateVar     `json:"variables"`
+	Ports     []TemplatePort    `json:"ports"`
+	DataDirs  []string          `json:"data_dirs"`
+}
+
+// Provide returns what the stack offers under a capability name.
+func (s TemplateSpec) Provide(name string) (TemplateProvide, bool) {
+	for _, p := range s.Provides {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return TemplateProvide{}, false
+}
+
+// Use returns the use with the given key.
+func (s TemplateSpec) Use(key string) (TemplateUse, bool) {
+	for _, u := range s.Uses {
+		if u.Key == key {
+			return u, true
+		}
+	}
+	return TemplateUse{}, false
 }
 
 // ImageKeys are the keys of the image variables, in template order.
@@ -154,6 +200,10 @@ var (
 	KeyRe     = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,39}$`)
 	DataDirRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 	HealthRe  = regexp.MustCompile(`^/[A-Za-z0-9._~/?&=%+-]*$`)
+	// A capability a template provides, e.g. oidc or smtp.
+	CapabilityRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+	// A use's key: LINK_<KEY>_* in .env.
+	UseKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,19}$`)
 	// One DNS label, at most 20 characters.
 	SubdomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$`)
 )
@@ -185,7 +235,7 @@ var reservedKeys = map[string]bool{
 }
 
 var reservedPrefixes = []string{"RMM_", "CM_", "COMPOSE_", "DOCKER_", "BASH", "LC_", "LD_",
-	"SECRET_", "VAR_", "SYSTEMD_", "URL_"}
+	"SECRET_", "VAR_", "SYSTEMD_", "URL_", "LINK_", "CUSTOMER_"}
 
 func reservedKey(k string) bool {
 	if reservedKeys[k] {
@@ -370,6 +420,9 @@ func (s *TemplateSpec) Validate() error {
 			v.Env = false // non-secrets always go to .env
 		}
 	}
+	if err := s.validateLinks(); err != nil {
+		return err
+	}
 	dirs := map[string]bool{}
 	for i, d := range s.DataDirs {
 		d = strings.Trim(strings.TrimSpace(d), "/")
@@ -381,6 +434,80 @@ func (s *TemplateSpec) Validate() error {
 		}
 		dirs[d] = true
 		s.DataDirs[i] = d
+	}
+	return nil
+}
+
+// validateLinks checks provides and uses against the ports and variables.
+func (s *TemplateSpec) validateLinks() error {
+	if s.Provides == nil {
+		s.Provides = []TemplateProvide{}
+	}
+	if s.Uses == nil {
+		s.Uses = []TemplateUse{}
+	}
+	if len(s.Provides) > 10 || len(s.Uses) > 10 {
+		return fmt.Errorf("at most 10 provides and 10 uses")
+	}
+	ports := map[string]bool{}
+	for _, p := range s.Ports {
+		ports[p.Key] = true
+	}
+	names := map[string]bool{}
+	for i := range s.Provides {
+		p := &s.Provides[i]
+		p.Name = strings.TrimSpace(p.Name)
+		p.Label = strings.TrimSpace(p.Label)
+		if !CapabilityRe.MatchString(p.Name) {
+			return fmt.Errorf("provides %q: the name must be lower-case letters, digits and dashes (e.g. oidc)", p.Name)
+		}
+		if names[p.Name] {
+			return fmt.Errorf("provides %q is listed twice", p.Name)
+		}
+		names[p.Name] = true
+		if p.Label == "" {
+			p.Label = p.Name
+		}
+		if p.Ports == nil {
+			p.Ports = []string{}
+		}
+		if p.Values == nil {
+			p.Values = []string{}
+		}
+		for _, k := range p.Ports {
+			if !ports[k] {
+				return fmt.Errorf("provides %s: %s is not a port of this template", p.Name, k)
+			}
+		}
+		for _, k := range p.Values {
+			v, ok := s.Var(k)
+			if !ok {
+				return fmt.Errorf("provides %s: %s is not a variable of this template", p.Name, k)
+			}
+			if v.Secret() {
+				return fmt.Errorf("provides %s: %s is a secret; only non-secret values are shared", p.Name, k)
+			}
+		}
+	}
+	keys := map[string]bool{}
+	for i := range s.Uses {
+		u := &s.Uses[i]
+		u.Label = strings.TrimSpace(u.Label)
+		u.Help = strings.TrimSpace(u.Help)
+		u.Provides = strings.TrimSpace(u.Provides)
+		if !UseKeyRe.MatchString(u.Key) {
+			return fmt.Errorf("use %q: the key must be UPPER_SNAKE_CASE (max 20)", u.Key)
+		}
+		if keys[u.Key] {
+			return fmt.Errorf("use %s is listed twice", u.Key)
+		}
+		keys[u.Key] = true
+		if !CapabilityRe.MatchString(u.Provides) {
+			return fmt.Errorf("use %s: name what it needs, e.g. oidc", u.Key)
+		}
+		if u.Label == "" {
+			u.Label = u.Key
+		}
 	}
 	return nil
 }
@@ -513,6 +640,14 @@ func (s TemplateSpec) clone() TemplateSpec {
 	s.DataDirs = append([]string{}, s.DataDirs...)
 	s.BackupExcludes = append([]string{}, s.BackupExcludes...)
 	s.FreezeFirst = append([]string{}, s.FreezeFirst...)
+	provides := make([]TemplateProvide, len(s.Provides))
+	for i, p := range s.Provides {
+		p.Ports = append([]string{}, p.Ports...)
+		p.Values = append([]string{}, p.Values...)
+		provides[i] = p
+	}
+	s.Provides = provides
+	s.Uses = append([]TemplateUse{}, s.Uses...)
 	return s
 }
 

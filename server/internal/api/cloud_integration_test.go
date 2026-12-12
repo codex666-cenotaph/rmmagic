@@ -408,6 +408,98 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	if im := alpha.get(t, "/api/v1/cloud/tenants/"+webTenantID, 200)["images"].(map[string]any)["WEB_IMAGE"].(map[string]any); im["ref"] != "nginx:1.28" || im["digest"] != "sha256:"+strings.Repeat("cd", 32) {
 		t.Fatalf("upgraded image not recorded: %v", im)
 	}
+	// --- customers: shared settings and links between their tenants ---
+	alpha.req(t, "PUT", "/api/v1/cloud/customers/"+custA, obj{"domain": "not a domain"}, 400)
+	alpha.req(t, "PUT", "/api/v1/cloud/customers/"+custA, obj{"admin_email": "nope"}, 400)
+	alpha.req(t, "PUT", "/api/v1/cloud/customers/"+custA, obj{"domain": "Acme.Example.", "admin_email": "it@acme.example"}, 200)
+	if cs := alpha.get(t, "/api/v1/cloud/customers/"+custA, 200); cs["domain"] != "acme.example" || cs["admin_email"] != "it@acme.example" {
+		t.Fatalf("customer settings: %v", cs)
+	}
+	beta.get(t, "/api/v1/cloud/customers/"+custA, 404)
+	beta.req(t, "PUT", "/api/v1/cloud/customers/"+custA, obj{"domain": "evil.example"}, 404)
+	if l := alpha.get(t, "/api/v1/cloud/customers", 200)["customers"].([]any); len(l) != 1 {
+		t.Fatalf("customer settings list: %v", l)
+	}
+	// A template with a link that isn't a capability name is refused.
+	alpha.post(t, "/api/v1/cloud/templates", obj{"slug": "badlink", "name": "Bad link", "compose": "services:\n  a:\n    image: x\n",
+		"uses": []obj{{"key": "SSO", "provides": "OIDC!"}}}, 400)
+	ssoID := alpha.post(t, "/api/v1/cloud/templates", obj{
+		"slug": "sso", "name": "Single sign-on", "compose": "services:\n  kc:\n    image: ${KC_IMAGE}\n",
+		"ports": []obj{{"key": "KC_PORT", "label": "Login", "base": 9100, "public": true},
+			{"key": "LDAP_PORT", "label": "LDAP", "base": 9389}},
+		"variables": []obj{{"key": "KC_IMAGE", "kind": "constant", "type": "image", "default": "keycloak:26"},
+			{"key": "REALM", "kind": "input", "type": "text", "default": "acme"}},
+		"provides": []obj{{"name": "oidc", "label": "OpenID Connect", "ports": []string{"LDAP_PORT"}, "values": []string{"REALM"}}},
+	}, 201)["id"].(string)
+	appTplID := alpha.post(t, "/api/v1/cloud/templates", obj{
+		"slug": "sso-app", "name": "App with SSO", "compose": "services:\n  app:\n    image: ${APP_IMAGE}\n    environment: [\"OIDC=${LINK_SSO_URL}\"]\n",
+		"ports":     []obj{{"key": "APP_PORT", "label": "App", "base": 9200, "public": true}},
+		"variables": []obj{{"key": "APP_IMAGE", "kind": "constant", "type": "image", "default": "app:1"}},
+		"uses":      []obj{{"key": "SSO", "label": "Single sign-on", "provides": "oidc", "required": true}},
+	}, 201)["id"].(string)
+	if tp := alpha.get(t, "/api/v1/cloud/templates/"+ssoID, 200); len(tp["provides"].([]any)) != 1 {
+		t.Fatalf("template provides not stored: %v", tp["provides"])
+	}
+	ssoTenant := alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "acme-sso", "display_name": "Acme SSO", "admin_email": "it@acme.example",
+		"server_id": serverID, "template_id": ssoID, "customer_id": custA}, 201)["id"].(string)
+	cmd, spec = nextCommand("provision sso")
+	if spec.Parameters["VAR_CUSTOMER_DOMAIN"] != "acme.example" || spec.Parameters["VAR_CUSTOMER_NAME"] != "Acme Cloud Customer" {
+		t.Fatalf("customer values not deployed: %v", spec.Parameters)
+	}
+	ldapPort := spec.Parameters["VAR_LDAP_PORT"]
+	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("sso running", func() bool { return tenantStatus(ssoTenant) == "running" })
+	appTenant := alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "acme-app", "display_name": "Acme App", "admin_email": "it@acme.example",
+		"server_id": serverID, "template_id": appTplID, "customer_id": custA}, 201)["id"].(string)
+	cmd, spec = nextCommand("provision sso app")
+	if spec.Parameters["VAR_LINK_SSO_ENABLED"] != "0" || spec.Parameters["VAR_LINK_SSO_URL"] != "" {
+		t.Fatalf("unlinked use: %v", spec.Parameters)
+	}
+	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("app running", func() bool { return tenantStatus(appTenant) == "running" })
+	if a := alpha.get(t, "/api/v1/cloud/tenants/"+appTenant, 200); len(a["links"].([]any)) != 1 ||
+		a["links"].([]any)[0].(map[string]any)["target_id"] != nil {
+		t.Fatalf("app links before linking: %v", a["links"])
+	}
+	if sd := alpha.get(t, "/api/v1/cloud/tenants/"+ssoTenant, 200); len(sd["provides"].([]any)) != 1 || sd["provides"].([]any)[0] != "oidc" {
+		t.Fatalf("sso provides: %v", sd["provides"])
+	}
+	links := "/api/v1/cloud/tenants/" + appTenant + "/links"
+	alpha.req(t, "PUT", links, obj{"links": obj{"NOPE": ssoTenant}}, 400)         // not a use
+	alpha.req(t, "PUT", links, obj{"links": obj{"SSO": tenantID}}, 400)           // doesn't provide oidc
+	alpha.req(t, "PUT", links, obj{"links": obj{"SSO": appTenant}}, 400)          // itself
+	alpha.req(t, "PUT", links, obj{"links": obj{"SSO": tn2["id"].(string)}}, 400) // no customer
+	beta.req(t, "PUT", links, obj{"links": obj{"SSO": ssoTenant}}, 404)
+	alpha.req(t, "PUT", links, obj{"links": obj{"SSO": ssoTenant}}, 200)
+	if l := alpha.get(t, "/api/v1/cloud/tenants/"+appTenant, 200)["links"].([]any)[0].(map[string]any); l["target_id"] != ssoTenant || l["target_name"] != "Acme SSO" {
+		t.Fatalf("link not shown: %v", l)
+	}
+	alpha.post(t, "/api/v1/cloud/tenants/"+appTenant+"/action", obj{"action": "redeploy"}, 202)
+	cmd, spec = nextCommand("redeploy linked app")
+	lp := spec.Parameters
+	if lp["VAR_LINK_SSO_ENABLED"] != "1" || lp["VAR_LINK_SSO_TENANT"] != "acme-sso" ||
+		!strings.HasPrefix(lp["VAR_LINK_SSO_URL"], "http://cloud.example.test:") || lp["VAR_LINK_SSO_HOST"] != "cloud.example.test" ||
+		lp["VAR_LINK_SSO_ADDR"] == "" || lp["VAR_LINK_SSO_PORT_LDAP_PORT"] != ldapPort || lp["VAR_LINK_SSO_REALM"] != "acme" ||
+		lp["VAR_LINK_SSO_URL_KC_PORT"] != lp["VAR_LINK_SSO_URL"] || lp["VAR_CUSTOMER_DOMAIN"] != "acme.example" {
+		t.Fatalf("link values not deployed: %v", lp)
+	}
+	reply(cmd, true, "PROVISIONED_OK\nCM:post_install=none\nPOST_INSTALL_OK\n")
+	waitFor("app redeployed", func() bool { return tenantStatus(appTenant) == "running" })
+	// Moving the provider to another customer drops the link.
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+ssoTenant+"/customer", obj{"customer_id": nil}, 200)
+	if l := alpha.get(t, "/api/v1/cloud/tenants/"+appTenant, 200)["links"].([]any)[0].(map[string]any); l["target_id"] != nil {
+		t.Fatalf("cross-customer link kept: %v", l)
+	}
+	// Deleting a provider removes the links to it; clean up for the
+	// cluster checks below.
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+ssoTenant+"/customer", obj{"customer_id": custA}, 200)
+	alpha.req(t, "PUT", links, obj{"links": obj{"SSO": ssoTenant}}, 200)
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+ssoTenant+"?force=true", nil, 200)
+	if l := alpha.get(t, "/api/v1/cloud/tenants/"+appTenant, 200)["links"].([]any)[0].(map[string]any); l["target_id"] != nil {
+		t.Fatalf("link to a deleted tenant kept: %v", l)
+	}
+	alpha.req(t, "DELETE", "/api/v1/cloud/tenants/"+appTenant+"?force=true", nil, 200)
+
 	// In-use templates can't be deleted; the RMM tenant boundary holds.
 	alpha.req(t, "DELETE", "/api/v1/cloud/templates/"+webID, nil, 409)
 	beta.get(t, "/api/v1/cloud/templates/"+webID, 404)

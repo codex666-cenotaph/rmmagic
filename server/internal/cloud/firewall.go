@@ -46,6 +46,20 @@ type FirewallPlan struct {
 	VRRPPeers []string
 	// VRRP is only accepted from VRRPPeers (the server is a VIP proxy).
 	VRRP bool
+	// Links let linked consumers reach provider ports on this server
+	// (see PlanFirewallLinks).
+	Links []FirewallLink
+}
+
+// linksParam encodes the links: "port=src,src port=src".
+func (p FirewallPlan) linksParam() string {
+	parts := make([]string, 0, len(p.Links))
+	for _, l := range p.Links {
+		if len(l.Sources) > 0 {
+			parts = append(parts, strconv.Itoa(l.Port)+"="+strings.Join(l.Sources, ","))
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // Hash identifies a plan ("" for a disabled one: nothing installed).
@@ -56,6 +70,10 @@ func (p FirewallPlan) Hash() string {
 	h := sha256.New()
 	fmt.Fprintf(h, "v1\nports=%s\nallow=%s\nvrrp=%v %s\n", joinInts(p.Ports),
 		strings.Join(p.Allow, " "), p.VRRP, strings.Join(p.VRRPPeers, " "))
+	// Only when there are links: plans without keep their hash.
+	if l := p.linksParam(); l != "" {
+		fmt.Fprintf(h, "links=%s\n", l)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -74,6 +92,7 @@ func (p FirewallPlan) Params() map[string]string {
 		"ALLOW":       strings.Join(p.Allow, " "),
 		"VRRP":        vrrp,
 		"VRRP_PEERS":  strings.Join(p.VRRPPeers, " "),
+		"LINKS":       p.linksParam(),
 		"CONFIG_HASH": p.Hash(),
 	}
 }
@@ -210,6 +229,18 @@ func ReconcileFirewalls(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, crea
 	for _, t := range tenants {
 		onServer[t.ServerID] = append(onServer[t.ServerID], t)
 	}
+	links, err := store.ListCloudTenantLinks(ctx, tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	var linksByServer map[uuid.UUID][]FirewallLink
+	if len(links) > 0 {
+		specs, err := TemplateSpecs(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		linksByServer = PlanFirewallLinks(tenants, srvByID, links, specs)
+	}
 	var out []Task
 	for _, srv := range servers {
 		var cl *store.CloudCluster
@@ -225,6 +256,9 @@ func ReconcileFirewalls(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, crea
 			}
 		}
 		plan := PlanFirewall(cl, proxies, srv, onServer[srv.ID])
+		if plan.Enabled {
+			plan.Links = linksByServer[srv.ID]
+		}
 		want := plan.Hash()
 		have := ""
 		if srv.FirewallAppliedHash != nil {

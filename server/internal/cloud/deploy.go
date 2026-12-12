@@ -32,6 +32,22 @@ func FromStore(st store.CloudTemplate) (Template, error) {
 	if err := json.Unmarshal(st.Ports, &t.Ports); err != nil {
 		return t, fmt.Errorf("template %s ports: %w", st.Slug, err)
 	}
+	if len(st.Provides) > 0 {
+		if err := json.Unmarshal(st.Provides, &t.Provides); err != nil {
+			return t, fmt.Errorf("template %s provides: %w", st.Slug, err)
+		}
+	}
+	if len(st.Uses) > 0 {
+		if err := json.Unmarshal(st.Uses, &t.Uses); err != nil {
+			return t, fmt.Errorf("template %s uses: %w", st.Slug, err)
+		}
+	}
+	if t.Provides == nil {
+		t.Provides = []TemplateProvide{}
+	}
+	if t.Uses == nil {
+		t.Uses = []TemplateUse{}
+	}
 	if t.Variables == nil {
 		t.Variables = []TemplateVar{}
 	}
@@ -52,13 +68,29 @@ func ToStore(t Template, builtinKey *string) (store.CloudTemplateInput, error) {
 	if err != nil {
 		return store.CloudTemplateInput{}, err
 	}
+	provides, err := json.Marshal(nonNil(t.Provides))
+	if err != nil {
+		return store.CloudTemplateInput{}, err
+	}
+	uses, err := json.Marshal(nonNil(t.Uses))
+	if err != nil {
+		return store.CloudTemplateInput{}, err
+	}
 	return store.CloudTemplateInput{
 		Slug: t.Slug, Name: t.Name, Description: t.Description, BuiltinKey: builtinKey,
 		Compose: t.Compose, PreStart: t.PreStart, PostInstall: t.PostInstall, PreBackup: t.PreBackup,
 		PostBackup: t.PostBackup, BackupExcludes: t.BackupExcludes, FreezeFirst: t.FreezeFirst,
 		Variables: vars, Ports: ports, DataDirs: t.DataDirs,
 		PostFileRestore: t.PostFileRestore, FileRoot: t.FileRoot,
+		Provides: provides, Uses: uses,
 	}, nil
+}
+
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }
 
 // --- built-in seeding ---

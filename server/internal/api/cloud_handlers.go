@@ -175,8 +175,24 @@ type cloudTenantJSON struct {
 	// Active move/copy touching this tenant, if any.
 	MigrationID    *uuid.UUID `json:"migration_id"`
 	MigrationStage *string    `json:"migration_stage"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// What the tenant's template offers other tenants of the customer
+	// (capability names), and what it can use with the linked tenant.
+	Provides  []string              `json:"provides"`
+	Links     []cloudTenantLinkJSON `json:"links"`
+	CreatedAt time.Time             `json:"created_at"`
+	UpdatedAt time.Time             `json:"updated_at"`
+}
+
+// cloudTenantLinkJSON is one use of a tenant's template and the tenant
+// linked to it (target null: not linked).
+type cloudTenantLinkJSON struct {
+	Key        string     `json:"key"`
+	Label      string     `json:"label"`
+	Provides   string     `json:"provides"`
+	Required   bool       `json:"required"`
+	Help       string     `json:"help,omitempty"`
+	TargetID   *uuid.UUID `json:"target_id"`
+	TargetName *string    `json:"target_name"`
 }
 
 func toCloudTenantJSON(t store.CloudTenant, srv store.CloudServer, access *cloud.AccessIndex,
@@ -208,6 +224,16 @@ func toCloudTenantJSON(t store.CloudTenant, srv store.CloudServer, access *cloud
 			break
 		}
 	}
+	out.Provides, out.Links = []string{}, []cloudTenantLinkJSON{}
+	if spec != nil {
+		for _, pr := range spec.Provides {
+			out.Provides = append(out.Provides, pr.Name)
+		}
+		for _, u := range spec.Uses {
+			out.Links = append(out.Links, cloudTenantLinkJSON{Key: u.Key, Label: u.Label,
+				Provides: u.Provides, Required: u.Required, Help: u.Help})
+		}
+	}
 	return out
 }
 
@@ -215,6 +241,7 @@ func toCloudTenantJSON(t store.CloudTenant, srv store.CloudServer, access *cloud
 type tenantExtras struct {
 	backups    map[uuid.UUID]store.CloudBackup
 	migrations map[uuid.UUID]store.CloudMigration
+	links      map[uuid.UUID][]store.CloudTenantLink
 }
 
 func loadTenantExtras(ctx context.Context, tx pgx.Tx) (tenantExtras, error) {
@@ -226,6 +253,14 @@ func loadTenantExtras(ctx context.Context, tx pgx.Tx) (tenantExtras, error) {
 	migs, err := store.ListCloudMigrations(ctx, tx, nil, 0, 500, false)
 	if err != nil {
 		return x, err
+	}
+	links, err := store.ListCloudTenantLinks(ctx, tx, nil)
+	if err != nil {
+		return x, err
+	}
+	x.links = map[uuid.UUID][]store.CloudTenantLink{}
+	for _, l := range links {
+		x.links[l.CloudTenantID] = append(x.links[l.CloudTenantID], l)
 	}
 	x.migrations = map[uuid.UUID]store.CloudMigration{}
 	for _, m := range migs {
@@ -242,6 +277,14 @@ func loadTenantExtras(ctx context.Context, tx pgx.Tx) (tenantExtras, error) {
 }
 
 func (x tenantExtras) apply(j *cloudTenantJSON) {
+	for _, l := range x.links[j.ID] {
+		for i := range j.Links {
+			if j.Links[i].Key == l.Key {
+				id, name := l.TargetID, l.TargetName
+				j.Links[i].TargetID, j.Links[i].TargetName = &id, &name
+			}
+		}
+	}
 	if b, ok := x.backups[j.ID]; ok {
 		j.LastBackup = &b
 	}

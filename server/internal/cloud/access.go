@@ -94,6 +94,9 @@ type TenantAccess struct {
 	// ports aren't reachable on its other networks. "" (direct access):
 	// the template's default, every address.
 	BindAddr string
+	// Extra are the customer and link values (VAR_CUSTOMER_*,
+	// VAR_LINK_<KEY>_*) the stack is deployed with; see StackExtras.
+	Extra map[string]string
 }
 
 // Hash identifies an access configuration, to tell when a running stack
@@ -115,6 +118,18 @@ func (a TenantAccess) Hash() string {
 	if a.BindAddr != "" {
 		fmt.Fprintf(h, "bind=%s\n", a.BindAddr)
 	}
+	// Likewise only when there are any: stacks without a customer or
+	// links keep their hash.
+	if len(a.Extra) > 0 {
+		ek := make([]string, 0, len(a.Extra))
+		for k := range a.Extra {
+			ek = append(ek, k)
+		}
+		sort.Strings(ek)
+		for _, k := range ek {
+			fmt.Fprintf(h, "extra.%s=%s\n", k, a.Extra[k])
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -132,6 +147,9 @@ func (a TenantAccess) Params() map[string]string {
 	}
 	for k, u := range a.URLs {
 		p["VAR_URL_"+k] = u
+	}
+	for k, v := range a.Extra {
+		p[k] = v
 	}
 	return p
 }
@@ -244,8 +262,19 @@ func UpstreamAddress(srv store.CloudServer) string {
 }
 
 // AccessFor works out a tenant's access on srv (its own server, or a
-// move's target).
+// move's target), with its customer and link values.
 func AccessFor(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.CloudServer,
+	spec TemplateSpec, ports map[string]int) (TenantAccess, error) {
+	a, err := baseAccess(ctx, tx, t, srv, spec, ports)
+	if err != nil {
+		return a, err
+	}
+	a.Extra, err = StackExtras(ctx, tx, t, spec)
+	return a, err
+}
+
+// baseAccess is AccessFor without the customer and link values.
+func baseAccess(ctx context.Context, tx pgx.Tx, t store.CloudTenant, srv store.CloudServer,
 	spec TemplateSpec, ports map[string]int) (TenantAccess, error) {
 	if srv.ClusterID == nil {
 		return DirectAccess(srv, spec, ports), nil
@@ -334,7 +363,7 @@ func (ix *AccessIndex) URLs(t store.CloudTenant, srv store.CloudServer, spec *Te
 // SetAccessParams replaces the access parameters of a deploy task.
 func SetAccessParams(p map[string]string, a TenantAccess) {
 	for k := range p {
-		if strings.HasPrefix(k, "VAR_URL_") {
+		if strings.HasPrefix(k, "VAR_URL_") || strings.HasPrefix(k, "VAR_LINK_") || strings.HasPrefix(k, "VAR_CUSTOMER_") {
 			delete(p, k)
 		}
 	}

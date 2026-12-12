@@ -17,6 +17,9 @@
 #   ALLOW        sources let to them: IPs, CIDRs or host names
 #   VRRP         1 to filter VRRP to VRRP_PEERS
 #   VRRP_PEERS   the other proxies (IPs or host names)
+#   LINKS        ports linked tenants may also reach: "port=src,src ..."; a
+#                source is an IP, a host name or tenant:<slug> (that
+#                tenant's Docker networks on this server)
 #   CONFIG_HASH  reported back once applied
 DIR=${CM_FIREWALL_DIR:-/etc/rmmagic} # tests point these elsewhere
 UNIT=${CM_FIREWALL_UNIT:-/etc/systemd/system/rmmagic-firewall.service}
@@ -80,6 +83,45 @@ fi
 
 elems() { [ -n "$1" ] && printf '\t\telements = { %s }\n' "$1"; return 0; }
 
+# tenant_subnets SLUG: the subnets of a tenant's compose networks.
+tenant_subnets() {
+	command -v docker >/dev/null 2>&1 || return 0
+	local n
+	for n in $(docker network ls -q --filter "label=com.docker.compose.project=$1" 2>/dev/null); do
+		docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' "$n" 2>/dev/null
+	done | grep . || true
+}
+
+# link_rules HOOK: accept rules for the linked consumers of each port
+# (HOOK forward or input), before the tenant-port drop.
+LINK_RULES_FWD=""
+LINK_RULES_IN=""
+for entry in $(param LINKS); do
+	port=${entry%%=*}
+	[[ "$port" =~ ^[0-9]{1,5}$ ]] || { echo "WARNING: ignoring link $entry" >&2; continue; }
+	srcs=""
+	IFS=, read -r -a words <<<"${entry#*=}"
+	for w in "${words[@]}"; do
+		if [[ "$w" == tenant:* ]]; then
+			slug=${w#tenant:}
+			[[ "$slug" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || continue
+			srcs+=$(tenant_subnets "$slug")$'\n'
+		else
+			srcs+=$(resolve "$w")$'\n'
+		fi
+	done
+	L4=$(printf '%s' "$srcs" | grep . | set_elems 4)
+	L6=$(printf '%s' "$srcs" | grep . | set_elems 6)
+	if [ -n "$L4" ]; then
+		LINK_RULES_FWD+=$'\t\t'"ct status dnat meta l4proto tcp ct original proto-dst $port ip saddr { $L4 } accept comment \"rmmagic: linked tenant\""$'\n'
+		LINK_RULES_IN+=$'\t\t'"tcp dport $port ip saddr { $L4 } accept comment \"rmmagic: linked tenant\""$'\n'
+	fi
+	if [ -n "$L6" ]; then
+		LINK_RULES_FWD+=$'\t\t'"ct status dnat meta l4proto tcp ct original proto-dst $port ip6 saddr { $L6 } accept comment \"rmmagic: linked tenant\""$'\n'
+		LINK_RULES_IN+=$'\t\t'"tcp dport $port ip6 saddr { $L6 } accept comment \"rmmagic: linked tenant\""$'\n'
+	fi
+done
+
 mkdir -p "$DIR"
 chmod 700 "$DIR"
 new="$RULES.new"
@@ -105,6 +147,9 @@ new="$RULES.new"
 		ct state established,related accept
 		ct status dnat meta l4proto tcp ct original proto-dst @tenant_ports ip saddr @allow4 accept
 		ct status dnat meta l4proto tcp ct original proto-dst @tenant_ports ip6 saddr @allow6 accept
+EOF
+	printf '%s' "$LINK_RULES_FWD"
+	cat <<'EOF'
 		ct status dnat meta l4proto tcp ct original proto-dst @tenant_ports counter drop comment "rmmagic: tenant port, not from a cluster proxy"
 	}
 	chain input {
@@ -113,6 +158,9 @@ new="$RULES.new"
 		fib saddr type local accept
 		tcp dport @tenant_ports ip saddr @allow4 accept
 		tcp dport @tenant_ports ip6 saddr @allow6 accept
+EOF
+	printf '%s' "$LINK_RULES_IN"
+	cat <<'EOF'
 		tcp dport @tenant_ports counter drop comment "rmmagic: tenant port, not from a cluster proxy"
 EOF
 	if [ "$(param VRRP)" = 1 ]; then
@@ -134,6 +182,7 @@ echo "==> Applying the host firewall"
 nft -f "$RULES" || die "could not apply the host firewall"
 echo "Tenant ports: ${PORTS:-none}"
 echo "Allowed: $(printf '%s %s' "$A4" "$A6" | tr -s ', ' ' ')"
+[ -n "$(param LINKS)" ] && echo "Linked tenants: $(param LINKS)"
 [ "$(param VRRP)" = 1 ] && echo "VRRP from: ${V4:-nobody}"
 
 # Load it again at boot (before Docker publishes the ports).

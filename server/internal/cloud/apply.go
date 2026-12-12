@@ -209,6 +209,9 @@ func ApplyResult(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid
 		if err := recordAccess(ctx, tx, t, ok); err != nil {
 			return nil, err
 		}
+		if err := refreshLinkFirewall(ctx, tx, t, ok); err != nil {
+			return nil, err
+		}
 	}
 	switch t.Action {
 	case ActionProvision, ActionUpgrade, ActionRestore, ActionMigrateFinalize, ActionManifest:

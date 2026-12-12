@@ -35,16 +35,19 @@ type CloudTemplate struct {
 	// stack; FileRoot is where the snapshot browser opens.
 	PostFileRestore string
 	FileRoot        string
-	Version         int
-	TenantCount     int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// Links: what the stack offers other tenants and what it can use.
+	Provides    json.RawMessage
+	Uses        json.RawMessage
+	Version     int
+	TenantCount int
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 const cloudTemplateSelect = `
 	SELECT ct.id, ct.slug, ct.name, ct.description, ct.builtin_key, ct.compose,
 	       ct.pre_start, ct.post_install, ct.pre_backup, ct.post_backup, ct.backup_excludes, ct.freeze_first,
-	       ct.variables, ct.ports, ct.data_dirs, ct.post_file_restore, ct.file_root, ct.version,
+	       ct.variables, ct.ports, ct.data_dirs, ct.post_file_restore, ct.file_root, ct.provides, ct.uses, ct.version,
 	       (SELECT count(*) FROM cloud_tenants t WHERE t.template_id = ct.id),
 	       ct.created_at, ct.updated_at
 	FROM cloud_templates ct`
@@ -53,7 +56,7 @@ func scanCloudTemplate(row pgx.Row) (CloudTemplate, error) {
 	var t CloudTemplate
 	err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Description, &t.BuiltinKey, &t.Compose,
 		&t.PreStart, &t.PostInstall, &t.PreBackup, &t.PostBackup, &t.BackupExcludes, &t.FreezeFirst,
-		&t.Variables, &t.Ports, &t.DataDirs, &t.PostFileRestore, &t.FileRoot, &t.Version, &t.TenantCount, &t.CreatedAt, &t.UpdatedAt)
+		&t.Variables, &t.Ports, &t.DataDirs, &t.PostFileRestore, &t.FileRoot, &t.Provides, &t.Uses, &t.Version, &t.TenantCount, &t.CreatedAt, &t.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, ErrNotFound
 	}
@@ -107,9 +110,17 @@ type CloudTemplateInput struct {
 	// stack; FileRoot is where the snapshot browser opens.
 	PostFileRestore string
 	FileRoot        string
+	Provides        json.RawMessage
+	Uses            json.RawMessage
 }
 
 func (in *CloudTemplateInput) normalize() {
+	if len(in.Provides) == 0 {
+		in.Provides = json.RawMessage("[]")
+	}
+	if len(in.Uses) == 0 {
+		in.Uses = json.RawMessage("[]")
+	}
 	if in.DataDirs == nil {
 		in.DataDirs = []string{}
 	}
@@ -127,11 +138,11 @@ func CreateCloudTemplate(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in 
 	err := tx.QueryRow(ctx, `
 		INSERT INTO cloud_templates (tenant_id, slug, name, description, builtin_key, compose,
 		                             pre_start, post_install, pre_backup, post_backup, backup_excludes, freeze_first,
-		                             variables, ports, data_dirs, post_file_restore, file_root)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+		                             variables, ports, data_dirs, post_file_restore, file_root, provides, uses)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,
 		tenantID, in.Slug, in.Name, in.Description, in.BuiltinKey, in.Compose,
 		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
-		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot).Scan(&id)
+		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot, in.Provides, in.Uses).Scan(&id)
 	return id, err
 }
 
@@ -143,11 +154,12 @@ func UpdateCloudTemplate(ctx context.Context, tx pgx.Tx, id uuid.UUID, in CloudT
 		UPDATE cloud_templates SET slug=$2, name=$3, description=$4, compose=$5,
 		       pre_start=$6, post_install=$7, pre_backup=$8, post_backup=$9, backup_excludes=$10, freeze_first=$11,
 		       variables=$12, ports=$13, data_dirs=$14, post_file_restore=$15, file_root=$16,
+		       provides=$17, uses=$18,
 		       version = version + 1, updated_at = now()
 		WHERE id = $1`,
 		id, in.Slug, in.Name, in.Description, in.Compose,
 		in.PreStart, in.PostInstall, in.PreBackup, in.PostBackup, in.BackupExcludes, in.FreezeFirst,
-		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot)
+		in.Variables, in.Ports, in.DataDirs, in.PostFileRestore, in.FileRoot, in.Provides, in.Uses)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
