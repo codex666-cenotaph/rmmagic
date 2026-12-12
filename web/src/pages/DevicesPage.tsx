@@ -17,6 +17,7 @@ import {
 import { BarRows, CHART, Donut } from "../components/charts";
 import { RemoteControlButton } from "../components/RemoteControl";
 import { issueActionAttr } from "../components/askAI";
+import { EnrollWizard } from "../components/EnrollWizard";
 
 // The list is paged and filtered on the server: nobody reads a table of
 // thousands of rows, so the page shows 50 at a time and the filters do
@@ -244,6 +245,7 @@ export function DevicesPage() {
   const sort = (SORTS.has(sortParam.replace(/^-/, "")) ? sortParam : "hostname") as DeviceSort | `-${DeviceSort}`;
   const page = Math.max(0, (parseInt(params.get("page") ?? "1", 10) || 1) - 1);
   const [pageSize, setPageSize] = usePageSize("devices", 50);
+  const [adding, setAdding] = useState(params.get("add") === "1");
   // The device list is rolled up by default; any filter (from a link or
   // a card) opens it.
   const hasFilter = !!(q || stateParam || params.get("customer") || params.get("os") || params.get("page"));
@@ -333,25 +335,27 @@ export function DevicesPage() {
         description="Every endpoint across your customers, with live status, health and agent version."
         actions={
           can("devices.enroll") && (
-            <Link to="/enroll" className="btn primary">
-              Enroll device
-            </Link>
+            <button type="button" className="primary" onClick={() => setAdding(true)}>
+              Add device
+            </button>
           )
         }
       />
+      {adding && <EnrollWizard onClose={() => setAdding(false)} />}
 
       {noDevicesAtAll ? (
         <EmptyState
           title="No devices enrolled yet"
           action={
             can("devices.enroll") && (
-              <Link to="/enroll" className="btn primary">
-                Create an enrollment token
-              </Link>
+              <button type="button" className="primary" onClick={() => setAdding(true)}>
+                Add your first device
+              </button>
             )
           }
         >
-          Install the agent with an enrollment token and your devices will appear here within a minute.
+          The wizard picks (or creates) the customer, makes an enrollment token and gives you the one command to run on
+          the device; it shows up here within a minute.
         </EmptyState>
       ) : (
         <>

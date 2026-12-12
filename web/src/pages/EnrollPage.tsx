@@ -4,6 +4,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader, SectionHeader, fmtTime, Modal, IconActions, IconButton } from "../components/ui";
 import { AgentInstall } from "../components/AgentInstall";
+import { EnrollWizard } from "../components/EnrollWizard";
 import { SiteSelect } from "../components/SiteSelect";
 import { UnlinkIcon } from "../components/icons";
 
@@ -31,6 +32,7 @@ export function EnrollPage() {
     enabled: canEnroll,
   });
   const [showCreate, setShowCreate] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [newToken, setNewToken] = useState<string | null>(null);
 
   const revokeMut = useMutation({
@@ -58,13 +60,19 @@ export function EnrollPage() {
     <div>
       <PageHeader
         title="Enrollment"
-        description="Create a token for a site, then install the agent with it to enroll new devices."
+        description="Add a device step by step, or manage the enrollment tokens devices join with."
         actions={
-          <button type="button" className="primary" onClick={() => setShowCreate(true)}>
-            New token
-          </button>
+          <>
+            <button type="button" onClick={() => setShowCreate(true)}>
+              New token
+            </button>
+            <button type="button" className="primary" onClick={() => setAdding(true)}>
+              Add device
+            </button>
+          </>
         }
       />
+      {adding && <EnrollWizard onClose={() => setAdding(false)} />}
       {list.length === 0 && <p className="muted">No enrollment tokens.</p>}
       <table className="data">
         <thead>

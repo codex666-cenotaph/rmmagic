@@ -5,7 +5,7 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, fmtBytes } from "./ui";
 
-type Platform = "linux" | "windows";
+export type Platform = "linux" | "windows";
 const ARCHES = ["amd64", "arm64"] as const;
 const TOKEN_PLACEHOLDER = "rmme_YOUR_TOKEN";
 
@@ -14,7 +14,7 @@ function agentFile(os: Platform, arch: string) {
   return `rmmagent-${os}-${arch}${os === "windows" ? ".exe" : ""}`;
 }
 
-function installCommand(os: Platform, origin: string, token: string) {
+export function installCommand(os: Platform, origin: string, token: string) {
   if (os === "linux") {
     return (
       `curl -fsSL ${origin}/install/install-agent.sh \\\n` +
@@ -34,9 +34,11 @@ function installCommand(os: Platform, origin: string, token: string) {
  * sha256, enrolls, installs the service) plus direct binary downloads.
  * Pass `token` to fill the freshly created enrollment token into the command.
  */
-export function AgentInstall({ token }: { token?: string }) {
+export function AgentInstall({ token, platform }: { token?: string; platform?: Platform }) {
   const { can } = useAuth();
-  const [os, setOs] = useState<Platform>("linux");
+  const [chosen, setOs] = useState<Platform>("linux");
+  // A fixed platform (the enrollment wizard asked for it) hides the switch.
+  const os = platform ?? chosen;
   const origin = window.location.origin;
 
   // Needs devices.read; without it we still show the commands, just not
@@ -66,6 +68,7 @@ export function AgentInstall({ token }: { token?: string }) {
   return (
     <div className="agent-install">
       <div className="agent-install-head">
+        {!platform && (
         <div className="tabs segmented" role="tablist" aria-label="Platform">
           {(["linux", "windows"] as Platform[]).map((p) => (
             <button
@@ -80,11 +83,14 @@ export function AgentInstall({ token }: { token?: string }) {
             </button>
           ))}
         </div>
+        )}
+        {!platform && (
         <span className="muted agent-install-note">
           {os === "linux"
             ? "Run as a user with sudo. Installs a systemd service."
             : "Run in PowerShell as Administrator. Installs a Windows service."}
         </span>
+        )}
       </div>
 
       {known && available.length === 0 && (
