@@ -65,7 +65,7 @@ interface NavGroup {
   group?: string;
 }
 
-// Grouped by workflow: the fleet you manage (Endpoints), what is installed
+// Grouped by workflow: the customers you serve, the fleet you manage (Endpoints), what is installed
 // on it (Software), how you watch it (Monitoring), what you run on it
 // (Automation), and tenant administration (Admin).
 const NAV: NavGroup[] = [
@@ -74,6 +74,12 @@ const NAV: NavGroup[] = [
     title: "Dashboard",
     icon: DashboardIcon,
     items: [{ to: "/dashboard", label: "Dashboard", icon: DashboardIcon }],
+  },
+  {
+    id: "customers",
+    title: "Customers",
+    icon: CustomersIcon,
+    items: [{ to: "/customers", label: "Customers", icon: CustomersIcon }],
   },
   {
     id: "endpoints",
@@ -132,7 +138,6 @@ const NAV: NavGroup[] = [
     icon: SettingsIcon,
     bottom: true,
     items: [
-      { to: "/customers", label: "Customers", icon: CustomersIcon },
       { to: "/users", label: "Users", icon: UsersIcon },
       { to: "/tokens", label: "API Tokens", icon: TokensIcon },
       { to: "/audit", label: "Audit Log", icon: AuditIcon },
@@ -148,6 +153,8 @@ const NAV: NavGroup[] = [
 const CLOUD_NAV: NavGroup[] = [
   { id: "cloud-dashboard", title: "Cloud Dashboard", group: "Overview", icon: DashboardIcon,
     items: [{ to: "/cloud", label: "Cloud Dashboard", icon: DashboardIcon }] },
+  { id: "cloud-customers", title: "Customers", group: "Overview", icon: CustomersIcon,
+    items: [{ to: "/cloud/customers", label: "Customers", icon: CustomersIcon }] },
   { id: "cloud-servers", title: "Servers", group: "Hosting", icon: ServerIcon,
     items: [{ to: "/cloud/servers", label: "Servers", icon: ServerIcon }] },
   { id: "cloud-clusters", title: "Clusters", group: "Hosting", icon: NetworkIcon,

@@ -94,6 +94,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/enroll" element={<EnrollPage />} />
               <Route path="/hardware" element={<HardwarePage />} />
               <Route path="/customers" element={<CustomersPage />} />
+              <Route path="/cloud/customers" element={<CustomersPage />} />
               <Route path="/users" element={<UsersPage />} />
               <Route path="/tokens" element={<TokensPage />} />
               <Route path="/audit" element={<AuditPage />} />
