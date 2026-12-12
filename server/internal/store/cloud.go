@@ -261,9 +261,12 @@ func MarkCloudServerHealthQueued(ctx context.Context, tx pgx.Tx, id uuid.UUID) e
 // --- tenants ---
 
 type CloudTenant struct {
-	ID            uuid.UUID
-	ServerID      uuid.UUID
-	ServerName    string
+	ID         uuid.UUID
+	ServerID   uuid.UUID
+	ServerName string
+	// RMM customer the tenant belongs to, if assigned.
+	CustomerID    *uuid.UUID
+	CustomerName  *string
 	Name          string
 	DisplayName   string
 	AdminEmail    string
@@ -310,7 +313,7 @@ type PinnedImage struct {
 }
 
 const cloudTenantSelect = `
-	SELECT t.id, t.server_id, cs.name, t.name, t.display_name, t.admin_email,
+	SELECT t.id, t.server_id, cs.name, t.customer_id, cu.name, t.name, t.display_name, t.admin_email,
 	       t.secrets_sealed, t.data_path,
 	       t.status, t.provision_log, t.last_error, t.max_users, t.storage_gb,
 	       t.template_id, tpl.name, tpl.slug, t.template_version, tpl.version, t.spec, t.variables, t.images,
@@ -319,12 +322,13 @@ const cloudTenantSelect = `
 	       t.active_job_id, j.status, t.backup_policy_id, t.manifest_at, t.access_hash, t.created_at, t.updated_at
 	FROM cloud_tenants t
 	JOIN cloud_servers cs ON cs.id = t.server_id
+	LEFT JOIN customers cu ON cu.id = t.customer_id
 	LEFT JOIN cloud_templates tpl ON tpl.id = t.template_id
 	LEFT JOIN jobs j ON j.id = t.active_job_id`
 
 func scanCloudTenant(row pgx.Row) (CloudTenant, error) {
 	var t CloudTenant
-	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.Name, &t.DisplayName, &t.AdminEmail,
+	err := row.Scan(&t.ID, &t.ServerID, &t.ServerName, &t.CustomerID, &t.CustomerName, &t.Name, &t.DisplayName, &t.AdminEmail,
 		&t.SecretsSealed, &t.DataPath,
 		&t.Status, &t.ProvisionLog, &t.LastError, &t.MaxUsers, &t.StorageGB,
 		&t.TemplateID, &t.TemplateName, &t.TemplateSlug, &t.TemplateVersion, &t.TemplateCurrentVersion,
@@ -383,6 +387,7 @@ func GetCloudTenantForUpdate(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Clou
 type NewCloudTenant struct {
 	ID          uuid.UUID
 	ServerID    uuid.UUID
+	CustomerID  *uuid.UUID
 	TemplateID  *uuid.UUID
 	Name        string
 	DisplayName string
@@ -421,11 +426,20 @@ func CreateCloudTenant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t New
 	_, err := tx.Exec(ctx, `
 		INSERT INTO cloud_tenants (id, tenant_id, server_id, template_id, template_version, spec, name,
 		                           display_name, admin_email, variables, images, secrets_sealed, data_path,
-		                           max_users, storage_gb, backup_policy_id, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		                           max_users, storage_gb, backup_policy_id, status, customer_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
 		t.ID, tenantID, t.ServerID, t.TemplateID, t.TemplateVersion, spec, t.Name,
 		t.DisplayName, t.AdminEmail, t.Variables, t.Images, t.SecretsSealed, t.DataPath,
-		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status)
+		t.MaxUsers, t.StorageGB, t.BackupPolicyID, t.Status, t.CustomerID)
+	return err
+}
+
+// SetCloudTenantCustomer assigns the tenant to a customer (nil: none).
+func SetCloudTenantCustomer(ctx context.Context, tx pgx.Tx, id uuid.UUID, customerID *uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `UPDATE cloud_tenants SET customer_id=$2, updated_at=now() WHERE id=$1`, id, customerID)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

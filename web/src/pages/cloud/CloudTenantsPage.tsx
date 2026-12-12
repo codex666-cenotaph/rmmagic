@@ -129,14 +129,34 @@ function TenantActions({ t, onOpen, icons = false }: { t: api.CloudTenant; onOpe
   );
 }
 
+// Tenants grouped by customer: named customers alphabetically, then the
+// unassigned ones.
+function groupByCustomer(tenants: api.CloudTenant[]): { key: string; name: string | null; tenants: api.CloudTenant[] }[] {
+  const groups = new Map<string, { key: string; name: string | null; tenants: api.CloudTenant[] }>();
+  for (const t of tenants) {
+    const key = t.customer_id ?? "";
+    const g = groups.get(key) ?? { key, name: t.customer_name, tenants: [] };
+    g.tenants.push(t);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => {
+    if (!a.key) return 1;
+    if (!b.key) return -1;
+    return (a.name ?? "").localeCompare(b.name ?? "");
+  });
+}
+
 export function TenantTable({
   tenants,
   showServer = true,
+  grouped = false,
   selected,
   onSelect,
 }: {
   tenants: api.CloudTenant[];
   showServer?: boolean;
+  /** One section per customer; otherwise the customer shows per row. */
+  grouped?: boolean;
   /** With selection: a checkbox column (for Move / copy). */
   selected?: Set<string>;
   onSelect?: (ids: string[], on: boolean) => void;
@@ -144,10 +164,12 @@ export function TenantTable({
   const [open, setOpen] = useState<string | null>(null);
   const selectable = !!selected && !!onSelect;
   const allOn = selectable && tenants.length > 0 && tenants.every((t) => selected!.has(t.id));
+  const cols = 7 + (selectable ? 1 : 0) + (showServer ? 1 : 0);
+  const sections = grouped ? groupByCustomer(tenants) : [{ key: "_all", name: null, tenants }];
   return (
     <>
       <div className="card table-card">
-        <table className="data">
+        <table className={`data${grouped ? " tenant-groups" : ""}`}>
           <thead>
             <tr>
               {selectable && (
@@ -170,8 +192,25 @@ export function TenantTable({
               <th>Actions</th>
             </tr>
           </thead>
-          <tbody>
-            {tenants.map((t) => (
+          {sections.map((sec) => (
+          <tbody key={sec.key}>
+            {grouped && (
+              <tr className="group-row">
+                <th colSpan={cols} scope="rowgroup">
+                  {sec.key ? (
+                    <Link to={`/devices?customer=${sec.key}`} title="This customer's devices in RMM">
+                      {sec.name}
+                    </Link>
+                  ) : (
+                    "No customer"
+                  )}
+                  <span className="group-count">
+                    {sec.tenants.length} {sec.tenants.length === 1 ? "tenant" : "tenants"}
+                  </span>
+                </th>
+              </tr>
+            )}
+            {sec.tenants.map((t) => (
               <tr key={t.id} className={selected?.has(t.id) ? "row-selected" : undefined}>
                 {selectable && (
                   <td>
@@ -190,6 +229,11 @@ export function TenantTable({
                   <div className="muted mono" style={{ fontSize: 12 }}>
                     {t.name}
                   </div>
+                  {!grouped && t.customer_name && (
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {t.customer_name}
+                    </div>
+                  )}
                 </td>
                 {showServer && (
                   <td>
@@ -251,6 +295,7 @@ export function TenantTable({
               </tr>
             ))}
           </tbody>
+          ))}
         </table>
       </div>
       {open && <TenantModal id={open} onClose={() => setOpen(null)} />}
@@ -262,19 +307,30 @@ function ProvisionModal({
   servers,
   initialServer,
   initialTemplate,
+  initialCustomer,
   onClose,
   onDone,
 }: {
   servers: api.CloudServer[];
   initialServer: string;
   initialTemplate: string;
+  initialCustomer: string;
   onClose: () => void;
   onDone: (id: string) => void;
 }) {
   const usable = servers.filter((s) => s.status !== "decommissioned");
   const templates = useQuery({ queryKey: ["cloud-templates"], queryFn: api.listCloudTemplates });
   const templateList = templates.data?.templates ?? [];
+  const { can } = useAuth();
+  const customersQ = useQuery({
+    queryKey: ["customers"],
+    queryFn: api.listCustomers,
+    enabled: can("org.read"),
+    staleTime: 60_000,
+  });
+  const customers = [...(customersQ.data?.customers ?? [])].sort((a, b) => a.name.localeCompare(b.name));
   const [form, setForm] = useState({
+    customer_id: initialCustomer,
     name: "",
     display_name: "",
     admin_email: "",
@@ -293,7 +349,7 @@ function ProvisionModal({
     mutationFn: () => {
       const variables: Record<string, string> = {};
       for (const v of inputs) if (vars[v.key] !== undefined && vars[v.key] !== "") variables[v.key] = vars[v.key];
-      return api.createCloudTenant({ ...form, template_id: templateId, variables });
+      return api.createCloudTenant({ ...form, customer_id: form.customer_id || null, template_id: templateId, variables });
     },
     onSuccess: (r) => onDone(r.id),
   });
@@ -305,6 +361,22 @@ function ProvisionModal({
   return (
     <Modal title="Provision tenant" onClose={onClose}>
       <form className="form" onSubmit={submit}>
+        {customers.length > 0 && (
+          <label>
+            Customer
+            <select value={form.customer_id} onChange={(e) => set("customer_id", e.target.value)}>
+              <option value="">No customer</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              One tenant per application: a customer with Nextcloud, mail and Keycloak gets three tenants.
+            </span>
+          </label>
+        )}
         <label>
           Display name
           <input
@@ -523,6 +595,12 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
                     </td>
                   </tr>
                   <tr>
+                    <th>Customer</th>
+                    <td>
+                      <TenantCustomer t={t} />
+                    </td>
+                  </tr>
+                  <tr>
                     <th>Template</th>
                     <td>
                       {t.template_id ? (
@@ -620,6 +698,46 @@ function TenantModal({ id, onClose }: { id: string; onClose: () => void }) {
         </>
       )}
     </Modal>
+  );
+}
+
+/** The tenant's customer, changeable by cloud managers. */
+function TenantCustomer({ t }: { t: api.CloudTenant }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const editable = can("cloud.manage") && can("org.read");
+  const customersQ = useQuery({
+    queryKey: ["customers"],
+    queryFn: api.listCustomers,
+    enabled: editable,
+    staleTime: 60_000,
+  });
+  const mut = useMutation({
+    mutationFn: (customerId: string | null) => api.setCloudTenantCustomer(t.id, customerId),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["cloud-tenants"] }),
+  });
+  if (!editable) return t.customer_name ? <>{t.customer_name}</> : <span className="muted">none</span>;
+  const customers = [...(customersQ.data?.customers ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <>
+      <select
+        aria-label="Customer"
+        value={t.customer_id ?? ""}
+        disabled={mut.isPending}
+        onChange={(e) => mut.mutate(e.target.value || null)}
+      >
+        <option value="">No customer</option>
+        {t.customer_id && !customers.some((c) => c.id === t.customer_id) && (
+          <option value={t.customer_id}>{t.customer_name}</option>
+        )}
+        {customers.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </select>
+      <ErrorText error={mut.error} />
+    </>
   );
 }
 
@@ -784,6 +902,22 @@ export function CloudTenantsPage() {
   const focus = params.get("focus");
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const customerFilter = params.get("customer") ?? "";
+  const setCustomerFilter = (v: string) => {
+    const next = new URLSearchParams(params);
+    if (v) next.set("customer", v);
+    else next.delete("customer");
+    setParams(next, { replace: true });
+  };
+  const [grouped, setGrouped] = useState(() => localStorage.getItem("cloud.tenants.grouped") !== "0");
+  const toggleGrouped = (on: boolean) => {
+    setGrouped(on);
+    try {
+      localStorage.setItem("cloud.tenants.grouped", on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  };
 
   const tenants = useQuery({
     queryKey: ["cloud-tenants"],
@@ -813,13 +947,14 @@ export function CloudTenantsPage() {
     return list.filter(
       (t) =>
         (!statusFilter || t.status === statusFilter) &&
+        (!customerFilter || (customerFilter === "none" ? !t.customer_id : t.customer_id === customerFilter)) &&
         (!q ||
-          [t.display_name, t.name, t.server_name, t.admin_email, t.template_name ?? ""]
+          [t.display_name, t.name, t.server_name, t.admin_email, t.template_name ?? "", t.customer_name ?? ""]
             .join(" ")
             .toLowerCase()
             .includes(q)),
     );
-  }, [list, filter, statusFilter]);
+  }, [list, filter, statusFilter, customerFilter]);
 
   if (tenants.isLoading) return <p>Loading tenants…</p>;
   if (tenants.error) return <ErrorText error={tenants.error} />;
@@ -833,8 +968,14 @@ export function CloudTenantsPage() {
   // Moves in flight get a one-line pointer; the list is its own page.
   const activeMigrations = (migrations.data?.migrations ?? []).filter(MIGRATION_ACTIVE);
   const selectedTenants = list.filter((t) => selected.has(t.id));
-  const openProvision = () => setParams({ provision: "1" }, { replace: true });
-  const clearParams = () => setParams({}, { replace: true });
+  // Customers that have tenants, for the filter.
+  const tenantCustomers = [...new Map(list.filter((t) => t.customer_id).map((t) => [t.customer_id!, t.customer_name ?? ""])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const customerCount = tenantCustomers.length;
+  const openProvision = () =>
+    setParams(customerFilter && customerFilter !== "none" ? { provision: "1", customer: customerFilter } : { provision: "1" }, { replace: true });
+  // Closing a dialog keeps the customer filter.
+  const clearParams = () => setParams(customerFilter ? { customer: customerFilter } : {}, { replace: true });
 
   return (
     <div>
@@ -885,6 +1026,15 @@ export function CloudTenantsPage() {
           <div className="stat-grid">
             <StatCard label="Tenants" value={`${list.length}`} sub={`${running.length} running`} tone="accent" />
             <StatCard
+              label="Customers"
+              value={`${customerCount}`}
+              sub={
+                list.some((t) => !t.customer_id)
+                  ? `${list.filter((t) => !t.customer_id).length} unassigned`
+                  : "every tenant assigned"
+              }
+            />
+            <StatCard
               label="Healthy"
               value={`${healthy}`}
               sub={`of ${running.length} running`}
@@ -902,6 +1052,17 @@ export function CloudTenantsPage() {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
+            {(tenantCustomers.length > 0 || customerFilter) && (
+              <select value={customerFilter} onChange={(e) => setCustomerFilter(e.target.value)} aria-label="Customer">
+                <option value="">All customers</option>
+                {tenantCustomers.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+                <option value="none">No customer</option>
+              </select>
+            )}
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Status">
               <option value="">All statuses</option>
               {["running", "stopped", "provisioning", "migrating", "restoring", "error", "deprovisioned"].map((s) => (
@@ -910,6 +1071,10 @@ export function CloudTenantsPage() {
                 </option>
               ))}
             </select>
+            <label className="checkbox-inline">
+              <input type="checkbox" checked={grouped} onChange={(e) => toggleGrouped(e.target.checked)} /> Group by
+              customer
+            </label>
             <span className="muted toolbar-count">
               {filtered.length === list.length ? `${list.length} tenants` : `${filtered.length} of ${list.length}`}
             </span>
@@ -940,6 +1105,7 @@ export function CloudTenantsPage() {
           )}
           <TenantTable
             tenants={filtered}
+            grouped={grouped}
             selected={canManage ? selected : undefined}
             onSelect={canManage ? onSelect : undefined}
           />
@@ -951,10 +1117,11 @@ export function CloudTenantsPage() {
           servers={serverList}
           initialServer={params.get("server") ?? ""}
           initialTemplate={params.get("template") ?? ""}
+          initialCustomer={params.get("customer") ?? ""}
           onClose={clearParams}
           onDone={(id) => {
             void qc.invalidateQueries({ queryKey: ["cloud-tenants"] });
-            setParams({ focus: id }, { replace: true });
+            setParams(customerFilter ? { focus: id, customer: customerFilter } : { focus: id }, { replace: true });
           }}
         />
       )}

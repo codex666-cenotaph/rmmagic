@@ -136,12 +136,15 @@ func firewallStatus(cs store.CloudServer) string {
 }
 
 type cloudTenantJSON struct {
-	ID          uuid.UUID `json:"id"`
-	ServerID    uuid.UUID `json:"server_id"`
-	ServerName  string    `json:"server_name"`
-	Name        string    `json:"name"`
-	DisplayName string    `json:"display_name"`
-	AdminEmail  string    `json:"admin_email"`
+	ID         uuid.UUID `json:"id"`
+	ServerID   uuid.UUID `json:"server_id"`
+	ServerName string    `json:"server_name"`
+	// RMM customer the tenant belongs to (null: unassigned).
+	CustomerID   *uuid.UUID `json:"customer_id"`
+	CustomerName *string    `json:"customer_name"`
+	Name         string     `json:"name"`
+	DisplayName  string     `json:"display_name"`
+	AdminEmail   string     `json:"admin_email"`
 	// Environment template the tenant is deployed from.
 	TemplateID   *uuid.UUID `json:"template_id"`
 	TemplateName *string    `json:"template_name"`
@@ -185,6 +188,7 @@ func toCloudTenantJSON(t store.CloudTenant, srv store.CloudServer, access *cloud
 	}
 	out := cloudTenantJSON{
 		ID: t.ID, ServerID: t.ServerID, ServerName: t.ServerName, Name: t.Name,
+		CustomerID: t.CustomerID, CustomerName: t.CustomerName,
 		DisplayName: t.DisplayName, AdminEmail: t.AdminEmail,
 		TemplateID: t.TemplateID, TemplateName: t.TemplateName,
 		TemplateVersion: t.TemplateVersion, TemplateCurrentVersion: t.TemplateCurrentVersion,
@@ -1153,9 +1157,11 @@ func (s *Server) handleGetCloudTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 type createCloudTenantReq struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	AdminEmail  string `json:"admin_email"`
+	// CustomerID assigns the tenant to an RMM customer (optional).
+	CustomerID  *uuid.UUID `json:"customer_id"`
+	Name        string     `json:"name"`
+	DisplayName string     `json:"display_name"`
+	AdminEmail  string     `json:"admin_email"`
 	// TemplateID picks the environment template; empty = the built-in
 	// Nextcloud + Euro-Office template.
 	TemplateID *uuid.UUID `json:"template_id"`
@@ -1222,6 +1228,9 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 		if err := refuseProxyServer(ctx, tx, cs); err != nil {
 			return err
 		}
+		if err := checkCloudCustomer(ctx, tx, req.CustomerID); err != nil {
+			return err
+		}
 		if err := cloud.EnsureBuiltinTemplates(ctx, tx, p.TenantID); err != nil {
 			return err
 		}
@@ -1277,7 +1286,7 @@ func (s *Server) handleCreateCloudTenant(w http.ResponseWriter, r *http.Request)
 			policy = cl.DefaultBackupPolicyID
 		}
 		nt := store.NewCloudTenant{
-			ID: ctID, ServerID: cs.ID, TemplateID: &st.ID, Name: req.Name, DisplayName: req.DisplayName,
+			ID: ctID, ServerID: cs.ID, CustomerID: req.CustomerID, TemplateID: &st.ID, Name: req.Name, DisplayName: req.DisplayName,
 			AdminEmail: req.AdminEmail, Variables: vals,
 			SecretsSealed: sealed, DataPath: cloud.DataRootFor(cs, set) + "/" + req.Name,
 			MaxUsers: req.MaxUsers, StorageGB: req.StorageGB,

@@ -543,7 +543,7 @@ role has `cloud.read`; Owner and Admin have `cloud.manage`.
 | GET /cloud/servers/{id}/tasks?include_health= | cloud.read | recent tasks, newest first |
 | GET /cloud/tasks/{id} | cloud.read | `{id, action, status, applied, result, output, exit_code, ...}` |
 | GET /cloud/tenants?server_id= | cloud.read | `{tenants: [...]}` with latest `health` |
-| POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, server_id, template_id?, variables?, max_users?, storage_gb?}` → `201 {id, task_id}`; `variables` holds the template's input values by key; without `template_id` the built-in Nextcloud + Euro-Office template is used (and `admin_password` is accepted as shorthand for `variables.ADMIN_PASSWORD`). Allocates the template's ports (next free port on the server from each base) and queues provisioning |
+| POST /cloud/tenants | cloud.manage | `{name, display_name, admin_email, server_id, customer_id?, template_id?, variables?, max_users?, storage_gb?}` → `201 {id, task_id}`; `variables` holds the template's input values by key; without `template_id` the built-in Nextcloud + Euro-Office template is used (and `admin_password` is accepted as shorthand for `variables.ADMIN_PASSWORD`). Allocates the template's ports (next free port on the server from each base) and queues provisioning |
 | GET /cloud/tenants/{id} | cloud.read | includes `provision_log` |
 | POST /cloud/tenants/{id}/action | cloud.manage | `{action: start\|stop\|redeploy\|upgrade\|deprovision}` → `202 {task_id, warning?}`; 409 while another task for the tenant is in flight. `redeploy` deploys what the tenant runs (its template version and pinned images); `upgrade` moves it to its template's current version (see *Pinned images*) |
 | DELETE /cloud/tenants/{id}?force= | cloud.manage | needs `deprovisioned` status unless `force=true` (leftovers: server cleanup) |
@@ -768,6 +768,7 @@ carries a warning. Copies start without a policy.
 | PATCH /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | same body |
 | DELETE /cloud/backup/policies/{id} | cloud.manage (tenant-wide) | 409 while tenants use it |
 | PUT /cloud/tenants/{id}/backup-policy | cloud.manage | `{policy_id}` (null = no backups) |
+| PUT /cloud/tenants/{id}/customer | cloud.manage | `{customer_id}` (null = none): the RMM customer the tenant belongs to. A tenant is one application stack, so a customer with Nextcloud, mail and Keycloak has three tenants. Tenant responses carry `customer_id` and `customer_name`; a copy keeps its source's customer; deleting the customer unassigns its tenants |
 | GET /cloud/tenants/{id}/backups | cloud.read | `{backups: [{kind: backup\|restore, trigger, status, snapshot_id, snapshot_time, added_bytes, total_bytes, pruned, error, server_name, destination_name, ...}]}` |
 | POST /cloud/tenants/{id}/backup | cloud.manage | backup now → `202 {task_id}` |
 | POST /cloud/tenants/{id}/restore | cloud.manage | `{backup_id}` (a succeeded, unpruned snapshot of this tenant) → `202 {task_id}`; the tenant is `restoring` meanwhile |

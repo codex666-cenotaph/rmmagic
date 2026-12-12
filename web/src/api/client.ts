@@ -1893,6 +1893,9 @@ export interface CloudTenant {
   id: string;
   server_id: string;
   server_name: string;
+  /** RMM customer the tenant belongs to (null: unassigned). */
+  customer_id: string | null;
+  customer_name: string | null;
   name: string;
   display_name: string;
   admin_email: string;
@@ -2113,6 +2116,7 @@ export const listCloudTenants = (serverId?: string) =>
 export const getCloudTenant = (id: string) =>
   request<CloudTenant>("GET", `/cloud/tenants/${id}`);
 export const createCloudTenant = (body: {
+  customer_id?: string | null;
   name: string;
   display_name: string;
   admin_email: string;
@@ -2436,6 +2440,8 @@ export const updateBackupPolicy = (id: string, body: BackupPolicyBody) =>
   request<{ id: string }>("PATCH", `/cloud/backup/policies/${id}`, body);
 export const deleteBackupPolicy = (id: string) =>
   request<{ ok: true }>("DELETE", `/cloud/backup/policies/${id}`);
+export const setCloudTenantCustomer = (id: string, customerId: string | null) =>
+  request<{ ok: true }>("PUT", `/cloud/tenants/${id}/customer`, { customer_id: customerId });
 export const setCloudTenantBackupPolicy = (id: string, policyId: string | null) =>
   request<{ ok: true }>("PUT", `/cloud/tenants/${id}/backup-policy`, { policy_id: policyId });
 export const listCloudTenantBackups = (id: string) =>

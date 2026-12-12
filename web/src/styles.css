@@ -6673,3 +6673,34 @@ label.choice-card > span {
   font-size: 12px;
   white-space: pre-wrap;
 }
+
+/* CloudManager tenants grouped by customer */
+table.tenant-groups tr.group-row th {
+  padding: 8px 16px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--text);
+  background: var(--inset);
+  border-bottom: 1px solid var(--border-soft);
+}
+table.tenant-groups tbody + tbody tr.group-row th {
+  border-top: 1px solid var(--border);
+}
+table.tenant-groups tr.group-row:hover {
+  background: transparent;
+}
+.checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.checkbox-inline input {
+  width: auto;
+  margin: 0;
+}

@@ -211,6 +211,29 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	// No concurrent tasks on one tenant.
 	alpha.post(t, "/api/v1/cloud/tenants/"+tenantID+"/action", obj{"action": "stop"}, 409)
 
+	// --- tenants belong to RMM customers ---
+	custA := alpha.post(t, "/api/v1/customers", obj{"name": "Acme Cloud Customer"}, 201)["id"].(string)
+	custB := beta.post(t, "/api/v1/customers", obj{"name": "Beta Customer"}, 201)["id"].(string)
+	// Another tenant's customer is refused, on create and on assign.
+	alpha.post(t, "/api/v1/cloud/tenants", obj{"name": "foreign", "display_name": "Foreign", "customer_id": custB,
+		"admin_email": "a@acme.test", "admin_password": "acme-admin-pass-3", "server_id": serverID}, 400)
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+tenantID+"/customer", obj{"customer_id": custB}, 400)
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+tenantID+"/customer", obj{"customer_id": custA}, 200)
+	beta.req(t, "PUT", "/api/v1/cloud/tenants/"+tenantID+"/customer", obj{"customer_id": custB}, 404)
+	if ct := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200); ct["customer_id"] != custA || ct["customer_name"] != "Acme Cloud Customer" {
+		t.Fatalf("tenant customer: %v %v", ct["customer_id"], ct["customer_name"])
+	}
+	if ct := alpha.get(t, "/api/v1/cloud/tenants/"+tn2["id"].(string), 200); ct["customer_id"] != nil {
+		t.Fatalf("unassigned tenant has customer %v", ct["customer_id"])
+	}
+	// Deleting the customer unassigns its tenants.
+	alpha.req(t, "DELETE", "/api/v1/customers/"+custA, nil, 204)
+	if ct := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200); ct["customer_id"] != nil {
+		t.Fatalf("tenant kept a deleted customer: %v", ct["customer_id"])
+	}
+	custA = alpha.post(t, "/api/v1/customers", obj{"name": "Acme Cloud Customer"}, 201)["id"].(string)
+	alpha.req(t, "PUT", "/api/v1/cloud/tenants/"+tenantID+"/customer", obj{"customer_id": custA}, 200)
+
 	reply(cmd, true, "==> Pulling images\nPROVISIONED_OK\nEuro-Office integrated into Nextcloud.\nCM:post_install=ok\nPOST_INSTALL_OK\n")
 	waitFor("tenant running", func() bool { return tenantStatus(tenantID) == "running" })
 	detail := alpha.get(t, "/api/v1/cloud/tenants/"+tenantID, 200)

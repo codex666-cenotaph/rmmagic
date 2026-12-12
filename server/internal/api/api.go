@@ -315,6 +315,7 @@ func (s *Server) Routes() []Route {
 		{Method: "PATCH", Pattern: "/api/v1/cloud/backup/policies/{id}", Perm: auth.PermCloudManage, Handler: s.handleUpdateBackupPolicy},
 		{Method: "DELETE", Pattern: "/api/v1/cloud/backup/policies/{id}", Perm: auth.PermCloudManage, Handler: s.handleDeleteBackupPolicy},
 		{Method: "PUT", Pattern: "/api/v1/cloud/tenants/{id}/backup-policy", Perm: auth.PermCloudManage, Handler: s.handleSetCloudTenantBackupPolicy},
+		{Method: "PUT", Pattern: "/api/v1/cloud/tenants/{id}/customer", Perm: auth.PermCloudManage, Handler: s.handleSetCloudTenantCustomer},
 		{Method: "GET", Pattern: "/api/v1/cloud/tenants/{id}/backups", Perm: auth.PermCloudRead, Handler: s.handleListCloudTenantBackups},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backup", Perm: auth.PermCloudManage, Handler: s.handleRunCloudTenantBackup},
 		{Method: "POST", Pattern: "/api/v1/cloud/tenants/{id}/backups/{backupId}/ls", Perm: auth.PermCloudManage, Handler: s.handleListSnapshotFolder},

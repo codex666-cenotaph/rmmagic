@@ -319,7 +319,7 @@ func (s *Server) createCloudMigrations(w http.ResponseWriter, r *http.Request, p
 					return err
 				}
 				if err := store.CreateCloudTenant(ctx, tx, p.TenantID, store.NewCloudTenant{
-					ID: copyID, ServerID: dst.ID, Name: targetName, DisplayName: t.DisplayName + " (copy)",
+					ID: copyID, ServerID: dst.ID, CustomerID: t.CustomerID, Name: targetName, DisplayName: t.DisplayName + " (copy)",
 					AdminEmail:    t.AdminEmail,
 					SecretsSealed: sealed, DataPath: m.TargetPath, MaxUsers: t.MaxUsers, StorageGB: t.StorageGB,
 					Status: "migrating",
