@@ -2613,6 +2613,9 @@ export interface CloudClusterProxy {
   /** null without a floating IP or before the first report. */
   vrrp_state: CloudVRRPState | null;
   vrrp_state_at: string | null;
+  /** Whether the floating IP was on one of its interfaces at the last check. */
+  vip_held: boolean | null;
+  vip_checked_at: string | null;
 }
 
 export interface CloudCertStorage {
@@ -2640,6 +2643,11 @@ export interface CloudCluster {
   cert_storage_keys_set: boolean;
   /** The proxy holding the floating IP, as last reported. */
   active_proxy_id: string | null;
+  /** Floating IP monitor: since when no proxy holds the VIP (null: one does). */
+  vip_lost_since: string | null;
+  /** The last automatic keepalived restart, and how many this outage. */
+  vip_remediated_at: string | null;
+  vip_remediations: number;
   default_backup_policy_id: string | null;
   acme_email: string;
   /** ACME directory; "" = Let's Encrypt production. */

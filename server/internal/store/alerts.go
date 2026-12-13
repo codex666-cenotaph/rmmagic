@@ -393,3 +393,23 @@ func MarkDeliveryError(ctx context.Context, tx pgx.Tx, id uuid.UUID, attempt int
 		id, status, sendErr)
 	return err
 }
+
+// ListFiringAlertsByRule lists the firing alerts of one rule type.
+func ListFiringAlertsByRule(ctx context.Context, tx pgx.Tx, ruleType string) ([]FiringAlert, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, rule_type, dedup_key, channel_ids
+		FROM alerts WHERE rule_type = $1 AND status = 'firing'`, ruleType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FiringAlert
+	for rows.Next() {
+		var a FiringAlert
+		if err := rows.Scan(&a.ID, &a.RuleType, &a.DedupKey, &a.ChannelIDs); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

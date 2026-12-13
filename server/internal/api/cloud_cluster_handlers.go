@@ -74,11 +74,16 @@ type cloudClusterJSON struct {
 	ProxyError  *string `json:"proxy_error"`
 	// The proxy holding the VIP right now, as the proxies last reported.
 	ActiveProxyID *uuid.UUID `json:"active_proxy_id"`
-	AppliedAt     *time.Time `json:"applied_at"`
-	SyncAt        *time.Time `json:"sync_at"`
-	CaddyVersion  *string    `json:"caddy_version"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// Floating IP monitor: since when no proxy holds the VIP (null: one
+	// does), the last automatic keepalived restart and how many this outage.
+	VIPLostSince    *time.Time `json:"vip_lost_since"`
+	VIPRemediatedAt *time.Time `json:"vip_remediated_at"`
+	VIPRemediations int        `json:"vip_remediations"`
+	AppliedAt       *time.Time `json:"applied_at"`
+	SyncAt          *time.Time `json:"sync_at"`
+	CaddyVersion    *string    `json:"caddy_version"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type cloudClusterProxyJSON struct {
@@ -96,6 +101,10 @@ type cloudClusterProxyJSON struct {
 	// unhealthy), STOPPED; null without a VIP or before the first report.
 	VRRPState   *string    `json:"vrrp_state"`
 	VRRPStateAt *time.Time `json:"vrrp_state_at"`
+	// Whether the VIP was on one of its interfaces at the last check (the
+	// floating IP monitor's input; null: not checked yet).
+	VIPHeld      *bool      `json:"vip_held"`
+	VIPCheckedAt *time.Time `json:"vip_checked_at"`
 }
 
 func proxyNodeStatus(n store.CloudClusterProxy) string {
@@ -116,6 +125,7 @@ func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
 		DefaultBackupPolicyID: c.DefaultBackupPolicyID, ACMEEmail: c.ACMEEmail, ACMECA: c.ACMECA,
 		Notes: c.Notes, ServerCount: c.ServerCount, ProxyStatus: "no_proxy",
 		HostFirewall: c.HostFirewall, FirewallAllow: nonNilStrs(c.FirewallAllow),
+		VIPLostSince: c.VIPLostSince, VIPRemediatedAt: c.VIPRemediatedAt, VIPRemediations: c.VIPRemediations,
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	if p := strings.TrimSpace(string(c.NetworkPlan)); p != "" && p != "{}" && p != "null" {
@@ -131,6 +141,7 @@ func toCloudClusterJSON(c store.CloudCluster) cloudClusterJSON {
 			Priority: cloud.VRRPPriority(n.Position), Status: st, Error: n.ProxyError,
 			AppliedAt: n.AppliedAt, SyncAt: n.SyncAt, CaddyVersion: n.CaddyVersion,
 			VRRPState: n.VRRPState, VRRPStateAt: n.VRRPStateAt,
+			VIPHeld: n.VIPHeld, VIPCheckedAt: n.VIPCheckedAt,
 		})
 		if i == 0 {
 			id, name := n.ServerID, n.ServerName

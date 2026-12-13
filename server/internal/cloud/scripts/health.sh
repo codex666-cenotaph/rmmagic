@@ -37,6 +37,13 @@ if [ -f "$VD/keepalived.conf" ]; then
 	else
 		cm vrrp_state STOPPED
 	fi
+	# Whether the VIP is really on an interface here: keepalived's own
+	# state can say MASTER while the address is gone (e.g. after the
+	# network was reconfigured underneath it).
+	vip=$(awk '/virtual_ipaddress/ {f=1; next} f && NF {split($1, a, "/"); print a[1]; exit}' "$VD/keepalived.conf" 2>/dev/null)
+	if [ -n "$vip" ]; then
+		cm vip_held "$(vip_held "$vip")"
+	fi
 fi
 if [ -n "$DR" ]; then
 	df -Pk "$(existing_ancestor "$DR")" 2>/dev/null | awk 'NR==2{print "CM:disk_total_kb=" $2; print "CM:disk_used_kb=" $3}'

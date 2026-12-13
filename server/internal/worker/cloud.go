@@ -376,6 +376,12 @@ func (w *Worker) reconcileCloudProxies(ctx context.Context, tenantID uuid.UUID) 
 			return fmt.Errorf("host firewalls: %w", err)
 		}
 		created = append(created, more...)
+		// Floating IPs: alert and restart keepalived when no proxy holds one.
+		more, err = cloud.MonitorClusterVIPs(ctx, tx, w.Box, tenantID, time.Now())
+		if err != nil {
+			return fmt.Errorf("floating IP monitor: %w", err)
+		}
+		created = append(created, more...)
 		return nil
 	})
 	return created, err

@@ -462,3 +462,12 @@ write_manifest() {
 	cm manifest 1
 	echo "Manifest written: $dir/$MANIFEST_FILE"
 }
+
+# vip_held ADDR: 1 when ADDR is on one of this host's interfaces, else 0.
+vip_held() {
+	if ip -o -4 addr show 2>/dev/null | awk -v vip="$1" '{split($4, a, "/"); if (a[1] == vip) f=1} END {exit !f}'; then
+		echo 1
+	else
+		echo 0
+	fi
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/alerts"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -91,6 +92,11 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 
 			for _, a := range firing {
 				if openKeys[a.DedupKey] {
+					continue
+				}
+				// System monitors (the cluster floating IP) open and resolve
+				// their own alerts; no policy configures them.
+				if a.RuleType == cloud.RuleCloudVIP {
 					continue
 				}
 				switch {

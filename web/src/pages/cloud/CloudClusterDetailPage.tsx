@@ -642,6 +642,15 @@ function ClusterProxy({ cluster: c, servers }: { cluster: api.CloudCluster; serv
       : null;
   return (
     <div className="stats-tab">
+      {c.proxy_vip && c.vip_lost_since && (
+        <div className="warning" role="alert">
+          <strong>No proxy holds the floating IP {c.proxy_vip}</strong> since {fmtRelative(c.vip_lost_since)}: tenants
+          behind the cluster are unreachable.{" "}
+          {c.vip_remediated_at
+            ? `keepalived was restarted automatically ${c.vip_remediations}× (last ${fmtRelative(c.vip_remediated_at)}); it is tried again every 10 minutes while the address stays lost.`
+            : "keepalived is restarted automatically if this lasts more than 2 minutes."}
+        </div>
+      )}
       {c.proxies.map((p) => {
         const srv = byId.get(p.server_id) ?? null;
         const checks: { ok: boolean; label: string; detail: string }[] = [
@@ -678,6 +687,14 @@ function ClusterProxy({ cluster: c, servers }: { cluster: api.CloudCluster; serv
                   : p.vrrp_state
                     ? `keepalived reports ${p.vrrp_state}: this proxy can't take over`
                     : "not reported yet",
+          });
+        if (c.proxy_vip && p.vip_held !== null && (p.vip_held || p.vrrp_state === "MASTER"))
+          checks.push({
+            ok: !!p.vip_held,
+            label: "Address on the interface",
+            detail: p.vip_held
+              ? `${c.proxy_vip} is on this server (checked ${fmtRelative(p.vip_checked_at)})`
+              : `keepalived says it holds ${c.proxy_vip}, but the address isn't on any interface (checked ${fmtRelative(p.vip_checked_at)})`,
           });
         return (
           <div className="panel" key={p.server_id}>

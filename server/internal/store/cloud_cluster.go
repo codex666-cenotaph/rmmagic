@@ -38,9 +38,14 @@ type CloudCluster struct {
 	FirewallAllow []string
 	// NetworkPlan: the segmentation wizard's plan (JSON, {} = none).
 	NetworkPlan json.RawMessage
-	ServerCount int
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Floating IP monitor: since when no proxy holds the VIP, and the
+	// automatic keepalived restarts of this outage.
+	VIPLostSince    *time.Time
+	VIPRemediatedAt *time.Time
+	VIPRemediations int
+	ServerCount     int
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 	// Proxies in order (primary first), loaded with the cluster.
 	Proxies []CloudClusterProxy
 }
@@ -90,12 +95,17 @@ type CloudClusterProxy struct {
 	CaddyVersion *string
 	VRRPState    *string
 	VRRPStateAt  *time.Time
+	// Whether the VIP was on one of the proxy's interfaces at its last
+	// check (nil: never checked, or no VIP).
+	VIPHeld      *bool
+	VIPCheckedAt *time.Time
 }
 
 const cloudClusterSelect = `
 	SELECT cl.id, cl.name, cl.public_ip, cl.base_domain, cl.proxy_vip, cl.vrrp_id, cl.cert_storage,
 	       cl.cert_storage_sealed, cl.default_backup_policy_id, cl.acme_email, cl.acme_ca, cl.notes,
 	       cl.vrrp_secret_sealed, cl.host_firewall, cl.firewall_allow, cl.network_plan,
+	       cl.vip_lost_since, cl.vip_remediated_at, cl.vip_remediations,
 	       (SELECT count(*) FROM cloud_servers s WHERE s.cluster_id = cl.id),
 	       cl.created_at, cl.updated_at
 	FROM cloud_clusters cl`
@@ -107,6 +117,7 @@ func scanCloudCluster(row pgx.Row) (CloudCluster, error) {
 	err := row.Scan(&c.ID, &c.Name, &c.PublicIP, &c.BaseDomain, &c.ProxyVIP, &vrrp, &storage,
 		&c.CertStorageSealed, &c.DefaultBackupPolicyID, &c.ACMEEmail, &c.ACMECA, &c.Notes,
 		&c.VRRPSecretSealed, &c.HostFirewall, &c.FirewallAllow, &c.NetworkPlan,
+		&c.VIPLostSince, &c.VIPRemediatedAt, &c.VIPRemediations,
 		&c.ServerCount, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
@@ -124,7 +135,8 @@ func scanCloudCluster(row pgx.Row) (CloudCluster, error) {
 
 const cloudProxySelect = `
 	SELECT p.cluster_id, p.server_id, s.name, p.position, p.applied_hash, p.applied_at, p.sync_hash,
-	       p.sync_at, p.proxy_error, p.caddy_version, p.vrrp_state, p.vrrp_state_at
+	       p.sync_at, p.proxy_error, p.caddy_version, p.vrrp_state, p.vrrp_state_at,
+	       p.vip_held, p.vip_checked_at
 	FROM cloud_cluster_proxies p JOIN cloud_servers s ON s.id = p.server_id`
 
 func queryCloudProxies(ctx context.Context, tx pgx.Tx, q string, args ...any) ([]CloudClusterProxy, error) {
@@ -138,7 +150,7 @@ func queryCloudProxies(ctx context.Context, tx pgx.Tx, q string, args ...any) ([
 		var p CloudClusterProxy
 		if err := rows.Scan(&p.ClusterID, &p.ServerID, &p.ServerName, &p.Position, &p.AppliedHash,
 			&p.AppliedAt, &p.SyncHash, &p.SyncAt, &p.ProxyError, &p.CaddyVersion,
-			&p.VRRPState, &p.VRRPStateAt); err != nil {
+			&p.VRRPState, &p.VRRPStateAt, &p.VIPHeld, &p.VIPCheckedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -335,6 +347,33 @@ func MarkCloudProxySynced(ctx context.Context, tx pgx.Tx, clusterID, serverID uu
 
 // SetCloudProxyVRRPState records keepalived's state on a proxy server, as
 // a health sweep found it (nil: no keepalived there).
+// SetCloudProxyVIPHeld records whether a proxy holds the cluster's VIP.
+func SetCloudProxyVIPHeld(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, held bool) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET vip_held=$2, vip_checked_at=now()
+		WHERE server_id=$1`, serverID, held)
+	return err
+}
+
+// SetCloudClusterVIPLost records since when no proxy holds the VIP
+// (nil: one does again, which also ends the outage's remediation count).
+func SetCloudClusterVIPLost(ctx context.Context, tx pgx.Tx, id uuid.UUID, since *time.Time) error {
+	q := `UPDATE cloud_clusters SET vip_lost_since=$2 WHERE id=$1`
+	if since == nil {
+		q = `UPDATE cloud_clusters SET vip_lost_since=NULL, vip_remediations=0 WHERE id=$1`
+		_, err := tx.Exec(ctx, q, id)
+		return err
+	}
+	_, err := tx.Exec(ctx, q, id, since)
+	return err
+}
+
+// MarkCloudClusterVIPRemediated records an automatic keepalived restart.
+func MarkCloudClusterVIPRemediated(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE cloud_clusters SET vip_remediated_at=now(),
+		vip_remediations=vip_remediations+1 WHERE id=$1`, id)
+	return err
+}
+
 func SetCloudProxyVRRPState(ctx context.Context, tx pgx.Tx, serverID uuid.UUID, state *string) error {
 	_, err := tx.Exec(ctx, `UPDATE cloud_cluster_proxies SET vrrp_state=$2, vrrp_state_at=now()
 		WHERE server_id=$1`, serverID, state)

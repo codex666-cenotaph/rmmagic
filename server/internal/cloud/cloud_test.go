@@ -719,6 +719,46 @@ func TestHealthScript(t *testing.T) {
 	}
 }
 
+// TestHealthScriptVIP: a proxy with a floating IP reports keepalived's
+// state and whether the VIP is really on one of its interfaces.
+func TestHealthScriptVIP(t *testing.T) {
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"docker": "#!/bin/bash\ncase \"$*\" in *State.Running*) echo true ;; esac\n",
+		"ip": "#!/bin/sh\n[ \"$*\" = \"-o -4 addr show\" ] || exit 0\necho \"2: eth0    inet 10.9.9.11/24 scope global eth0\"\n" +
+			"[ -f \"" + bin + "/vip-on\" ] && echo \"2: eth0    inet 10.9.9.250/32 scope global eth0\"\nexit 0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	dir := t.TempDir()
+	t.Setenv("CM_PROXY_DIR", dir)
+	os.MkdirAll(filepath.Join(dir, "vrrp"), 0o755)
+	os.WriteFile(filepath.Join(dir, "vrrp", "keepalived.conf"),
+		[]byte("vrrp_instance rmm_1 {\n\tvirtual_ipaddress {\n\t\t10.9.9.250/32 dev eth0\n\t}\n}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "vrrp", "state"), []byte("MASTER\n"), 0o644)
+	run := func() []KV {
+		out, err := runScript(t, ActionHealth, map[string]string{})
+		if err != nil {
+			t.Fatalf("health: %v\n%s", err, out)
+		}
+		return ParseOutput(out)
+	}
+	kvs := run()
+	if v, _ := firstValue(kvs, "vrrp_state"); v != "MASTER" {
+		t.Errorf("vrrp_state %q", v)
+	}
+	if v, _ := firstValue(kvs, "vip_held"); v != "0" {
+		t.Errorf("vip_held %q: keepalived says MASTER but the address is missing", v)
+	}
+	os.WriteFile(filepath.Join(bin, "vip-on"), nil, 0o644)
+	if v, _ := firstValue(run(), "vip_held"); v != "1" {
+		t.Errorf("vip_held %q with the address on eth0", v)
+	}
+}
+
 // Tenants from before the template library sealed fixed-name secrets;
 // they must map onto the built-in template's keys unchanged.
 func TestOpenLegacySecrets(t *testing.T) {

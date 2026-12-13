@@ -326,7 +326,10 @@ exit 0
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ipStub := "#!/bin/sh\ncase \"$*\" in\n  \"-o route get\"*) echo \"192.168.5.250 dev eth7 src 192.168.5.65 uid 0\" ;;\nesac\nexit 0\n"
+	// Fake ip: the VIP is on eth7 once bin/vip-on exists.
+	ipStub := "#!/bin/sh\ncase \"$*\" in\n  \"-o route get\"*) echo \"192.168.5.250 dev eth7 src 192.168.5.65 uid 0\" ;;\n" +
+		"  \"-o -4 addr show\") echo \"2: eth7    inet 192.168.5.65/24 brd 192.168.5.255 scope global eth7\"\n" +
+		"    [ -f \"" + bin + "/vip-on\" ] && echo \"2: eth7    inet 192.168.5.250/32 scope global eth7\" ;;\nesac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "ip"), []byte(ipStub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -429,6 +432,26 @@ exit 0
 	if v, _ := firstValue(ParseOutput(out), "vrrp_state"); v != "MASTER" {
 		t.Errorf("vrrp_state %q\n%s", v, out)
 	}
+	// keepalived says MASTER, but the address isn't on the interface.
+	if v, _ := firstValue(ParseOutput(out), "vip_held"); v != "0" {
+		t.Errorf("vip_held %q without the address\n%s", v, out)
+	}
+	// The floating IP monitor's restart: keepalived is stopped and started
+	// again even though its config didn't change; it reports the VIP held.
+	os.WriteFile(filepath.Join(bin, "vip-on"), nil, 0o644)
+	os.Remove(log)
+	vp["VRRP_RESTART"] = "1"
+	out, err = runScript(t, ActionProxySync, vp)
+	if err != nil || !strings.Contains(out, "Restarting keepalived: no proxy of the cluster holds the floating IP 192.168.5.250") {
+		t.Fatalf("keepalived restart: %v\n%s", err, out)
+	}
+	if !strings.Contains(calls(), "stop -t 10 rmm-vrrp") || !strings.Contains(calls(), "--name rmm-vrrp") {
+		t.Errorf("keepalived not restarted:\n%s", calls())
+	}
+	if v, _ := firstValue(ParseOutput(out), "vip_held"); v != "1" {
+		t.Errorf("vip_held %q with the address\n%s", v, out)
+	}
+	delete(vp, "VRRP_RESTART")
 	kc, _ := os.ReadFile(filepath.Join(dir, "vrrp", "keepalived.conf"))
 	for _, w := range []string{"interface eth7", "192.168.5.250/32 dev eth7", "virtual_router_id 42", "priority 190", "auth_pass s3cretPw"} {
 		if !strings.Contains(string(kc), w) {

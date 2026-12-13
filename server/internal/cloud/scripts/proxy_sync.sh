@@ -131,6 +131,12 @@ if [ -n "$VIP" ] && [ -n "$vconf" ]; then
 	vrunning=$(docker inspect -f '{{.State.Running}}' "$VNAME" 2>/dev/null || echo none)
 	vhave=$(docker inspect -f '{{.Image}}' "$VNAME" 2>/dev/null || true)
 	want=$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)
+	# VRRP_RESTART=1: the floating IP monitor found no proxy holding the
+	# VIP; restart keepalived even though it runs (it re-adds the address).
+	if [ "$(param VRRP_RESTART)" = 1 ]; then
+		echo "==> Restarting keepalived: no proxy of the cluster holds the floating IP $VIP"
+		vrunning=restart
+	fi
 	if [ "$vrunning" = true ] && [ -n "$vhave" ] && [ "$vhave" = "$want" ]; then
 		if [ "$changed" = 1 ]; then
 			echo "==> Reloading keepalived ($iface, VIP $VIP)"
@@ -163,6 +169,7 @@ if [ -n "$VIP" ] && [ -n "$vconf" ]; then
 		fi
 	fi
 	cm vrrp_state "$(cat "$DIR/vrrp/state" 2>/dev/null || echo BACKUP)"
+	cm vip_held "$(vip_held "$VIP")"
 elif docker inspect "$VNAME" >/dev/null 2>&1 || [ -d "$DIR/vrrp" ]; then
 	echo "==> The cluster has no floating IP (any more); removing keepalived"
 	docker stop -t 10 "$VNAME" >/dev/null 2>&1 || true

@@ -521,6 +521,14 @@ func SyncGeneratedDomains(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) er
 // Tasks are returned for delivery after commit.
 func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
 	clusterID *uuid.UUID, force bool, createdBy *uuid.UUID) ([]Task, error) {
+	return reconcileProxies(ctx, tx, box, tenantID, clusterID, force, false, createdBy)
+}
+
+// reconcileProxies is ReconcileProxies; restartVRRP sends every online
+// proxy of the cluster a sync that restarts keepalived (the floating IP
+// monitor's remediation), whether or not its config changed.
+func reconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID uuid.UUID,
+	clusterID *uuid.UUID, force, restartVRRP bool, createdBy *uuid.UUID) ([]Task, error) {
 	if err := SyncGeneratedDomains(ctx, tx, tenantID); err != nil {
 		return nil, err
 	}
@@ -573,7 +581,10 @@ func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 			ps := nodes[node.ServerID]
 			kc := KeepalivedConfig(cl, node.Position, VRRPPeer{ServerID: ps.ID, Address: UpstreamAddress(ps)}, peers, secret)
 			hash := ProxyNodeHash(cfg, kc)
-			if !force {
+			if restartVRRP && !serverOnline(ps) {
+				continue
+			}
+			if !force && !restartVRRP {
 				if node.AppliedHash != nil && *node.AppliedHash == hash {
 					continue
 				}
@@ -591,8 +602,11 @@ func ReconcileProxies(ctx context.Context, tx pgx.Tx, box *secrets.Box, tenantID
 			if pending {
 				continue
 			}
-			t, err := CreateTask(ctx, tx, tenantID, ps, nil, ActionProxySync,
-				ProxySyncParams(cl, cfg, routes, kc), createdBy, 0)
+			params := ProxySyncParams(cl, cfg, routes, kc)
+			if restartVRRP {
+				params["VRRP_RESTART"] = "1"
+			}
+			t, err := CreateTask(ctx, tx, tenantID, ps, nil, ActionProxySync, params, createdBy, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -676,6 +690,11 @@ func applyProxySync(ctx context.Context, tx pgx.Tx, t store.CloudTask, ok bool, 
 	var vrrp *string
 	if v, has := firstValue(kvs, "vrrp_state"); has && v != "" {
 		vrrp = &v
+	}
+	if ok {
+		if err := recordVIPHeld(ctx, tx, t.ServerID, kvs); err != nil {
+			return nil, err
+		}
 	}
 	if err := store.MarkCloudProxySynced(ctx, tx, id, t.ServerID, ok, p.Hash, version, vrrp, msg); err != nil {
 		return nil, err

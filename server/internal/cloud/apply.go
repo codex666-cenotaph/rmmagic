@@ -328,6 +328,9 @@ func applyHealth(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, t store.Clo
 			return err
 		}
 	}
+	if err := recordVIPHeld(ctx, tx, t.ServerID, kvs); err != nil {
+		return err
+	}
 	var p struct {
 		Checks string `json:"CHECKS"`
 		Stacks string `json:"STACKS"`

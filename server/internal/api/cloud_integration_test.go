@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
@@ -859,6 +860,78 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	}
 	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": ""}, 200)
 	cmd, spec = nextCommand("proxy_sync after clearing the address")
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
+
+	// --- floating IP monitor: keepalived says MASTER, the VIP is gone ---
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": "10.9.9.11"}, 200)
+	cmd, spec = nextCommand("proxy_sync reporting the VIP missing")
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nCM:vrrp_state=MASTER\nCM:vip_held=0\nPROXY_SYNC_OK\n")
+	if p := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any)["proxies"].([]any)[0].(map[string]any); p["vip_held"] != false {
+		t.Fatalf("vip_held not recorded: %v", p["vip_held"])
+	}
+	monitor := func(at time.Time) []cloud.Task {
+		t.Helper()
+		var tasks []cloud.Task
+		if err := appStore.WithTenant(ctx, alphaTenant, func(tx pgx.Tx) error {
+			var err error
+			tasks, err = cloud.MonitorClusterVIPs(ctx, tx, wk.Box, alphaTenant, at)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return tasks
+	}
+	vipAlerts := func() []map[string]any {
+		var out []map[string]any
+		list, _ := alpha.get(t, "/api/v1/alerts?status=firing", 200)["alerts"].([]any)
+		for _, a := range list {
+			if m := a.(map[string]any); m["rule_type"] == "cloud_vip" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	t0 := time.Now()
+	if tasks := monitor(t0); len(tasks) != 0 || len(vipAlerts()) != 0 {
+		t.Fatalf("acted before the grace period: %d tasks, %v", len(tasks), vipAlerts())
+	}
+	if c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any); c["vip_lost_since"] == nil {
+		t.Fatal("vip_lost_since not set")
+	}
+	tasks := monitor(t0.Add(cloud.VIPLostGrace + time.Second))
+	if len(tasks) != 1 {
+		t.Fatalf("want one keepalived restart, got %d tasks", len(tasks))
+	}
+	if va := vipAlerts(); len(va) != 1 || va[0]["severity"] != "critical" || !strings.Contains(va[0]["message"].(string), "10.9.9.250") {
+		t.Fatalf("VIP alert: %v", va)
+	}
+	// Within the back-off: no second restart, still one alert.
+	if more := monitor(t0.Add(cloud.VIPLostGrace + time.Minute)); len(more) != 0 || len(vipAlerts()) != 1 {
+		t.Fatalf("second restart within the back-off: %d", len(more))
+	}
+	// The policy evaluator leaves the monitor's alert alone.
+	wk.Tick(ctx)
+	if len(vipAlerts()) != 1 {
+		t.Fatal("the alert evaluator resolved the monitor's alert")
+	}
+	gw.DispatchJob(ctx, alphaTenant, tasks[0].DeviceID, tasks[0].JobID, tasks[0].CommandID)
+	for {
+		cmd, spec = nextCommand("keepalived restart")
+		if spec.Parameters["VRRP_RESTART"] == "1" {
+			break
+		}
+		reply(cmd, true, "HEALTH_OK\nMANIFEST_OK\n") // the tick's other tasks
+	}
+	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nCM:vrrp_state=MASTER\nCM:vip_held=1\nPROXY_SYNC_OK\n")
+	if more := monitor(t0.Add(cloud.VIPLostGrace + 2*time.Minute)); len(more) != 0 || len(vipAlerts()) != 0 {
+		t.Fatalf("after recovery: %d tasks, alerts %v", len(more), vipAlerts())
+	}
+	if c := alpha.get(t, "/api/v1/cloud/clusters/"+clusterID, 200)["cluster"].(map[string]any); c["vip_lost_since"] != nil ||
+		c["vip_remediations"] != float64(0) || c["vip_remediated_at"] == nil {
+		t.Fatalf("cluster after recovery: lost=%v remediations=%v at=%v", c["vip_lost_since"], c["vip_remediations"], c["vip_remediated_at"])
+	}
+	alpha.post(t, "/api/v1/cloud/clusters/"+clusterID+"/servers", obj{"server_id": serverID, "private_address": ""}, 200)
+	cmd, spec = nextCommand("proxy_sync after the monitor test")
 	reply(cmd, true, "CM:config_hash="+spec.Parameters["CONFIG_HASH"]+"\nPROXY_SYNC_OK\n")
 	// Back to a single proxy without a VIP: keepalived goes.
 	alpha.req(t, "PATCH", "/api/v1/cloud/clusters/"+clusterID, base, 200)
