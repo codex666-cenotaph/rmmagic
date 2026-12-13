@@ -38,9 +38,14 @@ RMM_BOOTSTRAP_PASSWORD='choose-a-long-password' \
   --tenant "My MSP" --slug my-msp --email you@example.com
 ```
 
-Run the server (all roles in one process) and the dashboard:
+Run the server (all roles in one process) and the dashboard. The server
+logs in as the restricted `rmm_app` role, which row-level security binds;
+`provision-app-role` (run by the container entrypoint in production) uses
+the owner connection to let it log in with `RMM_APP_DB_PASSWORD`:
 
 ```sh
+export RMM_APP_DB_PASSWORD='rmm-app-dev-only'
+go -C server run ./cmd/rmmserver provision-app-role
 RMM_MASTER_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n') \
 RMM_COOKIE_SECURE=false \
   go -C server run ./cmd/rmmserver --roles=api,gateway,worker
@@ -134,6 +139,39 @@ reachable. To fix it:
 The installers (`install-agent.sh --allow-insecure`,
 `install-agent.ps1 -AllowInsecure`) apply the same rule before they
 download anything.
+
+### Database roles
+
+The server never runs as the database owner. It logs in as `rmm_app`, a
+role that is not a superuser, has no `BYPASSRLS`, owns no tables and can't
+switch to a role that does, so the row-level security policies bind every
+query it runs, even SQL that tries `RESET ROLE` or `SET ROLE`.
+
+| Variable | Used by | Role |
+|---|---|---|
+| `RMM_DATABASE_URL` | migrations, `fix-migration-history`, `provision-app-role`, `bootstrap` | owner (`rmm`) |
+| `RMM_APP_DB_PASSWORD` | the server, to the host and database of `RMM_DATABASE_URL` | `rmm_app` |
+| `RMM_APP_DATABASE_URL` (optional) | the server, instead of the two above | a login you manage, member of `rmm_app` |
+
+The container entrypoint runs the migrations and then
+`rmmserver provision-app-role`, which gives `rmm_app` `LOGIN` with
+`RMM_APP_DB_PASSWORD` (sent as a SCRAM verifier, never in clear text) and
+removes any attribute that bypasses RLS. It runs on every start, so it is
+idempotent. `deploy.sh` and `deploy/redeploy.sh` generate the password and
+store it when it is missing, so existing installations switch over on their
+next (auto-)update. Without it the server still starts the old way (owner
+connection plus `SET ROLE rmm_app`) and logs a warning. At startup the
+server checks its login, and refuses to start when that login is a
+superuser, has `BYPASSRLS` or can become the table owner (set `RMM_DEV=true`
+to only log this in development).
+
+The owner is still a superuser, because the Postgres image makes
+`POSTGRES_USER` one and the migrations need privileges a plain owner lacks:
+`CREATE ROLE rmm_app`, `CREATE EXTENSION`, and the SECURITY DEFINER
+`auth_lookup_*` functions, which run as their owner and must bypass RLS to
+find a row before the tenant is known (the tables `FORCE` RLS, so a plain
+owner would be bound by it too). Only the entrypoint's migration step, the
+provisioning step and `bootstrap` use it.
 
 ### Upgrading from Postgres 16
 
