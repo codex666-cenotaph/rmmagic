@@ -151,6 +151,14 @@ func (w *Worker) tickTenant(ctx context.Context, tenantID uuid.UUID) {
 		}
 	}
 
+	// The dashboard's fleet load summary: per site and minute, so the load
+	// chart doesn't read every raw sample.
+	if err := w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		return store.RollupFleetStats(ctx, tx, tenantID, time.Now())
+	}); err != nil {
+		w.Log.Error("worker: fleet stats rollup failed", "tenant_id", tenantID, "error", err)
+	}
+
 	// Reconcile rule-based app deployments: each enabled rule is claimed
 	// at most hourly and creates install jobs for in-scope devices that
 	// don't already have the app.

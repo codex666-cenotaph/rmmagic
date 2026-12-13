@@ -44,9 +44,9 @@ const (
 )
 
 // fleetSeriesTTL bounds how long a computed trend series is reused. The
-// series scans every raw sample in the range (≈1s for 24h at 1500
-// devices), so dashboards left open must not each re-run it every
-// refetch. Metrics and job rollups are cheap and always fresh.
+// series comes from the per-site, per-minute summary (milliseconds); only
+// before the worker's first run does it scan every raw sample (≈1s for 24h
+// at 1500 devices). Metrics and job rollups are cheap and always fresh.
 const fleetSeriesTTL = 45 * time.Second
 
 type seriesCacheEntry struct {
@@ -58,6 +58,13 @@ var fleetSeriesCache = struct {
 	sync.Mutex
 	m map[string]seriesCacheEntry
 }{m: map[string]seriesCacheEntry{}}
+
+// fleetCacheReset empties the series cache (tests).
+func fleetCacheReset() {
+	fleetSeriesCache.Lock()
+	fleetSeriesCache.m = map[string]seriesCacheEntry{}
+	fleetSeriesCache.Unlock()
+}
 
 // cachedFleetSeries returns the series for key, computing it with fn on
 // a miss. Keys include the principal, so scope filtering is preserved.
@@ -372,8 +379,28 @@ func (s *Server) handleFleetDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		key := fmt.Sprintf("%s|%s|%s|%s|%s|%d", p.TenantID, p.UserID, tok, cust, rangeKey, since.Unix())
 		series, err := cachedFleetSeries(key, now, func() ([]fleetBucketJSON, error) {
-			rows, err := store.FleetSeries(ctx, tx, ids, since, bucket)
+			// From the per-site, per-minute summary (the worker keeps it);
+			// scope is always whole sites, so their sums are exact. Until
+			// the worker's first run, every raw sample.
+			var sites []uuid.UUID
+			if ids != nil {
+				seen := map[uuid.UUID]bool{}
+				sites = []uuid.UUID{}
+				for _, d := range visible {
+					if !seen[d.SiteID] {
+						seen[d.SiteID] = true
+						sites = append(sites, d.SiteID)
+					}
+				}
+			}
+			mins, ok, err := store.FleetMinutes(ctx, tx, sites, ids, since)
 			if err != nil {
+				return nil, err
+			}
+			var rows []store.FleetBucket
+			if ok {
+				rows = store.BucketFleetMinutes(mins, since, bucket)
+			} else if rows, err = store.FleetSeries(ctx, tx, ids, since, bucket); err != nil {
 				return nil, err
 			}
 			out := []fleetBucketJSON{}

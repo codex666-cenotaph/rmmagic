@@ -105,12 +105,22 @@ func UpsertServices(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID
 	if err != nil {
 		return err
 	}
+	// Whether ScreenConnect is installed is decided here, once per upload,
+	// so device lists read a flag instead of scanning every service list.
+	sc := false
+	for _, s := range services {
+		if IsScreenConnectService(s.Name) {
+			sc = true
+			break
+		}
+	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO device_services (device_id, tenant_id, services, updated_at)
-		VALUES ($1, $2, $3, now())
+		INSERT INTO device_services (device_id, tenant_id, services, updated_at, screenconnect, service_count)
+		VALUES ($1, $2, $3, now(), $4, $5)
 		ON CONFLICT (device_id) DO UPDATE
-		SET services = EXCLUDED.services, updated_at = now()`,
-		deviceID, tenantID, data)
+		SET services = EXCLUDED.services, updated_at = now(),
+		    screenconnect = EXCLUDED.screenconnect, service_count = EXCLUDED.service_count`,
+		deviceID, tenantID, data, sc, len(services))
 	return err
 }
 

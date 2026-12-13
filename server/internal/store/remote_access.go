@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -33,10 +34,12 @@ func SaveScreenConnectURL(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, u 
 // ScreenConnect detection: the client registers a service named
 // "ScreenConnect Client (<id>)" on Windows and "connectwisecontrol-<id>"
 // or "screenconnect-<id>" on Linux.
-const screenConnectServiceSQL = `
-	EXISTS (SELECT 1 FROM jsonb_array_elements(services) AS s
-	        WHERE lower(s->>'name') LIKE '%screenconnect%'
-	           OR lower(s->>'name') LIKE '%connectwisecontrol%')`
+// The flag is stored per services upload (device_services.screenconnect,
+// see UpsertServices); the 0045 migration backfilled it with the same match.
+func IsScreenConnectService(name string) bool {
+	n := strings.ToLower(name)
+	return strings.Contains(n, "screenconnect") || strings.Contains(n, "connectwisecontrol")
+}
 
 // Remote access states for a device.
 const (
@@ -48,7 +51,7 @@ const (
 // ScreenConnectStates maps devices with a services inventory to
 // installed/missing; absent devices are unknown.
 func ScreenConnectStates(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]string, error) {
-	rows, err := tx.Query(ctx, `SELECT device_id, `+screenConnectServiceSQL+`, jsonb_array_length(services) FROM device_services`)
+	rows, err := tx.Query(ctx, `SELECT device_id, screenconnect, service_count FROM device_services`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func ScreenConnectStates(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]string, 
 func ScreenConnectState(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) (string, error) {
 	var found bool
 	var n int
-	err := tx.QueryRow(ctx, `SELECT `+screenConnectServiceSQL+`, jsonb_array_length(services)
+	err := tx.QueryRow(ctx, `SELECT screenconnect, service_count
 		FROM device_services WHERE device_id = $1`, deviceID).Scan(&found, &n)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScreenConnectUnknown, nil

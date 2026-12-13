@@ -242,7 +242,7 @@ func TestAPIIntegration(t *testing.T) {
 	newClient(t, ts.URL).post(t, "/api/v1/auth/login", obj{"email": "owner@alpha.test", "password": "wrong-password-x"}, 401)
 	newClient(t, ts.URL).post(t, "/api/v1/auth/login", obj{"email": "ghost@nowhere.test", "password": "wrong-password-x"}, 401)
 
-	testDeviceFlow(t, ts.URL, alpha, beta, siteID)
+	testDeviceFlow(t, ts.URL, alpha, beta, siteID, appStore)
 	testScriptsFlow(t, ts.URL, alpha, beta, siteID)
 	testAssistantWritesFlow(t, srv, ts.URL, alpha, me)
 	testScriptCategory(t, alpha)
@@ -567,7 +567,7 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 
 // testDeviceFlow exercises M2: enrollment, gateway auth, heartbeat,
 // stats ingest, decommission, and the cross-tenant device probes.
-func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID string) {
+func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID string, appStore *store.Store) {
 	ctx := context.Background()
 
 	// Enrollment token (1 use, by design below).
@@ -697,6 +697,55 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	}
 	alpha.get(t, "/api/v1/dashboard/fleet?range=7d", 400)
 	alpha.get(t, "/api/v1/dashboard/fleet?customer=nope", 400)
+
+	// The worker's per-minute summary: an older sample comes from it, the
+	// current one raw, and both give the same series as the raw samples.
+	alphaTID := mustTenantOf(t, alpha)
+	if err := appStore.WithTenant(ctx, alphaTID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO device_stats (tenant_id, device_id, ts, cpu_pct, mem_used, mem_total)
+			VALUES ($1, $2, now() - interval '10 minutes', 40, 1, 4)`, alphaTID, deviceID); err != nil {
+			return err
+		}
+		return store.RollupFleetStats(ctx, tx, alphaTID, time.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appStore.WithTenant(ctx, alphaTID, func(tx pgx.Tx) error {
+		since := time.Now().UTC().Truncate(time.Minute).Add(time.Minute - time.Hour)
+		raw, err := store.FleetSeries(ctx, tx, nil, since, time.Minute)
+		if err != nil {
+			return err
+		}
+		mins, ok, err := store.FleetMinutes(ctx, tx, nil, nil, since)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			t.Fatal("no fleet summary after a rollup")
+		}
+		got := store.BucketFleetMinutes(mins, since, time.Minute)
+		if len(raw) != 2 || len(got) != len(raw) {
+			t.Fatalf("summary %+v vs raw %+v", got, raw)
+		}
+		for i := range raw {
+			if got[i].Index != raw[i].Index || got[i].CPU != raw[i].CPU || got[i].Reporting != raw[i].Reporting ||
+				(got[i].Mem == nil) != (raw[i].Mem == nil) || (got[i].Mem != nil && *got[i].Mem != *raw[i].Mem) {
+				t.Fatalf("bucket %d: summary %+v vs raw %+v", i, got[i], raw[i])
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fleetCacheReset()
+	if s := alpha.get(t, "/api/v1/dashboard/fleet?range=1h", 200)["series"].([]any); len(s) != 2 ||
+		s[0].(map[string]any)["cpu"].(float64) != 40 || s[0].(map[string]any)["mem"].(float64) != 25 {
+		t.Fatalf("fleet series from the summary = %v", s)
+	}
+	// Another tenant's summary stays its own.
+	if n := len(beta.get(t, "/api/v1/dashboard/fleet?range=1h", 200)["series"].([]any)); n != 0 {
+		t.Fatalf("beta sees %d buckets", n)
+	}
 
 	// Paged device search: same visibility as the device list.
 	sr := alpha.get(t, "/api/v1/devices/search?q=test-box&state=online&limit=10", 200)

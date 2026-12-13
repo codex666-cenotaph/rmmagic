@@ -95,6 +95,20 @@ func testRemoteAccessFlow(t *testing.T, baseURL string, alpha, beta *client, sit
 	if list[withSC] != "installed" || list[withoutSC] != "missing" || list[noInv] != "unknown" {
 		t.Fatalf("device list screenconnect states: %v", list)
 	}
+	// The flag follows the latest upload (stored per upload, not scanned).
+	inventory(withSC, privA, []map[string]string{{"name": "Dnscache", "state": "running"}})
+	if s := state(withSC); s != "missing" {
+		t.Fatalf("after ScreenConnect was removed: %v", s)
+	}
+	inventory(withSC, privA, []map[string]string{{"name": "connectwisecontrol-4b2e9c1f0a7d3e65", "state": "running"}})
+	if s := state(withSC); s != "installed" {
+		t.Fatalf("Linux ScreenConnect service: %v", s)
+	}
+	// Back to the Windows client, as the deployment checks below expect.
+	inventory(withSC, privA, []map[string]string{
+		{"name": "Dnscache", "state": "running"},
+		{"name": "ScreenConnect Client (4b2e9c1f0a7d3e65)", "state": "running"},
+	})
 
 	// --- push the client with a script-based app package ---
 	sc := alpha.post(t, "/api/v1/scripts", obj{
