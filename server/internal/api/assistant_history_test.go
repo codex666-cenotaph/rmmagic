@@ -3,6 +3,7 @@ package api
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
@@ -56,5 +57,27 @@ func TestBuildSystemPrompt(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "Antwoord altijd in het Nederlands.") || !strings.Contains(got, "Organization instructions") {
 		t.Errorf("custom instructions not appended: %q", got[len(assistantSystemPrompt):])
+	}
+}
+
+func TestAwaitingReply(t *testing.T) {
+	user := func(at time.Time) []store.AssistantStoredMessage {
+		return []store.AssistantStoredMessage{{Role: "user", Content: "q", CreatedAt: at}}
+	}
+	if awaitingReply(nil) {
+		t.Error("empty conversation is not awaiting a reply")
+	}
+	if !awaitingReply(user(time.Now())) {
+		t.Error("a fresh user message is awaiting a reply")
+	}
+	if awaitingReply(user(processStarted.Add(-time.Second))) {
+		t.Error("a message from before this process started died with the old process")
+	}
+	if awaitingReply(user(time.Now().Add(-assistantBusyWindow - time.Second))) {
+		t.Error("a message older than the busy window is not awaiting a reply")
+	}
+	answered := append(user(time.Now()), store.AssistantStoredMessage{Role: "assistant", Content: "a"})
+	if awaitingReply(answered) {
+		t.Error("an answered message is not awaiting a reply")
 	}
 }

@@ -78,6 +78,14 @@ func TestParseInstallKeepsLastScan(t *testing.T) {
 	}
 }
 
+func TestParseDefinitionsNotSecurity(t *testing.T) {
+	// An older script still flags definition updates as security.
+	r := Parse("OSU update=KB2267602\tSecurity Intelligence Update for Microsoft Defender Antivirus\t\t\t1\tdefinitions\t0\n")
+	if len(r.Updates) != 1 || r.Updates[0].Security || r.Updates[0].Category != "definitions" {
+		t.Fatalf("definitions update = %+v", r.Updates)
+	}
+}
+
 func TestParseFailedRun(t *testing.T) {
 	r := Parse("OSU os_name=macOS\nOSU error=the agent must run as root\n")
 	if r.Scanned || r.Error == "" || r.OSName != "macOS" {

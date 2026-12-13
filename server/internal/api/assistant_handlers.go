@@ -211,6 +211,9 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int, msg string) { writeError(w, status, msg) }
 	if wantsAssistantStream(r) {
 		st := startAssistantStream(w)
+		if convOut != nil {
+			st.send(assistantEvent{Type: "conversation", ConversationID: convOut})
+		}
 		ctx = withProgress(ctx, st.send)
 		finish = func(reply string, calls []assistantToolCall) {
 			st.close()

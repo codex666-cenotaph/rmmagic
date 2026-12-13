@@ -156,6 +156,7 @@ export function DeviceOSUpdatesTab({ device }: { device: api.Device }) {
                 <tr key={u.id}>
                   <td>
                     {u.title} {u.security && <span className="badge badge-crit">security</span>}
+                    {u.category === "definitions" && <span className="badge">definitions</span>}
                     {u.title !== u.id && <div className="muted mono">{u.id}</div>}
                   </td>
                   <td className="mono">

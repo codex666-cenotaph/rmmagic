@@ -164,15 +164,27 @@ function storeConversationId(id: string | null) {
 
 const greetingTurn = (): Turn => ({ role: "assistant", content: GREETING });
 
-function turnsFrom(msgs: AssistantStoredMessage[]): Turn[] {
-  return [
-    greetingTurn(),
-    ...msgs.map((m) => ({
+// UNANSWERED is shown under a stored message whose turn ended without a
+// reply (e.g. the server restarted). The message stays in the conversation,
+// so the next one is answered with it in view.
+const UNANSWERED =
+  "This message didn't get an answer — the assistant was interrupted (for example by a server restart). " +
+  "Send it again, or just say “try again”: I still have it in this conversation.";
+
+function turnsFrom(msgs: AssistantStoredMessage[], pending = false): Turn[] {
+  const turns: Turn[] = [greetingTurn()];
+  msgs.forEach((m, i) => {
+    turns.push({
       role: m.role,
       content: m.content,
       toolCalls: m.tool_calls && m.tool_calls.length > 0 ? m.tool_calls : undefined,
-    })),
-  ];
+    });
+    const last = i === msgs.length - 1;
+    if (m.role === "user" && (last ? !pending : msgs[i + 1].role === "user")) {
+      turns.push({ role: "assistant", content: UNANSWERED });
+    }
+  });
+  return turns;
 }
 
 // How often to check on an answer that is still being produced after a
@@ -223,7 +235,7 @@ export function Assistant({
   async function loadConversation(id: string): Promise<boolean> {
     try {
       const detail = await getAssistantConversation(id);
-      setTurns(turnsFrom(detail.messages));
+      setTurns(turnsFrom(detail.messages, detail.pending));
       selectConversation(id);
       setPending(detail.pending);
       return true;
@@ -255,7 +267,7 @@ export function Assistant({
       void getAssistantConversation(id)
         .then((d) => {
           if (!d.pending) {
-            setTurns(turnsFrom(d.messages));
+            setTurns(turnsFrom(d.messages, false));
             setPending(false);
           }
         })
@@ -348,12 +360,19 @@ export function Assistant({
     setNow(started);
     setProgress({ step: 0, tools: [], startedAt: started });
     const convAtSend = fresh ? null : conversationId;
+    // The conversation this turn is stored in: known from the start of the
+    // stream, even for a new chat whose stream later drops.
+    let convOfTurn = convAtSend;
 
     try {
       const res = await chatAssistantStream(
         { message: text, conversation_id: convAtSend },
         (ev) => setProgress((p) => (p ? applyProgress(p, ev) : p)),
         ctrl.signal,
+        (id) => {
+          convOfTurn = id;
+          selectConversation(id);
+        },
       );
       if (res.conversation_id) selectConversation(res.conversation_id);
       setTurns((prev) => [
@@ -383,10 +402,17 @@ export function Assistant({
           ...prev,
           { role: "assistant", content: "That conversation no longer exists — send your message again to start a new one." },
         ]);
-      } else if (!(err instanceof ApiError) && convAtSend) {
+      } else if (!(err instanceof ApiError) && convOfTurn) {
         // Connection dropped: the server keeps working and stores the
-        // reply, so pick it up from the conversation.
-        await loadConversation(convAtSend).catch(() => undefined);
+        // reply, so pick it up from the conversation (polling while it is
+        // still pending; marked unanswered if the turn died).
+        const id = convOfTurn;
+        const loaded = await loadConversation(id).catch(() => false);
+        if (!loaded) {
+          // The server is unreachable (e.g. restarting). The message is
+          // stored, so a follow-up continues this conversation.
+          setTurns((prev) => [...prev, { role: "assistant", content: UNANSWERED }]);
+        }
       } else {
         const msg = err instanceof Error ? err.message : "request failed";
         setTurns((prev) => [

@@ -33,6 +33,24 @@ const assistantBusyWindow = assistantTurnTimeout + 30*time.Second
 
 var errAssistantBusy = errors.New("the assistant is still answering the previous message in this conversation")
 
+// processStarted is when this server process started. Turns run in the
+// process that received them, so a user message stored before this process
+// started cannot still be answered: its turn died with the old process
+// (e.g. a redeploy). Such a message is unanswered, not pending, and the
+// user can carry on in the same conversation.
+var processStarted = time.Now()
+
+// awaitingReply reports whether a conversation's last stored message is a
+// user message whose turn may still be running.
+func awaitingReply(stored []store.AssistantStoredMessage) bool {
+	n := len(stored)
+	if n == 0 || stored[n-1].Role != "user" {
+		return false
+	}
+	at := stored[n-1].CreatedAt
+	return at.After(processStarted) && time.Since(at) < assistantBusyWindow
+}
+
 // conversationTitle derives a short title from the first user message.
 func conversationTitle(msg string) string {
 	t := strings.Join(strings.Fields(msg), " ")
@@ -88,8 +106,7 @@ func (s *Server) beginAssistantTurn(ctx context.Context, p *auth.Principal,
 			if stored, err = store.ListAssistantMessages(ctx, tx, convID); err != nil {
 				return err
 			}
-			if n := len(stored); n > 0 && stored[n-1].Role == "user" &&
-				time.Since(stored[n-1].CreatedAt) < assistantBusyWindow {
+			if awaitingReply(stored) {
 				return errAssistantBusy
 			}
 		} else {
@@ -192,8 +209,7 @@ func (s *Server) handleGetAssistantConversation(w http.ResponseWriter, r *http.R
 	}
 	// pending: the last message is a user message that is still being
 	// answered (the turn survives a page refresh).
-	pending := len(msgs) > 0 && msgs[len(msgs)-1].Role == "user" &&
-		time.Since(msgs[len(msgs)-1].CreatedAt) < assistantBusyWindow
+	pending := awaitingReply(msgs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"conversation": toConversationJSON(conv),
 		"messages":     out,

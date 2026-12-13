@@ -1231,6 +1231,7 @@ export type AssistantProgress =
 type AssistantStreamEvent =
   | AssistantProgress
   | { type: "ping" }
+  | { type: "conversation"; conversation_id: string }
   | {
       type: "done";
       reply: string;
@@ -1243,12 +1244,14 @@ type AssistantStreamEvent =
 // conversation_id to start a new one) with live progress: the server
 // streams newline-delimited JSON events (model steps, tool runs) and ends
 // with the final reply, which carries the conversation_id. onProgress is
-// called for each progress event. Falls back to a plain JSON reply if the
-// server doesn't stream.
+// called for each progress event. onConversation gets the conversation's ID
+// as soon as the turn starts, so a dropped stream can still find the reply.
+// Falls back to a plain JSON reply if the server doesn't stream.
 export async function chatAssistantStream(
   req: { message: string; conversation_id?: string | null },
   onProgress: (ev: AssistantProgress) => void,
   signal?: AbortSignal,
+  onConversation?: (id: string) => void,
 ): Promise<AssistantReply> {
   const res = await fetch(BASE + "/assistant/chat", {
     method: "POST",
@@ -1286,6 +1289,9 @@ export async function chatAssistantStream(
         throw new ApiError(ev.status ?? 502, ev.error, ev);
       case "ping":
         return undefined;
+      case "conversation":
+        onConversation?.(ev.conversation_id);
+        return undefined;
       default:
         onProgress(ev);
         return undefined;
@@ -1307,7 +1313,9 @@ export async function chatAssistantStream(
     if (done) {
       const result = handle(buf);
       if (result) return result;
-      throw new ApiError(502, "the assistant connection closed before replying");
+      // Not an ApiError: the turn may still be running (or have died with
+      // the server), so the caller treats this like any dropped connection.
+      throw new Error("the assistant connection closed before replying");
     }
   }
 }
