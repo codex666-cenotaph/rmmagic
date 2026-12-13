@@ -30,6 +30,7 @@ import { CustomersPage } from "./pages/CustomersPage";
 import { UsersPage } from "./pages/UsersPage";
 import { TokensPage } from "./pages/TokensPage";
 import { AuditPage } from "./pages/AuditPage";
+import { ReportsPage } from "./pages/ReportsPage";
 import { AlertsPage } from "./pages/AlertsPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
 import { HardwarePage } from "./pages/HardwarePage";
@@ -99,6 +100,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/users" element={<UsersPage />} />
               <Route path="/tokens" element={<TokensPage />} />
               <Route path="/audit" element={<AuditPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
               <Route path="/alerts" element={<AlertsPage />} />
               <Route path="/policies" element={<PoliciesPage />} />
               <Route path="/settings" element={<SettingsPage />} />
