@@ -230,6 +230,28 @@ export interface ServerVersion {
 }
 export const getVersion = () => request<ServerVersion>("GET", "/version");
 
+/** One change in the running build: a commit, newest first. */
+export interface VersionChange {
+  hash: string;
+  short: string;
+  date: string;
+  author: string;
+  subject: string;
+  body: string;
+  /** Release tags of the first release with this change; empty when it
+   * is in this build but in no release yet. */
+  releases: string[];
+}
+
+export interface VersionChanges extends Omit<ServerVersion, "protocol"> {
+  /** False when the build carries no change list (scripts/changelog.sh). */
+  available: boolean;
+  head?: string;
+  generated_at?: string;
+  commits: VersionChange[];
+}
+export const getVersionChanges = () => request<VersionChanges>("GET", "/version/changes");
+
 export const mfaSetup = () =>
   request<MfaSetupResponse>("POST", "/auth/mfa/setup");
 

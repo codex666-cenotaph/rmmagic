@@ -240,6 +240,8 @@ if $BUILD; then
   fi
   [[ -z "${TRUSTED_UPDATE_KEYS:-}" ]] && \
     info "No update key: bundled agents will refuse updates and won't be auto-registered"
+  # The portal's version page lists the commits behind this build.
+  "$(dirname "${BASH_SOURCE[0]}")/scripts/changelog.sh" || info "No change list: the portal's version page will be empty"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull
 else
   info "Pulling pre-built images from registry..."

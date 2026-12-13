@@ -36,6 +36,14 @@ Agents, servers and the dashboard order these as
 downgrade. Builds without a release tag are stamped
 `0.1.1-dev-<commits>-g<hash>`.
 
+The portal shows the running version at the foot of the user menu;
+clicking it opens **What's in this version**: the commits behind the
+build, newest first, grouped by the release each first shipped in.
+`scripts/changelog.sh` writes that list into the server binary
+(`server/internal/changelog`) before the image is built; the Build
+Images workflow, `deploy.sh --build` and `redeploy.sh --build` run it.
+A server built without it shows the page without a list.
+
 Which number to bump: **patch** (0.1.1 → 0.1.2) for fixes, **minor**
 (0.1 → 0.2) for new features, **major** for breaking changes to agents,
 the API or the deployment.

@@ -24,3 +24,6 @@ collector/packaging/.staging/
 .dev-releases/
 deploy/acme-dns/config.cfg
 deploy/.deployed-version
+
+# Written by scripts/changelog.sh before the server image is built.
+server/internal/changelog/data/changes.json

@@ -35,6 +35,7 @@ import { AlertsPage } from "./pages/AlertsPage";
 import { PoliciesPage } from "./pages/PoliciesPage";
 import { HardwarePage } from "./pages/HardwarePage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { VersionPage } from "./pages/VersionPage";
 import { CloudDashboardPage } from "./pages/cloud/CloudDashboardPage";
 import { CloudServersPage } from "./pages/cloud/CloudServersPage";
 import { CloudClustersPage } from "./pages/cloud/CloudClustersPage";
@@ -104,6 +105,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/alerts" element={<AlertsPage />} />
               <Route path="/policies" element={<PoliciesPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/version" element={<VersionPage />} />
               {/* CloudManager app (top-bar tab) */}
               <Route path="/cloud" element={<CloudDashboardPage />} />
               <Route path="/cloud/servers" element={<CloudServersPage />} />

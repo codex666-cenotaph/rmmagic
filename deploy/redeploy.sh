@@ -160,6 +160,8 @@ if [[ "$DO_BUILD" == 1 ]]; then
   source "$REPO_ROOT/deploy/lib/agent-build.sh"
   export_agent_build_args || warn "Bundled agents won't be registered as a release (see above)"
   log "Building images from source (agent ${AGENT_VERSION}, commit ${AGENT_COMMIT})"
+  # The portal's version page lists the commits behind this build.
+  "$REPO_ROOT/scripts/changelog.sh" || warn "No change list: the portal's version page will be empty"
   docker compose -f "$COMPOSE_FILE" -f docker-compose.build.yml build --pull
 else
   log "Pulling updated images (tag: ${IMAGE_TAG:-latest})"

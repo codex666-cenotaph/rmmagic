@@ -96,6 +96,12 @@ jobs:
         id: build
         run: echo "id=$(sha256sum '${{ matrix.dockerfile }}' | cut -c1-12)" >> "$GITHUB_OUTPUT"
 
+      # The portal's version page lists the commits behind the build; the
+      # image's build context has no .git, so write the list first.
+      - name: Change list
+        if: matrix.name == 'server'
+        run: scripts/changelog.sh
+
       - name: Build and push ${{ matrix.name }}
         uses: docker/build-push-action@v7
         with:

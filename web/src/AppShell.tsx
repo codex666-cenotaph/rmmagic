@@ -310,7 +310,7 @@ function UserMenu({ email, tenant, onLogout }: { email: string; tenant: string; 
           <button type="button" role="menuitem" className="menu-item danger" onClick={onLogout}>
             Log out
           </button>
-          <VersionLine />
+          <VersionLine onOpen={() => setOpen(false)} />
         </div>
       )}
     </div>
@@ -318,18 +318,22 @@ function UserMenu({ email, tenant, onLogout }: { email: string; tenant: string; 
 }
 
 // The build the server runs, at the foot of the user menu: which version
-// is live on a test or beta instance at a glance (docs/RELEASING.md).
-function VersionLine() {
+// is live on a test or beta instance at a glance (docs/RELEASING.md). It
+// opens the version page with the changes in this build.
+function VersionLine({ onOpen }: { onOpen: () => void }) {
   const v = useQuery({ queryKey: ["server-version"], queryFn: getVersion, staleTime: 60_000 });
   if (!v.data) return null;
   const { version, commit, channel } = v.data;
   return (
-    <div className="menu-foot" title={`Commit ${commit}`}>
+    <Link to="/version" role="menuitem" className="menu-foot" title={`Commit ${commit} · see what changed`} onClick={onOpen}>
       <span>
         rmmagic <span className="menu-version">{version}</span>
       </span>
       {channel !== "release" && <span className={`channel-pill channel-${channel}`}>{channel}</span>}
-    </div>
+      <span className="menu-foot-more" aria-hidden="true">
+        Changes ›
+      </span>
+    </Link>
   );
 }
 
