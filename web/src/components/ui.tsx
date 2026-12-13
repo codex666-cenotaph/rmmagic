@@ -315,8 +315,9 @@ const HEALTH_LABEL: Record<string, string> = {
 };
 
 // HealthBadge renders a device's overall health (worst of its checks).
-// "unknown" means no health check has reported for the device yet.
-export function HealthBadge({ status }: { status: string }) {
+// "unknown" means no health check has reported for the device yet. A
+// warning whose only cause is a pending reboot reads "pending reboot".
+export function HealthBadge({ status, reason }: { status: string; reason?: string }) {
   const cls =
     status === "healthy"
       ? "badge-ok"
@@ -325,7 +326,9 @@ export function HealthBadge({ status }: { status: string }) {
         : status === "critical"
           ? "badge-crit"
           : "";
-  return <span className={`badge ${cls}`}>{HEALTH_LABEL[status] ?? status}</span>;
+  const label =
+    status === "warning" && reason === "pending_reboot" ? "pending reboot" : (HEALTH_LABEL[status] ?? status);
+  return <span className={`badge ${cls}`}>{label}</span>;
 }
 
 type IconActionProps = {

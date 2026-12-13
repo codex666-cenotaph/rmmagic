@@ -122,7 +122,7 @@ export function DeviceDetailPage() {
             <span className={`status-dot ${dotClass}`} aria-hidden="true" />
             <h1>{d.hostname}</h1>
             <DeviceStatusBadge status={d.status} online={d.online} />
-            <HealthBadge status={d.health} />
+            <HealthBadge status={d.health} reason={d.health_reason} />
           </div>
           <div className="hero-meta">
             <MetaItem label="Customer" value={d.customer_name} />

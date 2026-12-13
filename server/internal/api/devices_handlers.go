@@ -36,6 +36,9 @@ type deviceJSON struct {
 	// Health is the worst of the device's health checks: healthy /
 	// warning / critical, or "unknown" when no check has reported.
 	Health string `json:"health"`
+	// HealthReason, when set, is the one cause behind the health state:
+	// "pending_reboot" when the only warnings are pending reboots.
+	HealthReason string `json:"health_reason,omitempty"`
 	// ScreenConnect: installed / missing (per the services inventory) or
 	// unknown when no services were reported.
 	ScreenConnect string     `json:"screenconnect"`
@@ -43,7 +46,8 @@ type deviceJSON struct {
 	CreatedAt     time.Time  `json:"created_at"`
 }
 
-func toDeviceJSON(d store.Device, health string) deviceJSON {
+func toDeviceJSON(d store.Device, h store.HealthSummary) deviceJSON {
+	health := h.Status
 	online := d.Status == "active" && d.LastSeenAt != nil && time.Since(*d.LastSeenAt) < onlineWindow
 	tags := d.Tags
 	if tags == nil {
@@ -57,7 +61,7 @@ func toDeviceJSON(d store.Device, health string) deviceJSON {
 		CustomerID: d.CustomerID, CustomerName: d.CustomerName,
 		Hostname: d.Hostname, OS: d.OS, Arch: d.Arch,
 		AgentVersion: d.AgentVersion, Status: d.Status, Tags: tags,
-		UpdateChannel: d.UpdateChannel, Online: online, Health: health,
+		UpdateChannel: d.UpdateChannel, Online: online, Health: health, HealthReason: h.Reason,
 		ScreenConnect: store.ScreenConnectUnknown,
 		LastSeenAt:    d.LastSeenAt, CreatedAt: d.CreatedAt,
 	}
@@ -161,19 +165,9 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	out := toDeviceJSON(d, worstHealth(checks))
+	out := toDeviceJSON(d, store.SummarizeHealth(checks))
 	out.ScreenConnect = sc
 	writeJSON(w, http.StatusOK, out)
-}
-
-// worstHealth reduces a device's checks to a single overall status.
-// ListDeviceHealth returns them worst-first, so the head wins; no checks
-// means unknown.
-func worstHealth(checks []store.DeviceHealthCheck) string {
-	if len(checks) == 0 {
-		return store.HealthUnknown
-	}
-	return checks[0].Status
 }
 
 // handleDeviceHealth returns the latest result of every health check that
@@ -203,9 +197,14 @@ func (s *Server) handleDeviceHealth(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	h := store.SummarizeHealth(checks)
+	if h.Status == "" {
+		h.Status = store.HealthUnknown
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"health": worstHealth(checks),
-		"checks": checks,
+		"health":        h.Status,
+		"health_reason": h.Reason,
+		"checks":        checks,
 	})
 }
 

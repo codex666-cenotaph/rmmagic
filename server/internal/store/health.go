@@ -85,18 +85,90 @@ func MapHealth(checkType string, warningExitCodes []int32, exitCode *int, output
 			return HealthUnknown, "no HEALTH token in output"
 		}
 		token := strings.ToLower(m[len(m)-1][1])
+		// Name what the script flagged ("[WARN] reboot pending") rather
+		// than only the verdict, so the device says what to look at.
+		issues := issueLines(output)
 		switch token {
 		case "healthy", "ok", "pass", "passing":
 			return HealthHealthy, "output reported " + token
 		case "warning", "warn":
+			if issues != "" {
+				return HealthWarning, issues
+			}
 			return HealthWarning, "output reported " + token
 		default: // critical, crit, fail, failed, failing
+			if issues != "" {
+				return HealthCritical, issues
+			}
 			return HealthCritical, "output reported " + token
 		}
 
 	default:
 		return "", ""
 	}
+}
+
+// issueLineRe matches a line a check script marks as a problem:
+// "[WARN] reboot pending", "[CRIT] disk C: 97%", "WARNING: ...".
+var issueLineRe = regexp.MustCompile(`(?im)^\s*\[?(?:warn|warning|crit|critical|fail|failed|error)\]?\s*[:\-]?\s+(\S.*?)\s*$`)
+
+// issueLines returns the problems a check's output lists, joined with
+// "; ", or "" when it lists none.
+func issueLines(output string) string {
+	var out []string
+	for _, m := range issueLineRe.FindAllStringSubmatch(output, -1) {
+		out = append(out, m[1])
+	}
+	return strings.Join(out, "; ")
+}
+
+// HealthReasonPendingReboot: the device's only problem is a pending
+// reboot, shown as "pending reboot" instead of a plain warning.
+const HealthReasonPendingReboot = "pending_reboot"
+
+var rebootRe = regexp.MustCompile(`(?i)\b(reboot|restart|herstart|neustart)`)
+
+// rebootOnly reports whether every problem in a check message is about a
+// pending reboot.
+func rebootOnly(message string) bool {
+	if strings.TrimSpace(message) == "" {
+		return false
+	}
+	for _, part := range strings.Split(message, "; ") {
+		if !rebootRe.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// HealthSummary is a device's overall health (the worst of its checks)
+// and, when one cause explains it, why (HealthReason*).
+type HealthSummary struct {
+	Status string
+	Reason string
+}
+
+// SummarizeHealth folds check results into a HealthSummary: the worst
+// status, with reason pending_reboot when the device is in warning only
+// because of pending reboots.
+func SummarizeHealth(checks []DeviceHealthCheck) HealthSummary {
+	h := HealthSummary{}
+	for _, c := range checks {
+		if h.Status == "" || healthRank(c.Status) > healthRank(h.Status) {
+			h.Status = c.Status
+		}
+	}
+	if h.Status != HealthWarning {
+		return h
+	}
+	for _, c := range checks {
+		if c.Status == HealthWarning && !rebootOnly(c.Message) {
+			return h
+		}
+	}
+	h.Reason = HealthReasonPendingReboot
+	return h
 }
 
 func itoa(n int) string {
@@ -217,24 +289,29 @@ func ListDeviceHealth(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) ([]Dev
 }
 
 // DeviceHealthMap returns each device's overall health (the worst of its
-// checks). Devices with no checks are absent from the map; callers treat
-// absence as "unknown".
-func DeviceHealthMap(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]string, error) {
-	rows, err := tx.Query(ctx, `SELECT device_id, status FROM device_health`)
+// checks, and why when one cause explains it). Devices with no checks are
+// absent from the map; callers treat absence as "unknown".
+func DeviceHealthMap(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]HealthSummary, error) {
+	rows, err := tx.Query(ctx, `SELECT device_id, status, message FROM device_health`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[uuid.UUID]string{}
+	checks := map[uuid.UUID][]DeviceHealthCheck{}
 	for rows.Next() {
 		var id uuid.UUID
-		var status string
-		if err := rows.Scan(&id, &status); err != nil {
+		var c DeviceHealthCheck
+		if err := rows.Scan(&id, &c.Status, &c.Message); err != nil {
 			return nil, err
 		}
-		if cur, ok := out[id]; !ok || healthRank(status) > healthRank(cur) {
-			out[id] = status
-		}
+		checks[id] = append(checks[id], c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]HealthSummary, len(checks))
+	for id, cs := range checks {
+		out[id] = SummarizeHealth(cs)
+	}
+	return out, nil
 }

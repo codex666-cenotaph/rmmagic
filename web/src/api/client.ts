@@ -141,6 +141,9 @@ export interface Device {
   update_channel: ReleaseChannel;
   online: boolean;
   health: HealthStatus;
+  // The one cause behind the health state, when there is one:
+  // "pending_reboot" when the only warnings are pending reboots.
+  health_reason?: HealthReason;
   // From the services inventory; "unknown" until services are reported.
   screenconnect: "installed" | "missing" | "unknown";
   last_seen_at: string | null;
@@ -148,6 +151,7 @@ export interface Device {
 }
 
 export type HealthStatus = "healthy" | "warning" | "critical" | "unknown";
+export type HealthReason = "pending_reboot" | "";
 
 export type CheckType = "none" | "exit_code" | "output";
 
@@ -659,7 +663,7 @@ export const deleteSchedule = (id: string) =>
   request<void>("DELETE", `/schedules/${id}`);
 
 export const getDeviceHealth = (deviceId: string) =>
-  request<{ health: HealthStatus; checks: DeviceHealthCheck[] }>(
+  request<{ health: HealthStatus; health_reason: HealthReason; checks: DeviceHealthCheck[] }>(
     "GET",
     `/devices/${deviceId}/health`,
   );

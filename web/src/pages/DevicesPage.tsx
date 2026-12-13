@@ -534,7 +534,7 @@ export function DevicesPage() {
                         </span>
                       </td>
                       <td>
-                        <HealthBadge status={d.health} />
+                        <HealthBadge status={d.health} reason={d.health_reason} />
                       </td>
                       <td className="muted">{fmtRelative(d.last_seen_at)}</td>
                       <td>

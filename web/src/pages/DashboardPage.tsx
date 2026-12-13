@@ -150,6 +150,7 @@ type Issue =
   | "cpu_hot"
   | "mem_hot"
   | "warning"
+  | "pending_reboot"
   | "disk_low"
   | "outdated";
 
@@ -216,6 +217,13 @@ const ISSUES: Record<
     weight: 15,
     devicesFilter: "warning",
   },
+  pending_reboot: {
+    title: (n) => `${plural(n, "endpoint")} waiting for a reboot`,
+    sub: "Only health warning is a pending reboot",
+    tone: "var(--amber)",
+    weight: 10,
+    devicesFilter: "warning",
+  },
   disk_low: {
     title: (n) => `${plural(n, "endpoint")} with a disk ${WARM}–${HOT}% full`,
     sub: "Fullest volume, latest sample",
@@ -259,7 +267,7 @@ function classify(d: Device, m: FleetMetric | undefined, failed: number, outdate
     if (m.cpu >= HOT) issues.push("cpu_hot");
     if (m.mem != null && m.mem >= HOT) issues.push("mem_hot");
   }
-  if (d.health === "warning") issues.push("warning");
+  if (d.health === "warning") issues.push(d.health_reason === "pending_reboot" ? "pending_reboot" : "warning");
   if (outdated) issues.push("outdated");
   const score = issues.reduce((s, i) => s + ISSUES[i].weight, 0);
   return { d, m, failed, outdated, issues, score };
@@ -381,6 +389,7 @@ const SHORT: Record<Issue, string> = {
   cpu_hot: `CPU ≥ ${HOT}%`,
   mem_hot: `Mem ≥ ${HOT}%`,
   warning: "Warning",
+  pending_reboot: "Pending reboot",
   disk_low: `Disk ${WARM}–${HOT}%`,
   outdated: "Agent behind",
 };
@@ -891,7 +900,8 @@ export function DashboardPage() {
   const online = rows.filter((r) => r.d.online).length;
   const offline = total - online;
   const critical = issueCount("critical");
-  const warning = issueCount("warning");
+  // Health warnings, pending reboots included, so the health counts add up.
+  const warning = issueCount("warning") + issueCount("pending_reboot");
   const healthy = rows.filter((r) => r.d.health === "healthy").length;
   const outdated = issueCount("outdated");
   const critAlerts = alerts.filter((a) => a.severity === "critical").length;
