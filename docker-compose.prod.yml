@@ -3,6 +3,9 @@ services:
     image: postgres:19-alpine
     restart: unless-stopped
     environment:
+      # The image makes POSTGRES_USER a superuser; it owns the schema and
+      # runs migrations (which create roles and extensions). The server
+      # does not run as it: see RMM_APP_DB_PASSWORD below.
       POSTGRES_USER: rmm
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: rmm
@@ -47,9 +50,25 @@ services:
     image: ghcr.io/codex666-cenotaph/rmmagic/server:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
+      # Owner connection: the entrypoint runs the migrations with it and
+      # then lets rmm_app log in with RMM_APP_DB_PASSWORD. The server itself
+      # logs in as rmm_app, so row-level security binds all its queries.
+      # deploy.sh and deploy/redeploy.sh generate the password; without it
+      # the server falls back to SET ROLE on the owner connection and warns.
       RMM_DATABASE_URL: "postgres://rmm:${POSTGRES_PASSWORD}@postgres:5432/rmm?sslmode=disable"
+      RMM_APP_DB_PASSWORD: ${RMM_APP_DB_PASSWORD:-}
       RMM_MASTER_KEY: ${RMM_MASTER_KEY}
       RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-true}
+      # The bundled nginx (web) reaches the server over the compose
+      # network, so every request's peer address is nginx. Trust its
+      # X-Forwarded-For / X-Real-IP from private (container network)
+      # ranges so rate limits, audit entries and sessions see the real
+      # client. The server publishes no port, so only containers on this
+      # network can reach it directly.
+      RMM_TRUSTED_PROXIES: ${RMM_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      # Dashboard URL(s) users open, for the CSRF origin check (optional;
+      # see deploy/rmmagic.env.example).
+      RMM_PUBLIC_URL: ${RMM_PUBLIC_URL:-}
       # Agent release binaries are served from the control plane (private
       # repo / artifact host stays private). Stored in MinIO so they persist
       # and are shared across server replicas; the bucket is auto-created.
@@ -87,8 +106,23 @@ services:
   web:
     image: ghcr.io/codex666-cenotaph/rmmagic/web:${IMAGE_TAG:-latest}
     restart: unless-stopped
+    # TLS: put fullchain.pem + privkey.pem in deploy/tls/ (deploy.sh offers
+    # a self-signed one to start with) and nginx serves HTTPS on 443, with
+    # port 80 redirecting and answering ACME challenges from deploy/tls/acme.
+    # Without a certificate it serves plain HTTP on 80, which agents refuse
+    # unless enrolled with --allow-insecure. See deploy/tls/README.md.
     ports:
       - "${HTTP_PORT:-80}:80"
+      # deploy.sh sets HTTPS_BIND=0.0.0.0 and HTTPS_PORT=443 when TLS is
+      # chosen. The defaults keep 443 unpublished (loopback, port 8443) so
+      # an existing install whose own reverse proxy holds 443 still starts.
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+    environment:
+      # Public HTTPS port, for the port-80 redirect.
+      RMM_HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - ./deploy/tls:/etc/nginx/tls:ro
+      - ./deploy/tls/acme:/var/www/acme:ro
     depends_on:
       server:
         condition: service_healthy

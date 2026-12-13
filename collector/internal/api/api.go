@@ -10,9 +10,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -45,15 +48,42 @@ func HTTPClient(caFile string) (*http.Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = cfg
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second}, nil
+	return &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: sameOriginRedirect}, nil
 }
 
-// NormalizeServerURL requires https (http only for localhost).
-func NormalizeServerURL(u string) (string, error) {
-	u = strings.TrimRight(strings.TrimSpace(u), "/")
-	switch {
-	case strings.HasPrefix(u, "https://"):
-	case strings.HasPrefix(u, "http://localhost"), strings.HasPrefix(u, "http://127.0.0.1"):
+// sameOriginRedirect keeps every request on the scheme and host it was
+// sent to. All collector requests carry the enrollment token or the
+// collector's signature, and Go forwards custom headers across hosts, so
+// a redirect elsewhere (or a downgrade to http://) is refused.
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, first.Scheme) || !strings.EqualFold(req.URL.Host, first.Host) {
+		return fmt.Errorf("redirect to %s://%s refused: the collector only follows redirects on its server's own origin",
+			req.URL.Scheme, req.URL.Host)
+	}
+	return nil
+}
+
+// NormalizeServerURL requires https (http only for a loopback host:
+// localhost, 127.0.0.0/8 or ::1, matched on the parsed host, not a
+// prefix, so http://localhost.evil.example is refused).
+func NormalizeServerURL(raw string) (string, error) {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" || p.Hostname() == "" {
+		return "", fmt.Errorf("server URL must start with https://")
+	}
+	switch strings.ToLower(p.Scheme) {
+	case "https":
+	case "http":
+		h := p.Hostname()
+		ip := net.ParseIP(h)
+		if !strings.EqualFold(h, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("server URL must start with https://")
+		}
 	default:
 		return "", fmt.Errorf("server URL must start with https://")
 	}

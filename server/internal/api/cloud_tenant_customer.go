@@ -182,6 +182,10 @@ func (s *Server) handleListCloudCustomerSettings(w http.ResponseWriter, r *http.
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		list, err := store.ListCloudCustomerSettings(ctx, tx)
 		for _, c := range list {
+			// A customer- or site-scoped principal sees only its own customers.
+			if requireInTx(ctx, tx, auth.PermCloudRead, auth.Scope{Type: auth.ScopeCustomer, ID: c.CustomerID}) != nil {
+				continue
+			}
 			out = append(out, toCloudCustomerSettingsJSON(c))
 		}
 		return err
@@ -202,6 +206,9 @@ func (s *Server) handleGetCloudCustomerSettings(w http.ResponseWriter, r *http.R
 	}
 	var out cloudCustomerSettingsJSON
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if err := requireInTx(ctx, tx, auth.PermCloudRead, auth.Scope{Type: auth.ScopeCustomer, ID: id}); err != nil {
+			return err
+		}
 		c, err := store.GetCloudCustomerSettings(ctx, tx, id)
 		out = toCloudCustomerSettingsJSON(c)
 		return err
@@ -247,6 +254,9 @@ func (s *Server) handleSetCloudCustomerSettings(w http.ResponseWriter, r *http.R
 		return
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if err := requireInTx(ctx, tx, auth.PermCloudManage, auth.Scope{Type: auth.ScopeCustomer, ID: id}); err != nil {
+			return err
+		}
 		c, err := store.GetCloudCustomerSettings(ctx, tx, id)
 		if err != nil {
 			return err

@@ -7,10 +7,12 @@
 //
 //	rmmserver [--roles=...] [--listen=...]   serve (default)
 //	rmmserver bootstrap --tenant NAME --slug SLUG --email EMAIL
-//	rmmserver fix-migration-history   (run by the container entrypoint)
 //	    creates the first tenant + owner; password read from
-//	    RMM_BOOTSTRAP_PASSWORD. Requires a privileged DB connection
-//	    (RMM_APP_ROLE empty), since RLS blocks tenant creation otherwise.
+//	    RMM_BOOTSTRAP_PASSWORD. Uses the owner connection
+//	    (RMM_DATABASE_URL), since RLS blocks tenant creation otherwise.
+//	rmmserver fix-migration-history   (run by the container entrypoint)
+//	rmmserver provision-app-role      (run by the container entrypoint)
+//	    lets RMM_APP_ROLE log in with RMM_APP_DB_PASSWORD (see dbrole.go)
 package main
 
 import (
@@ -29,6 +31,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/api"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/bootstrap"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/clientip"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
@@ -45,6 +48,10 @@ func main() {
 		runFixMigrationHistory(log)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "provision-app-role" {
+		runProvisionAppRole(log)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "bootstrap" {
 		runBootstrap(log, os.Args[2:])
 		return
@@ -59,13 +66,15 @@ func envOr(key, def string) string {
 	return def
 }
 
-func openStore(ctx context.Context, log *slog.Logger, appRole string) *store.Store {
+// openOwnerStore opens the privileged owner connection (RMM_DATABASE_URL)
+// for administrative subcommands. The server itself uses openAppStore.
+func openOwnerStore(ctx context.Context, log *slog.Logger) *store.Store {
 	dsn := os.Getenv("RMM_DATABASE_URL")
 	if dsn == "" {
 		log.Error("RMM_DATABASE_URL is required")
 		os.Exit(2)
 	}
-	st, err := store.Open(ctx, dsn, appRole)
+	st, err := store.Open(ctx, dsn, "")
 	if err != nil {
 		log.Error("database connection failed", "error", err)
 		os.Exit(1)
@@ -87,8 +96,8 @@ func runBootstrap(log *slog.Logger, args []string) {
 	}
 
 	ctx := context.Background()
-	// Privileged connection: no SET ROLE, so tenant creation passes RLS.
-	st := openStore(ctx, log, "")
+	// Owner connection, so tenant creation passes RLS.
+	st := openOwnerStore(ctx, log)
 	defer st.Close()
 
 	id, err := bootstrap.Run(ctx, st, bootstrap.Input{
@@ -163,7 +172,7 @@ func runServe(log *slog.Logger) {
 	})
 
 	if enabled["api"] || enabled["gateway"] || enabled["worker"] {
-		st := openStore(ctx, log, envOr("RMM_APP_ROLE", "rmm_app"))
+		st := openAppStore(ctx, log)
 		defer st.Close()
 
 		// The master key: required by the API; optional for the gateway and
@@ -179,17 +188,41 @@ func runServe(log *slog.Logger) {
 			}
 		}
 
+		// Reverse proxies (the bundled nginx) whose X-Forwarded-For /
+		// X-Real-IP headers are believed. Empty: none, the direct peer is
+		// the client.
+		trusted, err := clientip.ParseTrusted(os.Getenv("RMM_TRUSTED_PROXIES"))
+		if err != nil {
+			log.Error("RMM_TRUSTED_PROXIES invalid", "error", err)
+			os.Exit(2)
+		}
+		ips := clientip.New(trusted)
+		if len(trusted) > 0 {
+			log.Info("trusting forwarding headers from proxies", "prefixes", fmt.Sprint(trusted))
+		}
+
 		var gw *gateway.Gateway
 		var blobs storage.Store
 		if enabled["gateway"] {
 			gw = gateway.New(st, log)
 			gw.Box = box
+			gw.ClientIP = ips
 			mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
 		}
 		if enabled["api"] {
 			cookieSecure := envOr("RMM_COOKIE_SECURE", "true") != "false"
 			srv := api.NewServer(st, box, log, cookieSecure)
+			// Origins allowed to make cookie-authenticated state-changing
+			// requests besides the request's own (CSRF defence; set it to
+			// the dashboard URL users open, comma-separated if several).
+			origins, err := api.ParseAllowedOrigins(os.Getenv("RMM_PUBLIC_URL"))
+			if err != nil {
+				log.Error("RMM_PUBLIC_URL invalid", "error", err)
+				os.Exit(2)
+			}
+			srv.AllowedOrigins = origins
 			srv.Gateway = gw
+			srv.ClientIP = ips
 			blobs = openBlobs(log)
 			srv.Blobs = blobs
 			// How often agents re-run software discovery (Docker,

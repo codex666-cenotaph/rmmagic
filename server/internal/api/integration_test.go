@@ -40,7 +40,7 @@ import (
 )
 
 // Integration suite: runs the full API against real Postgres, with the
-// pool downgraded to the rmm_app role so RLS is live. The cross-tenant
+// pool logged in as the rmm_app role (as the server is) so RLS is live. The cross-tenant
 // probes here are the tenant-isolation guardrail required by the plan.
 // Skipped unless RMM_TEST_DATABASE_URL is set (see `make test-integration`).
 
@@ -81,8 +81,8 @@ func TestAPIIntegration(t *testing.T) {
 	}
 	_ = tenantA
 
-	// App store under the RLS-constrained role.
-	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	// App store logged in as the RLS-constrained role.
+	appStore, err := openAppStore(ctx, dsn, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +190,7 @@ func TestAPIIntegration(t *testing.T) {
 	bearer.post(t, "/api/v1/customers", obj{"name": "Nope"}, 403) // org.read only
 	alpha.req(t, "DELETE", "/api/v1/api-tokens/"+tok["id"].(string), nil, 204)
 	bearer.get(t, "/api/v1/customers", 401) // revoked
+	testCSRFOriginCheck(t, ts.URL, alpha)
 
 	// --- MFA: enroll, then full login flow ---
 	setup := alpha.post(t, "/api/v1/auth/mfa/setup", obj{}, 200)
@@ -261,10 +262,14 @@ func TestAPIIntegration(t *testing.T) {
 	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	// Earlier flows used up the per-IP enrollment budget.
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	srv.enrollFailLimiter = newRateLimiter(10, time.Minute)
 	testRemoteAccessFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	srv.enrollFailLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	testTenantWideScoping(t, ts.URL, alpha, custID, other["id"].(string))
 }
 
 // testAlertScoping guards alert visibility for scoped principals: a
@@ -1332,7 +1337,7 @@ func applyMigrations(t *testing.T, ctx context.Context, priv *store.Store) {
 	}
 	sort.Strings(files)
 	err = priv.System(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC"); err != nil {
+		if _, err := tx.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT USAGE ON SCHEMA public TO PUBLIC"); err != nil {
 			return err
 		}
 		for _, f := range files {
@@ -1367,7 +1372,22 @@ func newClient(t *testing.T, base string) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &client{base: base, http: &http.Client{Jar: jar}}
+	return &client{base: base, http: &http.Client{Jar: jar, Transport: browserOrigin{base: base}}}
+}
+
+// browserOrigin makes the test clients behave like the dashboard in a
+// browser, which sends Origin on every state-changing request: the server
+// refuses cookie-authenticated writes without it (csrf.go). Requests that
+// carry an Authorization header (API tokens) or already set Origin are
+// left alone, so tests can exercise those paths.
+type browserOrigin struct{ base string }
+
+func (b browserOrigin) RoundTrip(r *http.Request) (*http.Response, error) {
+	if isStateChanging(r.Method) && r.Header.Get("Origin") == "" && r.Header.Get("Authorization") == "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Origin", b.base)
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func (c *client) req(t *testing.T, method, path string, body any, wantStatus int) obj {

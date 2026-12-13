@@ -69,6 +69,16 @@ prompt() {
   printf -v "$var" '%s' "$value"
 }
 
+warn_plain_http() {
+  printf '\e[1;33mWARNING:\e[0m %s\n' "Plain HTTP without TLS." >&2
+  cat >&2 <<'EOF'
+  Logins, session cookies and the agent channel travel unencrypted. Agents run
+  the server's commands as root and refuse a plain-HTTP server unless enrolled
+  with --allow-insecure, which lets anyone on the network path run code on
+  them. Only use this on an isolated test network.
+EOF
+}
+
 gen_key() {
   head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
 }
@@ -91,7 +101,32 @@ if [[ ! -f "$ENV_FILE" ]]; then
   prompt POSTGRES_PASSWORD   "Postgres password" "$GENERATED_PG_PASS"
   prompt MINIO_ROOT_PASSWORD "MinIO password"    "$GENERATED_MINIO_PASS"
   prompt HTTP_PORT          "HTTP port" "80"
-  prompt RMM_COOKIE_SECURE  "Use secure cookies? (true for HTTPS, false for plain HTTP)" "false"
+
+  # HTTPS is the default: agents run the server's commands as root and
+  # refuse a plain-HTTP server unless explicitly told otherwise.
+  echo ""
+  echo "  HTTPS: put a certificate in deploy/tls/ (fullchain.pem, privkey.pem) and"
+  echo "  nginx serves HTTPS on 443 (see deploy/tls/README.md). Choose 'no' only if"
+  echo "  your own reverse proxy terminates TLS or for an isolated test network."
+  prompt USE_TLS "Serve HTTPS from this stack? (yes/no)" "yes"
+  if [[ "$USE_TLS" =~ ^[Yy] ]]; then
+    prompt HTTPS_PORT "HTTPS port" "443"
+    HTTPS_BIND=0.0.0.0
+    RMM_COOKIE_SECURE=true
+  else
+    HTTPS_PORT=8443
+    HTTPS_BIND=127.0.0.1
+    echo ""
+    prompt BEHIND_PROXY "Does your own reverse proxy serve this over HTTPS? (yes/no)" "yes"
+    if [[ "$BEHIND_PROXY" =~ ^[Yy] ]]; then
+      RMM_COOKIE_SECURE=true
+    else
+      warn_plain_http
+      prompt CONFIRM_PLAIN "Type 'plain-http' to continue without TLS" ""
+      [[ "$CONFIRM_PLAIN" == "plain-http" ]] || die "Aborted; re-run and choose HTTPS"
+      RMM_COOKIE_SECURE=false
+    fi
+  fi
 
   GENERATED_KEY=$(gen_key)
   echo ""
@@ -102,9 +137,12 @@ if [[ ! -f "$ENV_FILE" ]]; then
   {
     printf "POSTGRES_PASSWORD='%s'\n"    "${POSTGRES_PASSWORD}"
     printf "MINIO_ROOT_PASSWORD='%s'\n"  "${MINIO_ROOT_PASSWORD}"
+    printf "RMM_APP_DB_PASSWORD='%s'\n"  "$(gen_key)"
     printf "RMM_MASTER_KEY='%s'\n"       "${GENERATED_KEY}"
     printf "RMM_COOKIE_SECURE='%s'\n"    "${RMM_COOKIE_SECURE}"
     printf "HTTP_PORT='%s'\n"            "${HTTP_PORT}"
+    printf "HTTPS_PORT='%s'\n"           "${HTTPS_PORT}"
+    printf "HTTPS_BIND='%s'\n"           "${HTTPS_BIND}"
   } > "$ENV_FILE"
   ok ".env created"
   BUILD=true
@@ -154,6 +192,55 @@ done
 
 [[ ${#RMM_MASTER_KEY} -ne 64 ]] && \
   die "RMM_MASTER_KEY must be exactly 64 hex characters. Regenerate with: head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'"
+
+# ── TLS certificate ──────────────────────────────────────────────────────────
+#
+# nginx serves HTTPS when deploy/tls/ holds fullchain.pem + privkey.pem
+# (docker-compose.prod.yml mounts it). With 443 published (HTTPS_BIND set
+# by the first run) and no certificate yet, offer a self-signed one so the
+# dashboard works over HTTPS at once; agents need a real one to enroll.
+
+TLS_DIR="$(dirname "${BASH_SOURCE[0]}")/deploy/tls"
+mkdir -p "$TLS_DIR/acme"
+HAVE_CERT=false
+[[ -s "$TLS_DIR/fullchain.pem" && -s "$TLS_DIR/privkey.pem" ]] && HAVE_CERT=true
+TLS_PUBLISHED=false
+[[ "${HTTPS_BIND:-127.0.0.1}" != "127.0.0.1" ]] && TLS_PUBLISHED=true
+if ! $HAVE_CERT && $TLS_PUBLISHED; then
+  info "No TLS certificate in $TLS_DIR"
+  echo "  Agents only trust a certificate from a public CA (e.g. Let's Encrypt, see"
+  echo "  deploy/tls/README.md). A self-signed one makes the dashboard work over HTTPS"
+  echo "  now; replace it before enrolling devices."
+  prompt TLS_NAME "Host name for a self-signed certificate ('-' to skip)" "$(hostname -f 2>/dev/null || hostname)"
+  if [[ "$TLS_NAME" != "-" ]]; then
+    command -v openssl >/dev/null 2>&1 || die "openssl not found; install it or add a certificate to $TLS_DIR"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=${TLS_NAME}" \
+      -addext "subjectAltName=DNS:${TLS_NAME}" \
+      -keyout "$TLS_DIR/privkey.pem" -out "$TLS_DIR/fullchain.pem" 2>/dev/null \
+      || die "openssl could not create a self-signed certificate"
+    chmod 600 "$TLS_DIR/privkey.pem"
+    HAVE_CERT=true
+    ok "Self-signed certificate for ${TLS_NAME} in $TLS_DIR (replace it with a real one)"
+  else
+    info "HTTPS is configured but $TLS_DIR has no certificate: the stack serves plain HTTP"
+    info "and secure cookies are not sent over it, so logins fail until a certificate is added."
+  fi
+fi
+
+# ── database app-role password ───────────────────────────────────────────────
+#
+# The server logs in to Postgres as the restricted rmm_app role, not as the
+# owner, so row-level security binds every query it runs. The container
+# entrypoint gives rmm_app this password on each start; .env files from
+# before this existed get one here.
+
+if [[ -z "${RMM_APP_DB_PASSWORD:-}" ]]; then
+  RMM_APP_DB_PASSWORD=$(gen_key)
+  [[ -s "$ENV_FILE" && -n "$(tail -c1 "$ENV_FILE")" ]] && echo >> "$ENV_FILE"
+  printf "RMM_APP_DB_PASSWORD='%s'\n" "$RMM_APP_DB_PASSWORD" >> "$ENV_FILE"
+  export RMM_APP_DB_PASSWORD
+  ok "Generated the rmm_app database password (saved to $ENV_FILE)"
+fi
 
 # ── Windows code signing (Azure Key Vault) ───────────────────────────────────
 #
@@ -290,17 +377,29 @@ fi
 
 PORT="${HTTP_PORT:-80}"
 HOST=$(hostname -I | awk '{print $1}')
+if $HAVE_CERT && $TLS_PUBLISHED; then
+  SPORT="${HTTPS_PORT:-443}"
+  DASHBOARD_URL="https://${TLS_NAME:-$HOST}$([[ "$SPORT" == 443 ]] || echo ":$SPORT")"
+else
+  DASHBOARD_URL="http://${HOST}:${PORT}"
+fi
 
 echo ""
 docker compose -f "$COMPOSE_FILE" ps
 echo ""
-echo "  Dashboard    : http://${HOST}:${PORT}"
+echo "  Dashboard    : ${DASHBOARD_URL}"
 echo "  Agent install: create a token on the Enrollment page and run the install"
 echo "                 command it shows on the device (agents built by this deploy"
 echo "                 are registered automatically — see Agent Updates)."
 echo ""
-if [[ "${RMM_COOKIE_SECURE:-false}" != "true" ]]; then
-  echo "  Note: RMM_COOKIE_SECURE=false (plain HTTP). Put this behind TLS and set"
-  echo "        RMM_COOKIE_SECURE=true before exposing it to untrusted networks."
+if [[ "${RMM_COOKIE_SECURE:-true}" != "true" ]]; then
+  warn_plain_http
+  echo "  RMM_COOKIE_SECURE=false. Add a certificate (deploy/tls/README.md), set"
+  echo "  RMM_COOKIE_SECURE=true, HTTPS_BIND=0.0.0.0 and HTTPS_PORT=443 in $ENV_FILE,"
+  echo "  and re-run ./deploy.sh before exposing this to untrusted networks."
+  echo ""
+elif ! $TLS_PUBLISHED; then
+  echo "  TLS: not served by this stack (443 not published). Your own reverse proxy"
+  echo "       must serve it over HTTPS; agents refuse plain HTTP to a remote server."
   echo ""
 fi

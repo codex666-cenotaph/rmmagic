@@ -38,9 +38,14 @@ RMM_BOOTSTRAP_PASSWORD='choose-a-long-password' \
   --tenant "My MSP" --slug my-msp --email you@example.com
 ```
 
-Run the server (all roles in one process) and the dashboard:
+Run the server (all roles in one process) and the dashboard. The server
+logs in as the restricted `rmm_app` role, which row-level security binds;
+`provision-app-role` (run by the container entrypoint in production) uses
+the owner connection to let it log in with `RMM_APP_DB_PASSWORD`:
 
 ```sh
+export RMM_APP_DB_PASSWORD='rmm-app-dev-only'
+go -C server run ./cmd/rmmserver provision-app-role
 RMM_MASTER_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n') \
 RMM_COOKIE_SECURE=false \
   go -C server run ./cmd/rmmserver --roles=api,gateway,worker
@@ -55,6 +60,13 @@ go -C agent build -o rmmagent ./cmd/rmmagent
 sudo ./rmmagent enroll --server http://localhost:8080 --token rmme_...
 sudo ./rmmagent run        # use --state-dir for non-root development
 ```
+
+Plain `http://` works here only because the server is on a loopback host
+(`localhost`, `127.0.0.0/8`, `::1`). The agent runs the server's commands
+as root, so it refuses plain HTTP to any other host. Use `https://`, or on
+an isolated test network add `--allow-insecure` (or set
+`RMM_ALLOW_INSECURE=1`) to `enroll`. The opt-in is recorded in the
+identity, and the agent logs a warning on every start.
 
 For a real endpoint, `deploy/install-agent.sh` does this end to end —
 it builds/installs the binary, prompts for the server URL and token, and
@@ -84,6 +96,97 @@ for pilot sites, and an accepted beta becomes the release. Each
 installation follows one channel (`nightly`, `beta` or `stable`) with
 `deploy/install-auto-update.sh`. The current version is in `VERSION`.
 See `docs/RELEASING.md`.
+
+### HTTPS for the production stack
+
+`deploy.sh` asks whether the stack should serve HTTPS (the default), and
+then sets `RMM_COOKIE_SECURE=true`. nginx in the `web` container serves
+HTTPS on 443 once `deploy/tls/` holds `fullchain.pem` and `privkey.pem`.
+Port 80 then redirects to HTTPS and answers Let's Encrypt HTTP-01
+challenges. If no certificate is there yet, `deploy.sh` offers a
+self-signed one. Agents don't trust a self-signed certificate, so
+replace it before you enroll devices. See `deploy/tls/README.md` for
+certbot, your own certificate, or your own reverse proxy in front.
+Running without TLS has to be confirmed explicitly and prints a
+warning on every deploy. Local development (`make dev`,
+`docker-compose.yml`) stays on plain HTTP.
+
+Dashboard responses carry a Content-Security-Policy, `X-Frame-Options:
+DENY` (and `frame-ancestors 'none'`), `Referrer-Policy`,
+`X-Content-Type-Options` and, over TLS, `Strict-Transport-Security`
+(`web/nginx/security-headers.conf`).
+
+### Agents enrolled against a plain-HTTP server
+
+From this version on, agents refuse an `http://` server URL unless the
+host is loopback, at enrollment and at every start. Command frames are
+not signed end to end, so over plain HTTP anyone on the network path
+could run commands as root on the device. An existing agent whose
+`identity.json` (`/var/lib/rmmagent` or `%ProgramData%\rmmagent`) holds
+an `http://` `server_url` logs an error and stops. If it got there by
+auto-update, it rolls back to the previous binary so the device stays
+reachable. To fix it:
+
+- Serve the server over HTTPS (above), set `"server_url"` in
+  `identity.json` to the `https://` address, and restart the agent. You
+  can push this as a script from the dashboard while the agent still runs
+  the old version. Then update the agent again.
+- Isolated test networks only: add `"allow_insecure": true` to
+  `identity.json`, set `RMM_ALLOW_INSECURE=1` in the service environment,
+  or run `rmmagent run --allow-insecure`. The agent logs a warning on
+  every start.
+
+The installers (`install-agent.sh --allow-insecure`,
+`install-agent.ps1 -AllowInsecure`) apply the same rule before they
+download anything.
+
+### Database roles
+
+The server never runs as the database owner. It logs in as `rmm_app`, a
+role that is not a superuser, has no `BYPASSRLS`, owns no tables and can't
+switch to a role that does, so the row-level security policies bind every
+query it runs, even SQL that tries `RESET ROLE` or `SET ROLE`.
+
+| Variable | Used by | Role |
+|---|---|---|
+| `RMM_DATABASE_URL` | migrations, `fix-migration-history`, `provision-app-role`, `bootstrap` | owner (`rmm`) |
+| `RMM_APP_DB_PASSWORD` | the server, to the host and database of `RMM_DATABASE_URL` | `rmm_app` |
+| `RMM_APP_DATABASE_URL` (optional) | the server, instead of the two above | a login you manage, member of `rmm_app` |
+
+The container entrypoint runs the migrations and then
+`rmmserver provision-app-role`, which gives `rmm_app` `LOGIN` with
+`RMM_APP_DB_PASSWORD` (sent as a SCRAM verifier, never in clear text) and
+removes any attribute that bypasses RLS. It runs on every start, so it is
+idempotent. `deploy.sh` and `deploy/redeploy.sh` generate the password and
+store it when it is missing, so existing installations switch over on their
+next (auto-)update. Without it the server still starts the old way (owner
+connection plus `SET ROLE rmm_app`) and logs a warning. At startup the
+server checks its login, and refuses to start when that login is a
+superuser, has `BYPASSRLS` or can become the table owner (set `RMM_DEV=true`
+to only log this in development).
+
+The owner is still a superuser, because the Postgres image makes
+`POSTGRES_USER` one and the migrations need privileges a plain owner lacks:
+`CREATE ROLE rmm_app`, `CREATE EXTENSION`, and the SECURITY DEFINER
+`auth_lookup_*` functions, which run as their owner and must bypass RLS to
+find a row before the tenant is known (the tables `FORCE` RLS, so a plain
+owner would be bound by it too). Only the entrypoint's migration step, the
+provisioning step and `bootstrap` use it.
+
+Row-level security selects the tenant from `app.tenant_id`, a setting any
+SQL in a session can change. So the server also sets `app.tenant_sig`, an
+HMAC-SHA256 of the tenant ID, and `current_tenant_id()` ignores a tenant
+without a valid signature. The pre-login `auth_lookup_*` functions, which
+return password hashes and session and token rows, answer only in a
+transaction carrying a signed system marker (`Store.System`). SQL injected
+into a query can then neither switch tenants nor read those secrets. The
+key is derived from the app role's password, so there is nothing new to
+configure: `provision-app-role` stores it in `db_context_key`, a table
+`rmm_app` cannot read, and the server checks at startup that it signs with
+the stored key. Until a key is provisioned nothing is checked, and the
+server warns. New row-level security policies must call the function as
+`(SELECT current_tenant_id())`, so the check runs once per query and not
+once per row; an integration test enforces this.
 
 ### Upgrading from Postgres 16
 
@@ -189,6 +292,16 @@ automatic Let's Encrypt certificates.
 
 The proxy config is pushed automatically when servers, tenants or domains
 change, and running stacks are told their new addresses without a restart.
+
+**Keep customer environments off the dashboard's site.** Serve tenants
+from a different registrable domain than the RMM dashboard (e.g. the
+dashboard on `rmm.example-msp.com`, tenants on `*.example-hosting.net`),
+not from sibling sub-domains of it. Browsers treat sibling sub-domains as
+the same *site*, so script in a customer environment would get past
+`SameSite` cookie protection. The server refuses cookie-authenticated
+writes from any origin but the dashboard's own (and the session cookie is
+`__Host-` prefixed with secure cookies), but a separate site keeps that
+from being the only line of defence.
 
 See `docs/API.md` (CloudManager) for the API and security model, and
 `docs/SEGMENTATION.md` for VLANs, the host firewall and how the cluster

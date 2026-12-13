@@ -31,14 +31,23 @@ FROM nginx:alpine
 
 COPY --from=builder /web/dist /usr/share/nginx/html
 COPY web/nginx.conf /etc/nginx/conf.d/default.conf
+COPY web/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY web/nginx/acme.conf /etc/nginx/rmm/acme.conf
+# Picks plain HTTP or TLS at start, depending on whether a certificate is
+# mounted at /etc/nginx/tls (docker-compose.prod.yml: ./deploy/tls).
+COPY --chmod=0755 web/nginx/40-rmm-tls.sh /docker-entrypoint.d/40-rmm-tls.sh
+RUN mkdir -p /var/www/acme /etc/nginx/tls \
+ && echo "listen 80 default_server;" > /etc/nginx/rmm/listen.conf \
+ && : > /etc/nginx/rmm/redirect.conf
 # Agent install scripts, published at /install/ for one-command installs.
 COPY deploy/install-agent.sh deploy/install-agent.ps1 /usr/share/nginx/html/install/
 COPY deploy/install-collector.sh /usr/share/nginx/html/install/
 COPY --from=collector /out/ /usr/share/nginx/html/install/
 
-EXPOSE 80
+EXPOSE 80 443
 
 # 127.0.0.1, not localhost: in current alpine images localhost resolves to
 # ::1 first, but nginx.conf listens on IPv4 only, so the check would fail.
+# /nginx-health answers on port 80 with and without TLS (no redirect).
 HEALTHCHECK --interval=10s --timeout=3s \
-  CMD wget -qO- http://127.0.0.1/index.html || exit 1
+  CMD wget -qO- http://127.0.0.1/nginx-health || exit 1

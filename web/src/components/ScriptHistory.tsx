@@ -96,7 +96,7 @@ function metaChanges(v: api.ScriptVersion, cur: api.ScriptVersion): string[] {
 // ScriptHistoryDialog lists a script's versions and restores an earlier
 // one (saved as a new version).
 export function ScriptHistoryDialog({ script, onClose }: { script: api.Script; onClose: () => void }) {
-  const { can } = useAuth();
+  const { hasTenantWide } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["script-history", script.id], queryFn: () => api.getScriptHistory(script.id) });
   const [picked, setPicked] = useState<number | null>(null);
@@ -114,7 +114,7 @@ export function ScriptHistoryDialog({ script, onClose }: { script: api.Script; o
   const all = h ? [h.current, ...h.versions] : [];
   const sel = all.find((v) => v.version === picked) ?? h?.versions[0] ?? h?.current;
   const isCurrent = !!h && sel?.version === h.current.version;
-  const canRestore = can("scripts.manage") && !script.archived && !isCurrent;
+  const canRestore = hasTenantWide("scripts.manage") && !script.archived && !isCurrent;
 
   return (
     <Modal title={`Version history · ${script.name}`} onClose={onClose} resizable>
@@ -144,7 +144,7 @@ export function ScriptHistoryDialog({ script, onClose }: { script: api.Script; o
             })}
             <p className="muted script-history-note">
               The last {h.keep_versions} earlier version{h.keep_versions > 1 ? "s are" : " is"} kept
-              {can("tenant.manage") ? " (Settings › Scripts)." : "."}
+              {hasTenantWide("tenant.manage") ? " (Settings › Scripts)." : "."}
               {h.versions.length === 0 && " No earlier versions yet: they appear after the first edit."}
             </p>
           </div>

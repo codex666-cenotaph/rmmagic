@@ -53,7 +53,7 @@ func TestHardwareIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	appStore, err := openAppStore(ctx, dsn, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +73,9 @@ func TestHardwareIntegration(t *testing.T) {
 	do := func(method, path string, raw []byte, hdr map[string]string, want int) []byte {
 		t.Helper()
 		req, _ := http.NewRequest(method, ts.URL+path, bytes.NewReader(raw))
+		if len(raw) > 0 {
+			req.Header.Set("Content-Type", "application/json") // as rmmcollector sends
+		}
 		for k, v := range hdr {
 			req.Header.Set(k, v)
 		}

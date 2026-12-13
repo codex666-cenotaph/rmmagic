@@ -27,6 +27,10 @@
 #     --service-name NAME systemd unit name            (default: rmmagent)
 #     --run-user USER     user the service runs as     (default: root)
 #     --skip-enroll       binary/service only; device already enrolled
+#     --allow-insecure    accept a plain-http:// server URL on a remote host
+#                         (unencrypted; trusted test networks only). Without
+#                         it the URL must be https:// (http:// only to
+#                         localhost). Env: RMM_ALLOW_INSECURE=1
 #     --yes               assume "yes" for prompts; never go interactive
 #     -h, --help          show this help
 #
@@ -61,6 +65,7 @@ RUN_USER="${RMM_RUN_USER:-root}"
 WANT_SERVICE="ask"   # ask | yes | no
 SKIP_ENROLL=0
 ASSUME_YES=0
+case "${RMM_ALLOW_INSECURE:-}" in 1|true|TRUE|yes|YES|on|ON) ALLOW_INSECURE=1 ;; *) ALLOW_INSECURE=0 ;; esac
 
 # --- helpers ---------------------------------------------------------------
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -136,6 +141,7 @@ while [[ $# -gt 0 ]]; do
     --service-name) SERVICE_NAME="$2"; shift 2 ;;
     --run-user)     RUN_USER="$2"; shift 2 ;;
     --skip-enroll)  SKIP_ENROLL=1; shift ;;
+    --allow-insecure) ALLOW_INSECURE=1; shift ;;
     --yes|-y)       ASSUME_YES=1; shift ;;
     -h|--help)
       if [[ -n "$SELF" ]]; then sed -n '2,/^$/p' "$SELF" | sed 's/^# \{0,1\}//'
@@ -199,6 +205,34 @@ download_agent() {
   fi
 }
 
+# check_server URL -> dies unless URL is https://, http:// to a loopback
+# host, or plain http with --allow-insecure (warned). Same rule as the
+# agent itself, checked here before anything is downloaded over it.
+check_server() {
+  local url="$1" rest host
+  case "$url" in
+    https://*|HTTPS://*) return 0 ;;
+    http://*|HTTP://*) ;;
+    *) die "server URL must start with https:// (got: $url)" ;;
+  esac
+  rest="${url#*://}"; rest="${rest%%/*}"; rest="${rest##*@}"
+  if [[ "$rest" == \[* ]]; then host="${rest%%]*}"; host="${host#[}"
+  else host="${rest%%:*}"; fi
+  host="$(printf '%s' "$host" | tr 'A-Z' 'a-z')"
+  if [[ "$host" == localhost || "$host" == ::1 || "$host" =~ ^127\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    return 0
+  fi
+  if [[ "$ALLOW_INSECURE" == 1 ]]; then
+    warn "INSECURE: plain-HTTP server $url allowed by --allow-insecure. The agent runs this"
+    warn "server's commands as root; over http anyone on the network path can run code on"
+    warn "this device. Use https:// outside of isolated test networks."
+    return 0
+  fi
+  die "refusing plain-HTTP server URL $url: the agent runs the server's commands as root, so a
+       remote server must be reached over https://. Use the server's https:// address, or, on a
+       trusted test network only, add --allow-insecure (or RMM_ALLOW_INSECURE=1)."
+}
+
 in_checkout() { [[ -n "$REPO_ROOT" && -f "$REPO_ROOT/agent/go.mod" ]]; }
 
 if [[ -n "$PREBUILT_BIN" ]]; then
@@ -210,6 +244,7 @@ elif [[ "$FORCE_BUILD" == 0 ]]; then
   [[ -n "$SERVER" ]] || SERVER="$(ask "Server base URL (e.g. https://rmm.example.com)")"
   BIN_DONE=0
   if [[ -n "$SERVER" ]]; then
+    check_server "$SERVER"
     tmpdl="$(mktemp)"
     if download_agent "$tmpdl"; then
       install -D -m 0755 "$tmpdl" "$INSTALLED_BIN"
@@ -263,6 +298,7 @@ fi
 if [[ "$SKIP_ENROLL" == 0 ]]; then
   [[ -n "$SERVER" ]] || SERVER="$(ask "Server base URL (e.g. https://rmm.example.com)")"
   [[ -n "$SERVER" ]] || die "server URL is required to enroll (pass --server or set RMM_SERVER)"
+  check_server "$SERVER"
 
   if [[ -z "$TOKEN" ]]; then
     if [[ "$ASSUME_YES" == 1 || ! -t 0 ]]; then
@@ -276,7 +312,9 @@ if [[ "$SKIP_ENROLL" == 0 ]]; then
 
   log "Enrolling with $SERVER (state-dir $STATE_DIR)"
   install -d -m 0700 "$STATE_DIR"
-  "$INSTALLED_BIN" enroll --server "$SERVER" --token "$TOKEN" --state-dir "$STATE_DIR"
+  insecure_flag=()
+  [[ "$ALLOW_INSECURE" == 1 ]] && insecure_flag=(--allow-insecure)
+  "$INSTALLED_BIN" enroll --server "$SERVER" --token "$TOKEN" --state-dir "$STATE_DIR" ${insecure_flag[@]+"${insecure_flag[@]}"}
   log "Enrolled ✅"
 fi
 

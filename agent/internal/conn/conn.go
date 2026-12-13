@@ -46,8 +46,18 @@ const (
 	backoffMax    = 5 * time.Minute
 )
 
-// Enroll performs first-time enrollment and persists the identity.
-func Enroll(ctx context.Context, serverURL, token, stateDir string) error {
+// Enroll performs first-time enrollment and persists the identity. The
+// server URL must be https://, or http:// to a loopback host; allowInsecure
+// also accepts plain HTTP to a remote host (logged loudly, and recorded in
+// the identity so `run` keeps working).
+func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecure bool) error {
+	serverURL, insecure, err := CheckServerURL(serverURL, allowInsecure)
+	if err != nil {
+		return err
+	}
+	if insecure {
+		slog.Warn(InsecureWarning, "server", serverURL)
+	}
 	if identity.Exists(stateDir) {
 		return fmt.Errorf("identity already exists in %s (remove it to re-enroll)", stateDir)
 	}
@@ -66,12 +76,12 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string) error {
 		"pubkey":        base64.StdEncoding.EncodeToString(pub),
 	})
 	req, err := http.NewRequestWithContext(ctx, "POST",
-		strings.TrimRight(serverURL, "/")+"/agent/v1/enroll", bytes.NewReader(body))
+		serverURL+"/agent/v1/enroll", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := NewHTTPClient(30*time.Second, allowInsecure).Do(req)
 	if err != nil {
 		return fmt.Errorf("enrollment request failed: %w", err)
 	}
@@ -89,8 +99,9 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string) error {
 
 	return identity.Save(stateDir, &identity.Identity{
 		DeviceID:      out.DeviceID,
-		ServerURL:     strings.TrimRight(serverURL, "/"),
+		ServerURL:     serverURL,
 		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv),
+		AllowInsecure: insecure,
 	})
 }
 
@@ -124,9 +135,32 @@ type Agent struct {
 	// command finishes, not the one it arrived on.
 	liveMu sync.Mutex
 	live   *websocket.Conn
+
+	// allowInsecure permits a plain-HTTP ServerURL on a remote host
+	// (identity opt-in or RMM_ALLOW_INSECURE); checked again at every
+	// connect.
+	allowInsecure bool
 }
 
+// NewAgent builds the connection manager for an enrolled identity. It
+// refuses an identity whose server URL is plain HTTP to a remote host
+// unless the identity or the environment opts in (see CheckServerURL);
+// the error wraps ErrInsecureServerURL and says how to fix it.
 func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journal, stateDir string) (*Agent, error) {
+	allowInsecure := id.AllowInsecure || InsecureAllowedByEnv()
+	if _, insecure, err := CheckServerURL(id.ServerURL, allowInsecure); err != nil {
+		if errors.Is(err, ErrInsecureServerURL) {
+			return nil, fmt.Errorf("%w: identity in %s points at %s. This agent version only connects to "+
+				"a remote server over TLS. Fix: set \"server_url\" in %s to the server's https:// "+
+				"address and restart the agent. Trusted test networks only: opt in instead with "+
+				"\"allow_insecure\": true in that file, %s=1 in the service environment, or "+
+				"`rmmagent run --allow-insecure`", ErrInsecureServerURL, stateDir, id.ServerURL,
+				identity.Path(stateDir), AllowInsecureEnv)
+		}
+		return nil, err
+	} else if insecure {
+		log.Warn(InsecureWarning, "server", id.ServerURL)
+	}
 	key, err := id.PrivateKey()
 	if err != nil {
 		return nil, err
@@ -136,7 +170,8 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 		log.Warn("command result outbox unreadable; starting empty", "error", err)
 	}
 	return &Agent{ID: id, Key: key, Log: log, Journal: journal, Outbox: outbox, StateDir: stateDir,
-		HTTP:              &http.Client{Timeout: 30 * time.Second},
+		allowInsecure:     allowInsecure,
+		HTTP:              NewHTTPClient(30*time.Second, allowInsecure),
 		Restart:           func() { os.Exit(0) },
 		Discovery:         discovery.NewEngine(log, stateDir),
 		DiscoveryInterval: DefaultDiscoveryInterval,
@@ -177,16 +212,30 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) wsURL() string {
-	u := a.ID.ServerURL
-	u = strings.Replace(u, "https://", "wss://", 1)
-	u = strings.Replace(u, "http://", "ws://", 1)
-	return u + "/agent/v1/connect"
+// wsURL is the gateway WebSocket URL. It re-applies the server URL rule,
+// so a plain-HTTP remote server is never dialled without the opt-in even
+// if the identity changed after NewAgent.
+func (a *Agent) wsURL() (string, error) {
+	u, _, err := CheckServerURL(a.ID.ServerURL, a.allowInsecure)
+	if err != nil {
+		return "", err
+	}
+	scheme, rest, _ := strings.Cut(u, "://")
+	if strings.EqualFold(scheme, "https") {
+		return "wss://" + rest + "/agent/v1/connect", nil
+	}
+	return "ws://" + rest + "/agent/v1/connect", nil
 }
 
 func (a *Agent) connectAndServe(ctx context.Context) error {
+	target, err := a.wsURL()
+	if err != nil {
+		return err
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, a.wsURL(), nil)
+	ws, _, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
+		HTTPClient: NewHTTPClient(0, a.allowInsecure),
+	})
 	cancel()
 	if err != nil {
 		return err
@@ -648,7 +697,7 @@ func (a *Agent) handleUpdateOffer(ctx context.Context, ws *websocket.Conn, offer
 				devicesig.SignRequest(a.Key, ts, []byte(offer.Url))),
 		}
 	}
-	data, err := update.Download(dlCtx, &http.Client{Timeout: 15 * time.Minute}, downloadURL, headers)
+	data, err := update.Download(dlCtx, NewHTTPClient(15*time.Minute, a.allowInsecure), downloadURL, headers)
 	if err != nil {
 		a.sendUpdateStatus(ctx, ws, offer.Version, rmmpb.UpdatePhase_UPDATE_PHASE_FAILED,
 			"download failed: "+err.Error())

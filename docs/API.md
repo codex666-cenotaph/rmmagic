@@ -1,8 +1,19 @@
 # API v1
 
 Base path `/api/v1`. All bodies JSON. Errors: `{"error": "message"}` with
-4xx/5xx status. Browser auth via `rmm_session` HttpOnly cookie; API
+4xx/5xx status. Browser auth via HttpOnly session cookie (`__Host-rmm_session` with
+`RMM_COOKIE_SECURE=true`, `rmm_session` on plain-http setups); API
 clients via `Authorization: Bearer rmm_<token>`.
+
+Request bodies must be sent as `Content-Type: application/json` (charset
+parameter allowed); anything else is 415. Cookie-authenticated POST, PUT,
+PATCH and DELETE requests, `/auth/login` included, must come from the
+dashboard's own origin: the browser's `Sec-Fetch-Site: same-origin`, or
+an `Origin` equal to the origin the request was sent to (from
+`X-Forwarded-Proto`/`X-Forwarded-Host` behind the bundled nginx, else
+`Host`) or listed in `RMM_PUBLIC_URL` (comma-separated). Others get 403
+`cross-origin request refused`. Bearer-token, agent and collector requests
+are not affected.
 
 ## Auth
 
@@ -119,6 +130,8 @@ services were reported (e.g. macOS, whose agent doesn't collect services).
 
 Install command to display with a new token:
 `rmmagent enroll --server https://<host> --token <token> && rmmagent run`
+(the agent refuses `http://` except to a loopback host or with
+`--allow-insecure` / `RMM_ALLOW_INSECURE=1`)
 
 ## Hardware monitoring (collectors and BMCs)
 

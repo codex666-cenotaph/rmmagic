@@ -22,6 +22,10 @@ type Identity struct {
 	// (ed25519.PrivateKey raw bytes).
 	PrivateKeyB64 string `json:"private_key"`
 	Revoked       bool   `json:"revoked,omitempty"`
+	// AllowInsecure lets the agent use a plain-HTTP ServerURL on a remote
+	// host. Set at enrollment by --allow-insecure; an administrator can
+	// also add it by hand. Unencrypted: for isolated test networks only.
+	AllowInsecure bool `json:"allow_insecure,omitempty"`
 }
 
 func (id *Identity) PrivateKey() (ed25519.PrivateKey, error) {
@@ -64,6 +68,9 @@ func Load(stateDir string) (*Identity, error) {
 	}
 	return &id, nil
 }
+
+// Path is the identity file in stateDir.
+func Path(stateDir string) string { return filepath.Join(stateDir, fileName) }
 
 func Exists(stateDir string) bool {
 	_, err := os.Stat(filepath.Join(stateDir, fileName))

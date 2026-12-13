@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -31,6 +32,26 @@ func toChannelJSON(c store.NotificationChannel) channelJSON {
 	return channelJSON{ID: c.ID, Name: c.Name, Type: c.Type, Config: cfg, CreatedAt: c.CreatedAt}
 }
 
+// redactWebhookConfig replaces a webhook URL by its scheme and host.
+func redactWebhookConfig(cfg json.RawMessage) json.RawMessage {
+	var m map[string]any
+	if err := json.Unmarshal(cfg, &m); err != nil {
+		return json.RawMessage("{}")
+	}
+	if raw, ok := m["url"].(string); ok {
+		redacted := ""
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			redacted = u.Scheme + "://" + u.Host + "/…"
+		}
+		m["url"] = redacted
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return b
+}
+
 func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
@@ -44,14 +65,25 @@ func (s *Server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	// Only people who may edit channels see a webhook's full URL: its path
+	// or query often carries the receiver's token (chat-app incoming
+	// webhooks work that way), and channels serve every customer.
+	full := p.HasTenantWide(auth.PermPoliciesManage)
 	out := make([]channelJSON, 0, len(channels))
 	for _, c := range channels {
-		out = append(out, toChannelJSON(c))
+		cj := toChannelJSON(c)
+		if !full && c.Type == "webhook" {
+			cj.Config = redactWebhookConfig(cj.Config)
+		}
+		out = append(out, cj)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"channels": out})
 }
 
 func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermPoliciesManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req struct {
@@ -127,6 +159,9 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermPoliciesManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -203,6 +238,9 @@ func (s *Server) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermPoliciesManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")

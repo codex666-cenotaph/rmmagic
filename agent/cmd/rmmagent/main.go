@@ -1,9 +1,10 @@
 // rmmagent is the endpoint agent. Subcommands:
 //
-//	enroll --server URL --token TOKEN [--state-dir DIR]
+//	enroll --server URL --token TOKEN [--state-dir DIR] [--allow-insecure]
 //	    one-time enrollment: generates the device keypair locally and
-//	    registers with the platform
-//	run [--state-dir DIR] [--discovery-interval 6h]
+//	    registers with the platform. URL must be https:// (http:// only to
+//	    localhost, or with --allow-insecure / RMM_ALLOW_INSECURE=1)
+//	run [--state-dir DIR] [--discovery-interval 6h] [--allow-insecure]
 //	    connect and serve (systemd entrypoint)
 //	discover [--state-dir DIR]
 //	    run software discovery once and print the result (diagnostics)
@@ -26,6 +27,7 @@ import (
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/platform"
+	"github.com/codex666-cenotaph/rmmagic/agent/internal/update"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/winsvc"
 	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
@@ -53,12 +55,14 @@ func main() {
 		server := fs.String("server", "", "server base URL, e.g. https://rmm.example.com")
 		token := fs.String("token", "", "enrollment token (rmme_...)")
 		stateDir := fs.String("state-dir", defaultStateDir, "directory for the device identity")
+		allowInsecure := fs.Bool("allow-insecure", false, insecureFlagHelp)
 		_ = fs.Parse(os.Args[2:])
 		if *server == "" || *token == "" {
 			fmt.Fprintln(os.Stderr, "enroll requires --server and --token")
 			os.Exit(2)
 		}
-		if err := conn.Enroll(context.Background(), *server, *token, *stateDir); err != nil {
+		if err := conn.Enroll(context.Background(), *server, *token, *stateDir,
+			*allowInsecure || conn.InsecureAllowedByEnv()); err != nil {
 			log.Error("enrollment failed", "error", err)
 			os.Exit(1)
 		}
@@ -72,6 +76,7 @@ func main() {
 		stateDir := fs.String("state-dir", defaultStateDir, "directory with the device identity")
 		discoveryInterval := fs.Duration("discovery-interval", conn.DefaultDiscoveryInterval,
 			"how often to re-detect installed software (Docker, Kubernetes, ...); the server may override")
+		allowInsecure := fs.Bool("allow-insecure", false, insecureFlagHelp)
 		_ = fs.Parse(os.Args[2:])
 
 		id, err := identity.Load(*stateDir)
@@ -88,9 +93,15 @@ func main() {
 			log.Error("cannot load command journal", "error", err)
 			os.Exit(1)
 		}
+		if *allowInsecure {
+			id.AllowInsecure = true // this run only; not saved
+		}
 		agent, err := conn.NewAgent(id, log, journal, *stateDir)
 		if err != nil {
 			log.Error("invalid identity", "error", err)
+			if errors.Is(err, conn.ErrInsecureServerURL) {
+				rollbackRefusedUpdate(log, *stateDir)
+			}
 			os.Exit(1)
 		}
 
@@ -161,6 +172,30 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+}
+
+const insecureFlagHelp = "allow a plain-HTTP server URL on a remote host (unencrypted, " +
+	"unauthenticated: trusted test networks only); also RMM_ALLOW_INSECURE=1"
+
+// rollbackRefusedUpdate handles an agent that auto-updated into this
+// version while enrolled against a plain-HTTP server: the new binary
+// refuses to start, and the update watchdog (armed only once running)
+// would never fire, leaving the device unmanageable. Put the previous
+// binary back so the device stays reachable and the operator can re-point
+// it to https:// (or opt in) and update again.
+func rollbackRefusedUpdate(log *slog.Logger, stateDir string) {
+	m, pending := update.PendingMarker(stateDir)
+	if !pending {
+		return
+	}
+	log.Warn("this update refuses the plain-HTTP server URL; rolling back to the previous binary",
+		"version", m.Version)
+	if err := update.Rollback(stateDir); err != nil {
+		log.Error("rollback failed", "error", err)
+		return
+	}
+	// Exit 0: the service manager restarts the restored binary.
+	os.Exit(0)
 }
 
 func usage() {

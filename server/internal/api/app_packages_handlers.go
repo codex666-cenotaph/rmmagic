@@ -329,6 +329,9 @@ func (s *Server) handleGetAppPackage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateAppPackage(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req appPackageReq
@@ -373,6 +376,9 @@ func (s *Server) handleCreateAppPackage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUpdateAppPackage(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -426,6 +432,9 @@ func (s *Server) handleUpdateAppPackage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleArchiveAppPackage(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
