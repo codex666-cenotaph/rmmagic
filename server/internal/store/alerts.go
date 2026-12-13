@@ -54,12 +54,33 @@ func scanAlert(row pgx.Row) (Alert, error) {
 	return a, err
 }
 
+// AlertScope restricts ListAlerts to alerts on devices in the given
+// customers or sites. A nil *AlertScope means no restriction (tenant-wide
+// caller); a non-nil scope with both lists empty matches nothing.
+type AlertScope struct {
+	CustomerIDs []uuid.UUID
+	SiteIDs     []uuid.UUID
+}
+
 // ListAlerts returns alerts newest first. status filters to
 // firing/resolved; empty means both. deviceID nil means all devices.
-func ListAlerts(ctx context.Context, tx pgx.Tx, status string, deviceID *uuid.UUID, limit int) ([]Alert, error) {
+// scope, when non-nil, is applied in SQL before LIMIT so scoped callers
+// still get up to limit visible rows.
+func ListAlerts(ctx context.Context, tx pgx.Tx, status string, deviceID *uuid.UUID, scope *AlertScope, limit int) ([]Alert, error) {
 	q := alertSelect
 	var args []any
 	var conds []string
+	if scope != nil {
+		customers, sites := scope.CustomerIDs, scope.SiteIDs
+		if customers == nil {
+			customers = []uuid.UUID{}
+		}
+		if sites == nil {
+			sites = []uuid.UUID{}
+		}
+		args = append(args, customers, sites)
+		conds = append(conds, fmt.Sprintf("(s.customer_id = ANY($%d) OR d.site_id = ANY($%d))", len(args)-1, len(args)))
+	}
 	if status != "" {
 		args = append(args, status)
 		conds = append(conds, fmt.Sprintf("a.status = $%d", len(args)))
