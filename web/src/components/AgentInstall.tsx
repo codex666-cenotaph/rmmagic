@@ -14,6 +14,22 @@ function agentFile(os: Platform, arch: string) {
   return `rmmagent-${os}-${arch}${os === "windows" ? ".exe" : ""}`;
 }
 
+/**
+ * Agents only talk to a remote server over https:// (plain http only to a
+ * loopback host, or with --allow-insecure), so a command built from a
+ * plain-HTTP dashboard address would be refused on the device.
+ */
+export function insecureOrigin(origin: string) {
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "http:") return false;
+    const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return !(h === "localhost" || h === "::1" || /^127\.\d+\.\d+\.\d+$/.test(h));
+  } catch {
+    return false;
+  }
+}
+
 export function installCommand(os: Platform, origin: string, token: string) {
   if (os === "linux") {
     return (
@@ -106,6 +122,16 @@ export function AgentInstall({ token, platform }: { token?: string; platform?: P
           ) : (
             <>Ask an administrator to register one under Agent Updates.</>
           )}
+        </div>
+      )}
+
+      {insecureOrigin(origin) && (
+        <div className="warning">
+          This dashboard is open over plain HTTP. Agents refuse a plain-HTTP server, so the
+          command below fails on the device. Serve the dashboard over HTTPS (see{" "}
+          <code>deploy/tls/README.md</code>) and copy the command from the https:// address.
+          On an isolated test network only, add <code>--allow-insecure</code> (Linux) or{" "}
+          <code>-AllowInsecure</code> (Windows).
         </div>
       )}
 

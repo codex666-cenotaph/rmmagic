@@ -119,6 +119,8 @@ services were reported (e.g. macOS, whose agent doesn't collect services).
 
 Install command to display with a new token:
 `rmmagent enroll --server https://<host> --token <token> && rmmagent run`
+(the agent refuses `http://` except to a loopback host or with
+`--allow-insecure` / `RMM_ALLOW_INSECURE=1`)
 
 ## Hardware monitoring (collectors and BMCs)
 

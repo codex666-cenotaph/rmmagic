@@ -23,6 +23,9 @@ agent/packaging/.staging/
 collector/packaging/.staging/
 .dev-releases/
 deploy/acme-dns/config.cfg
+# TLS certificate and key for the web container (see deploy/tls/README.md).
+deploy/tls/*
+!deploy/tls/README.md
 deploy/.deployed-version
 
 # Written by scripts/changelog.sh before the server image is built.

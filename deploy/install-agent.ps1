@@ -39,6 +39,11 @@
 .PARAMETER Yes
     Assume yes for all interactive prompts.
 
+.PARAMETER AllowInsecure
+    Accept a plain-http:// server URL on a remote host (unencrypted and
+    unauthenticated: trusted test networks only). Without it the URL must be
+    https:// (http:// only to localhost). Also RMM_ALLOW_INSECURE=1.
+
 .EXAMPLE
     # Fully automated deployment (token from environment):
     $env:RMM_ENROLL_TOKEN = "rmme_abc123"
@@ -60,7 +65,8 @@ param(
     [switch]$SkipEnroll,
     [switch]$Service,
     [switch]$NoService,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$AllowInsecure
 )
 
 Set-StrictMode -Version Latest
@@ -69,6 +75,30 @@ $ErrorActionPreference = 'Stop'
 function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Ok([string]$msg)   { Write-Host "    $msg" -ForegroundColor Green }
 function Write-Warn([string]$msg) { Write-Host "    WARNING: $msg" -ForegroundColor Yellow }
+
+if ($env:RMM_ALLOW_INSECURE -match '^(1|true|yes|on)$') { $AllowInsecure = [switch]$true }
+
+# Same rule as the agent: https://, http:// only to a loopback host, or plain
+# http with -AllowInsecure (warned). Checked before anything is downloaded.
+function Assert-ServerUrl([string]$url) {
+    $uri = $null
+    if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or
+        ($uri.Scheme -ne 'https' -and $uri.Scheme -ne 'http')) {
+        Write-Error "Server URL must start with https:// (got: $url)"
+        exit 1
+    }
+    if ($uri.Scheme -eq 'https' -or $uri.IsLoopback) { return }
+    if ($AllowInsecure) {
+        Write-Warn ("INSECURE: plain-HTTP server $url allowed by -AllowInsecure. The agent runs this " +
+            "server's commands as SYSTEM; over http anyone on the network path can run code on this " +
+            "device. Use https:// outside of isolated test networks.")
+        return
+    }
+    Write-Error ("Refusing plain-HTTP server URL ${url}: the agent runs the server's commands as " +
+        "SYSTEM, so a remote server must be reached over https://. Use the server's https:// " +
+        "address, or, on a trusted test network only, add -AllowInsecure (or RMM_ALLOW_INSECURE=1).")
+    exit 1
+}
 
 function Confirm-Step([string]$prompt) {
     if ($Yes -or $Service) { return $true }
@@ -95,6 +125,7 @@ if ($Bin) {
         Write-Error "Provide -Server or set RMM_SERVER to download the binary."
         exit 1
     }
+    Assert-ServerUrl $Server
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
     $downloadUrl = $Server.TrimEnd('/') + "/releases/latest/rmmagent-windows-$arch.exe"
     $tmpBin = Join-Path $env:TEMP 'rmmagent.exe'
@@ -147,8 +178,11 @@ if (-not $SkipEnroll) {
     if (-not $Token) {
         $Token = Read-Host "Enrollment token (rmme_...)"
     }
+    Assert-ServerUrl $Server
 
-    & $agentExe enroll --server $Server --token $Token --state-dir $StateDir
+    $enrollArgs = @('enroll', '--server', $Server, '--token', $Token, '--state-dir', $StateDir)
+    if ($AllowInsecure) { $enrollArgs += '--allow-insecure' }
+    & $agentExe @enrollArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Enrollment failed (exit $LASTEXITCODE)"
         exit 1

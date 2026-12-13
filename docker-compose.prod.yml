@@ -87,8 +87,23 @@ services:
   web:
     image: ghcr.io/codex666-cenotaph/rmmagic/web:${IMAGE_TAG:-latest}
     restart: unless-stopped
+    # TLS: put fullchain.pem + privkey.pem in deploy/tls/ (deploy.sh offers
+    # a self-signed one to start with) and nginx serves HTTPS on 443, with
+    # port 80 redirecting and answering ACME challenges from deploy/tls/acme.
+    # Without a certificate it serves plain HTTP on 80, which agents refuse
+    # unless enrolled with --allow-insecure. See deploy/tls/README.md.
     ports:
       - "${HTTP_PORT:-80}:80"
+      # deploy.sh sets HTTPS_BIND=0.0.0.0 and HTTPS_PORT=443 when TLS is
+      # chosen. The defaults keep 443 unpublished (loopback, port 8443) so
+      # an existing install whose own reverse proxy holds 443 still starts.
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+    environment:
+      # Public HTTPS port, for the port-80 redirect.
+      RMM_HTTPS_PORT: ${HTTPS_PORT:-8443}
+    volumes:
+      - ./deploy/tls:/etc/nginx/tls:ro
+      - ./deploy/tls/acme:/var/www/acme:ro
     depends_on:
       server:
         condition: service_healthy

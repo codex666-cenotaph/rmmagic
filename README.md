@@ -56,6 +56,13 @@ sudo ./rmmagent enroll --server http://localhost:8080 --token rmme_...
 sudo ./rmmagent run        # use --state-dir for non-root development
 ```
 
+Plain `http://` works here only because the server is on a loopback host
+(`localhost`, `127.0.0.0/8`, `::1`). The agent runs the server's commands
+as root, so it refuses plain HTTP to any other host. Use `https://`, or on
+an isolated test network add `--allow-insecure` (or set
+`RMM_ALLOW_INSECURE=1`) to `enroll`. The opt-in is recorded in the
+identity, and the agent logs a warning on every start.
+
 For a real endpoint, `deploy/install-agent.sh` does this end to end —
 it builds/installs the binary, prompts for the server URL and token, and
 optionally installs a systemd unit so the agent runs at boot:
@@ -84,6 +91,49 @@ for pilot sites, and an accepted beta becomes the release. Each
 installation follows one channel (`nightly`, `beta` or `stable`) with
 `deploy/install-auto-update.sh`. The current version is in `VERSION`.
 See `docs/RELEASING.md`.
+
+### HTTPS for the production stack
+
+`deploy.sh` asks whether the stack should serve HTTPS (the default), and
+then sets `RMM_COOKIE_SECURE=true`. nginx in the `web` container serves
+HTTPS on 443 once `deploy/tls/` holds `fullchain.pem` and `privkey.pem`.
+Port 80 then redirects to HTTPS and answers Let's Encrypt HTTP-01
+challenges. If no certificate is there yet, `deploy.sh` offers a
+self-signed one. Agents don't trust a self-signed certificate, so
+replace it before you enroll devices. See `deploy/tls/README.md` for
+certbot, your own certificate, or your own reverse proxy in front.
+Running without TLS has to be confirmed explicitly and prints a
+warning on every deploy. Local development (`make dev`,
+`docker-compose.yml`) stays on plain HTTP.
+
+Dashboard responses carry a Content-Security-Policy, `X-Frame-Options:
+DENY` (and `frame-ancestors 'none'`), `Referrer-Policy`,
+`X-Content-Type-Options` and, over TLS, `Strict-Transport-Security`
+(`web/nginx/security-headers.conf`).
+
+### Agents enrolled against a plain-HTTP server
+
+From this version on, agents refuse an `http://` server URL unless the
+host is loopback, at enrollment and at every start. Command frames are
+not signed end to end, so over plain HTTP anyone on the network path
+could run commands as root on the device. An existing agent whose
+`identity.json` (`/var/lib/rmmagent` or `%ProgramData%\rmmagent`) holds
+an `http://` `server_url` logs an error and stops. If it got there by
+auto-update, it rolls back to the previous binary so the device stays
+reachable. To fix it:
+
+- Serve the server over HTTPS (above), set `"server_url"` in
+  `identity.json` to the `https://` address, and restart the agent. You
+  can push this as a script from the dashboard while the agent still runs
+  the old version. Then update the agent again.
+- Isolated test networks only: add `"allow_insecure": true` to
+  `identity.json`, set `RMM_ALLOW_INSECURE=1` in the service environment,
+  or run `rmmagent run --allow-insecure`. The agent logs a warning on
+  every start.
+
+The installers (`install-agent.sh --allow-insecure`,
+`install-agent.ps1 -AllowInsecure`) apply the same rule before they
+download anything.
 
 ### Upgrading from Postgres 16
 
