@@ -33,7 +33,7 @@ command -v go >/dev/null || die "go toolchain not found in PATH"
 [[ "$BIN_ONLY" == 1 ]] || command -v nfpm >/dev/null || die "nfpm not found (or pass --bin-only)"
 
 if [[ -z "${VERSION:-}" ]]; then
-  raw="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+  raw="$(git -C "$REPO_ROOT" describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)"
   raw="${raw#v}"
   if [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]]; then VERSION="$raw"; else VERSION="0.0.0-$raw"; fi
 fi

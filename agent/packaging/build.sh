@@ -51,7 +51,7 @@ fi
 # "v" stripped. nfpm wants semver, so synthesize one for untagged builds
 # (e.g. "abc1234-dirty" -> "0.0.0-abc1234-dirty", a valid semver prerelease).
 if [[ -z "${VERSION:-}" ]]; then
-  raw="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+  raw="$(git -C "$REPO_ROOT" describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)"
   raw="${raw#v}"
   # Keep proper "X.Y[.Z]…" tags verbatim; turn anything else (bare commit,
   # "abc123-dirty") into a valid semver prerelease so nfpm accepts it.
