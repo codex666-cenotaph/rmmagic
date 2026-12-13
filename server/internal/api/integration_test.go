@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 	"google.golang.org/protobuf/proto"
@@ -175,6 +176,7 @@ func TestAPIIntegration(t *testing.T) {
 	techClient.post(t, "/api/v1/users", obj{"email": "x@alpha.test", "password": "irrelevant-pass-1"}, 403)
 	// Technician lacks org.manage entirely → coarse middleware 403.
 	techClient.post(t, "/api/v1/customers", obj{"name": "Nope"}, 403)
+	testAlertScoping(t, ctx, priv, tenantA, alpha, techClient, siteID, other["id"].(string))
 
 	// --- API tokens ---
 	tok := alpha.post(t, "/api/v1/api-tokens",
@@ -263,6 +265,83 @@ func TestAPIIntegration(t *testing.T) {
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+}
+
+// testAlertScoping guards alert visibility for scoped principals: a
+// customer-scoped technician must neither list, read nor ack an alert on
+// another customer's device, while still seeing its own customer's.
+func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tenantID uuid.UUID,
+	alpha, tech *client, ownSiteID, otherCustID string) {
+	t.Helper()
+	otherSite := alpha.post(t, "/api/v1/customers/"+otherCustID+"/sites", obj{"name": "Other HQ"}, 201)
+	otherSiteID := otherSite["id"].(string)
+
+	var ownAlert, otherAlert string
+	var deviceIDs []string
+	if err := priv.System(ctx, func(tx pgx.Tx) error {
+		insert := func(siteID, hostname string, age time.Duration) (string, error) {
+			var devID, alertID string
+			if err := tx.QueryRow(ctx, `INSERT INTO devices (tenant_id, site_id, hostname, os, arch)
+				VALUES ($1, $2, $3, 'linux', 'amd64') RETURNING id::text`, tenantID, siteID, hostname).Scan(&devID); err != nil {
+				return "", err
+			}
+			deviceIDs = append(deviceIDs, devID)
+			err := tx.QueryRow(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, dedup_key, message, fired_at)
+				VALUES ($1, $2::uuid, 'offline', $2::uuid::text || ':offline', $3, $4) RETURNING id::text`,
+				tenantID, devID, hostname+" is offline", time.Now().Add(-age)).Scan(&alertID)
+			return alertID, err
+		}
+		var err error
+		if ownAlert, err = insert(ownSiteID, "scoped-own-box", time.Hour); err != nil {
+			return err
+		}
+		otherAlert, err = insert(otherSiteID, "scoped-other-box", 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the fixtures so later flows see the same device set as before
+	// (alerts cascade with their device).
+	defer func() {
+		if err := priv.System(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id::text = ANY($1)`, deviceIDs)
+			return err
+		}); err != nil {
+			t.Errorf("cleanup alert-scoping fixtures: %v", err)
+		}
+	}()
+
+	alertIDs := func(c *client) map[string]bool {
+		out := map[string]bool{}
+		for _, a := range c.get(t, "/api/v1/alerts", 200)["alerts"].([]any) {
+			m := a.(map[string]any)
+			out[m["id"].(string)] = true
+			if c == tech && m["hostname"] == "scoped-other-box" {
+				t.Fatalf("scoped tech sees other customer's alert: %v", m)
+			}
+		}
+		return out
+	}
+	if got := alertIDs(alpha); !got[ownAlert] || !got[otherAlert] {
+		t.Fatalf("tenant owner should see both alerts, got %v", got)
+	}
+	if got := alertIDs(tech); !got[ownAlert] || got[otherAlert] {
+		t.Fatalf("scoped tech should see only its customer's alert, got %v", got)
+	}
+	// limit=1 is applied after scoping: the other customer's alert is
+	// newer, so an unscoped LIMIT would leave the tech an empty page.
+	if got := tech.get(t, "/api/v1/alerts?limit=1", 200)["alerts"].([]any); len(got) != 1 ||
+		got[0].(map[string]any)["id"] != ownAlert {
+		t.Fatalf("scoped tech limit=1 should return its own alert, got %v", got)
+	}
+
+	tech.get(t, "/api/v1/alerts/"+ownAlert, 200)
+	tech.get(t, "/api/v1/alerts/"+otherAlert, 404)
+	tech.post(t, "/api/v1/alerts/"+otherAlert+"/ack", nil, 404)
+	if a := alpha.get(t, "/api/v1/alerts/"+otherAlert, 200); a["acked_at"] != nil {
+		t.Fatalf("out-of-scope ack must not mutate the alert: %v", a)
+	}
+	tech.post(t, "/api/v1/alerts/"+ownAlert+"/ack", nil, 204)
 }
 
 // testPolicyJSONShape guards the wire contract of the policy endpoints: the

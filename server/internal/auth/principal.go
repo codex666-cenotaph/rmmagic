@@ -34,3 +34,15 @@ func (p *Principal) CustomerIDsWith(perm Permission) []uuid.UUID {
 	}
 	return out
 }
+
+// SiteIDsWith returns the site IDs of site-scoped grants holding perm;
+// the site-level counterpart of CustomerIDsWith.
+func (p *Principal) SiteIDsWith(perm Permission) []uuid.UUID {
+	var out []uuid.UUID
+	for _, g := range p.Grants {
+		if g.Scope.Type == ScopeSite && hasPermission(g.Permissions, perm) {
+			out = append(out, g.Scope.ID)
+		}
+	}
+	return out
+}
