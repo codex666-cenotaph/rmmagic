@@ -11,6 +11,7 @@ import (
 
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,8 +36,13 @@ type Server struct {
 	Box          *secrets.Box
 	Log          *slog.Logger
 	CookieSecure bool
-	SessionTTL   time.Duration
-	TOTPIssuer   string
+	// AllowedOrigins are extra origins (normalized scheme://host[:port],
+	// see ParseAllowedOrigins) whose cookie-authenticated state-changing
+	// requests are accepted, in addition to the request's own origin
+	// (RMM_PUBLIC_URL; see csrf.go).
+	AllowedOrigins []string
+	SessionTTL     time.Duration
+	TOTPIssuer     string
 	// BlastRadius is the device count above which dispatches and
 	// schedules require a confirmation token (mass-action safeguard).
 	BlastRadius int
@@ -388,8 +394,14 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range s.Routes() {
 		h := rt.Handler
-		if !rt.Public {
+		switch {
+		case !rt.Public:
 			h = s.requireAuth(rt, h)
+		case strings.HasPrefix(rt.Pattern, "/api/"):
+			// Public dashboard endpoints (login) are browser-only: refuse
+			// them from other origins too (login CSRF). Agent, collector
+			// and release routes carry no cookie and stay open.
+			h = s.requireSameOrigin(h)
 		}
 		mux.Handle(rt.Method+" "+rt.Pattern, securityHeaders(h))
 	}
@@ -456,9 +468,14 @@ func (s *Server) requireAuth(rt Route, next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		cookie, err := r.Cookie(auth.SessionCookieName)
+		cookie, err := r.Cookie(s.sessionCookieName())
 		if err != nil || cookie.Value == "" {
 			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		// The cookie is an ambient credential: state-changing requests
+		// must come from the dashboard's own origin (RMM-07, csrf.go).
+		if s.rejectCrossOrigin(w, r) {
 			return
 		}
 		hash := auth.HashToken(cookie.Value)

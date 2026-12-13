@@ -228,6 +228,16 @@ automatic Let's Encrypt certificates.
 The proxy config is pushed automatically when servers, tenants or domains
 change, and running stacks are told their new addresses without a restart.
 
+**Keep customer environments off the dashboard's site.** Serve tenants
+from a different registrable domain than the RMM dashboard (e.g. the
+dashboard on `rmm.example-msp.com`, tenants on `*.example-hosting.net`),
+not from sibling sub-domains of it. Browsers treat sibling sub-domains as
+the same *site*, so script in a customer environment would get past
+`SameSite` cookie protection. The server refuses cookie-authenticated
+writes from any origin but the dashboard's own (and the session cookie is
+`__Host-` prefixed with secure cookies), but a separate site keeps that
+from being the only line of defence.
+
 See `docs/API.md` (CloudManager) for the API and security model, and
 `docs/SEGMENTATION.md` for VLANs, the host firewall and how the cluster
 keeps proxies, nodes and BMCs apart.

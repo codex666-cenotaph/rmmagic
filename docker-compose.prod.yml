@@ -66,6 +66,9 @@ services:
       # client. The server publishes no port, so only containers on this
       # network can reach it directly.
       RMM_TRUSTED_PROXIES: ${RMM_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+      # Dashboard URL(s) users open, for the CSRF origin check (optional;
+      # see deploy/rmmagic.env.example).
+      RMM_PUBLIC_URL: ${RMM_PUBLIC_URL:-}
       # Agent release binaries are served from the control plane (private
       # repo / artifact host stays private). Stored in MinIO so they persist
       # and are shared across server replicas; the bucket is auto-created.

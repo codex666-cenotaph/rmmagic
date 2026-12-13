@@ -212,6 +212,15 @@ func runServe(log *slog.Logger) {
 		if enabled["api"] {
 			cookieSecure := envOr("RMM_COOKIE_SECURE", "true") != "false"
 			srv := api.NewServer(st, box, log, cookieSecure)
+			// Origins allowed to make cookie-authenticated state-changing
+			// requests besides the request's own (CSRF defence; set it to
+			// the dashboard URL users open, comma-separated if several).
+			origins, err := api.ParseAllowedOrigins(os.Getenv("RMM_PUBLIC_URL"))
+			if err != nil {
+				log.Error("RMM_PUBLIC_URL invalid", "error", err)
+				os.Exit(2)
+			}
+			srv.AllowedOrigins = origins
 			srv.Gateway = gw
 			srv.ClientIP = ips
 			blobs = openBlobs(log)

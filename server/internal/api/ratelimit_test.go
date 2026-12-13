@@ -88,6 +88,7 @@ func proxied(t *testing.T, method, path, body, client string) *http.Request {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.RemoteAddr = "172.18.0.2:41000"
+	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Real-IP", client)
 	r.Header.Set("X-Forwarded-For", client)
 	return r
@@ -145,6 +146,7 @@ func TestLoginSpoofedHeaderFromUntrustedPeerIgnored(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/v1/auth/login",
 		strings.NewReader(`{"email":"x@example.com","password":"p"}`))
 	r.RemoteAddr = "203.0.113.7:5555"
+	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Forwarded-For", "198.51.100.99")
 	r.Header.Set("X-Real-IP", "198.51.100.99")
 	w := httptest.NewRecorder()
