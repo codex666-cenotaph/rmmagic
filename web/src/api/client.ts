@@ -868,6 +868,86 @@ export interface FleetSoftware extends DetectedSoftware {
   monitor_collected_at?: string | null;
 }
 
+// Installed software across devices (Software → Installed software).
+export interface PackageGroup {
+  name: string;
+  vendor: string;
+  vendors: string[];
+  sources: string[];
+  devices: number;
+  version_count: number;
+  versions: string[];
+  is_system: boolean;
+  last_installed: string | null;
+}
+
+export interface PackageFacet {
+  value: string;
+  devices: number;
+}
+
+export interface PackageQuery {
+  name?: string;
+  q?: string;
+  vendor?: string;
+  source?: string;
+  customer_id?: string;
+  os?: string;
+  system?: boolean;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function packageParams(f: PackageQuery): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) {
+    if (v === undefined || v === "" || v === false) continue;
+    q.set(k, v === true ? "1" : String(v));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export const listPackages = (f: PackageQuery) =>
+  request<{
+    packages: PackageGroup[];
+    total: number;
+    vendors: PackageFacet[];
+    sources: PackageFacet[];
+    devices: number;
+    devices_reporting: number;
+  }>("GET", `/software/packages${packageParams(f)}`);
+
+export interface PackageDevice {
+  device_id: string;
+  name: string;
+  version: string;
+  arch: string;
+  vendor: string;
+  source: string;
+  installed_at: string | null;
+  hostname: string;
+  os: string;
+  customer_id: string;
+  customer_name: string;
+  site_name: string;
+  online: boolean;
+}
+
+// The devices that have this software, within the list's device filters.
+export const listPackageDevices = (name: string, f: PackageQuery) =>
+  request<{ devices: PackageDevice[] }>(
+    "GET",
+    `/software/packages/devices${packageParams({
+      name,
+      vendor: f.vendor,
+      source: f.source,
+      customer_id: f.customer_id,
+      os: f.os,
+    } as PackageQuery)}`,
+  );
+
 export const listSoftware = (name?: string) =>
   request<{ software: FleetSoftware[] }>(
     "GET",

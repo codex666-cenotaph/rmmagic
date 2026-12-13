@@ -6916,3 +6916,33 @@ a.ud-cluster:hover > span:first-child {
   font-size: 12px;
   color: var(--text-dim);
 }
+
+/* Software → Installed software */
+.toolbar-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+tr.row-clickable {
+  cursor: pointer;
+}
+tr.row-clickable:hover td {
+  background: var(--surface-2);
+}
+tr.package-detail > td {
+  padding: 4px 12px 14px 28px;
+  background: var(--surface-2);
+}
+.package-devices .data-table {
+  font-size: 13px;
+}
+
+/* Customers: tabs inside an expanded customer */
+.customer-panel {
+  padding-top: 4px;
+}
+.customer-panel > .tabs {
+  margin-bottom: 10px;
+}

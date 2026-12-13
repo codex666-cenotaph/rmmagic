@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"testing"
@@ -123,8 +124,10 @@ func TestCollectPackages_Deduplication(t *testing.T) {
 	hive32 := &fakeKey{subkeys: map[string]*fakeKey{"shared": shared, "32bit": only32}}
 
 	call := 0
-	orig := openUninstallRoot
-	t.Cleanup(func() { openUninstallRoot = orig })
+	orig, origUser, origStore := openUninstallRoot, userPackages, storePackages
+	t.Cleanup(func() { openUninstallRoot, userPackages, storePackages = orig, origUser, origStore })
+	userPackages = func() []Package { return nil }
+	storePackages = func(context.Context) []Package { return nil }
 	openUninstallRoot = func(_ string) (registryKey, error) {
 		call++
 		if call == 1 {
@@ -161,5 +164,42 @@ func TestMapServiceState(t *testing.T) {
 		if got := mapServiceState(c.state); got != c.want {
 			t.Errorf("mapServiceState(%d) = %q, want %q", c.state, got, c.want)
 		}
+	}
+}
+
+func TestReadPackageEntry_Details(t *testing.T) {
+	k := &fakeKey{strings: map[string]string{
+		"DisplayName": "7-Zip 23.01 (x64)", "DisplayVersion": "23.01", "Publisher": "Igor Pavlov", "InstallDate": "20240315",
+	}}
+	p := readPackageEntry(k)
+	if p == nil || p.Vendor != "Igor Pavlov" || p.InstalledAt != "2024-03-15" {
+		t.Fatalf("got %+v", p)
+	}
+	for _, skip := range []map[string]string{
+		{"DisplayName": "Update for X", "ParentKeyName": "X"},
+		{"DisplayName": "KB123", "ReleaseType": "Security Update"},
+	} {
+		if p := readPackageEntry(&fakeKey{strings: skip}); p != nil {
+			t.Errorf("%v: want skipped, got %+v", skip, p)
+		}
+	}
+}
+
+func TestParseAppxJSON(t *testing.T) {
+	arr := []byte(`[{"Name":"Microsoft.WindowsTerminal","Version":"1.19.1","Publisher":"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US","Arch":"X64","System":false},` +
+		`{"Name":"Microsoft.Windows.ShellExperienceHost","Version":"10.0","Publisher":"CN=Microsoft Windows, O=Microsoft Corporation","Arch":"Neutral","System":true}]`)
+	pkgs := parseAppxJSON(arr)
+	if len(pkgs) != 2 {
+		t.Fatalf("got %d", len(pkgs))
+	}
+	if p := pkgs[0]; p.Vendor != "Microsoft Corporation" || p.Arch != "x64" || p.Source != "msix" || p.Category != "" {
+		t.Errorf("terminal: %+v", p)
+	}
+	if pkgs[1].Category != "system" {
+		t.Errorf("shell: %+v", pkgs[1])
+	}
+	one := parseAppxJSON([]byte(`{"Name":"Solo","Version":"1","Publisher":"CN=Someone"}`))
+	if len(one) != 1 || one[0].Vendor != "Someone" {
+		t.Errorf("single object: %+v", one)
 	}
 }

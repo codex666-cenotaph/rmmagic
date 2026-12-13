@@ -9,7 +9,10 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultStateDir is where the device identity and command journal live.
@@ -19,48 +22,96 @@ func DefaultStateDir() string { return "/var/lib/rmmagent" }
 // package installer (nfpm) via the 0700 mode on /var/lib/rmmagent.
 func HardenStateDir(_ string) error { return nil }
 
-// CollectPackages collects installed packages via dpkg-query or rpm.
-// Returns an empty slice (not an error) when no package manager is found.
+// CollectPackages collects installed packages: dpkg or rpm (whichever the
+// host uses), plus snaps and flatpak applications. Returns an empty slice
+// (not an error) when no package manager is found.
 func CollectPackages(ctx context.Context) ([]Package, error) {
-	if pkgs, err := collectDpkg(ctx); err == nil {
-		return pkgs, nil
+	pkgs, err := collectDpkg(ctx)
+	if err != nil {
+		if pkgs, err = collectRPM(ctx); err != nil {
+			pkgs = []Package{}
+		}
 	}
-	if pkgs, err := collectRPM(ctx); err == nil {
-		return pkgs, nil
-	}
-	return []Package{}, nil
+	pkgs = append(pkgs, collectSnaps(ctx)...)
+	pkgs = append(pkgs, collectFlatpaks(ctx)...)
+	return pkgs, nil
 }
 
+// dpkgInfoDir holds one <package>.list file per installed package; its
+// modification time is when the package was last installed or upgraded.
+var dpkgInfoDir = "/var/lib/dpkg/info"
+
 func collectDpkg(ctx context.Context) ([]Package, error) {
-	out, err := exec.CommandContext(ctx, "dpkg-query",
-		"-W", "-f=${Package}\t${Version}\t${Architecture}\n").Output()
+	out, err := exec.CommandContext(ctx, "dpkg-query", "-W",
+		"-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${Maintainer}\t${Section}\n").Output()
 	if err != nil {
 		return nil, err
 	}
-	return parseTSV(out), nil
+	// Keep installed packages only ("ii", or "hi" when held); dpkg also
+	// lists removed ones whose config files remain ("rc").
+	var kept bytes.Buffer
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		status, rest, ok := strings.Cut(sc.Text(), "\t")
+		if !ok || len(status) < 2 || status[1] != 'i' {
+			continue
+		}
+		kept.WriteString(rest)
+		kept.WriteByte('\n')
+	}
+	pkgs := parseTSV(kept.Bytes())
+	for i := range pkgs {
+		pkgs[i].Source = "dpkg"
+		pkgs[i].InstalledAt = dpkgInstalled(pkgs[i].Name, pkgs[i].Arch)
+	}
+	return pkgs, nil
+}
+
+func dpkgInstalled(name, arch string) string {
+	for _, f := range []string{name + ".list", name + ":" + arch + ".list"} {
+		if fi, err := os.Stat(filepath.Join(dpkgInfoDir, f)); err == nil {
+			return fi.ModTime().UTC().Format("2006-01-02")
+		}
+	}
+	return ""
 }
 
 func collectRPM(ctx context.Context) ([]Package, error) {
-	out, err := exec.CommandContext(ctx, "rpm",
-		"-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n").Output()
+	out, err := exec.CommandContext(ctx, "rpm", "-qa", "--qf",
+		"%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{VENDOR}\t%{GROUP}\t%{INSTALLTIME}\n").Output()
 	if err != nil {
 		return nil, err
 	}
-	return parseTSV(out), nil
+	pkgs := parseTSV(out)
+	for i := range pkgs {
+		pkgs[i].Source = "rpm"
+	}
+	return pkgs, nil
 }
 
+// parseTSV reads "name, version[, arch[, vendor[, category[, installed]]]]"
+// lines. installed is a Unix time or a date; "(none)" fields are empty.
 func parseTSV(data []byte) []Package {
 	var pkgs []Package
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
-		line := sc.Text()
-		parts := strings.SplitN(line, "\t", 3)
+		parts := strings.Split(sc.Text(), "\t")
 		if len(parts) < 2 || parts[0] == "" {
 			continue
 		}
-		p := Package{Name: parts[0], Version: parts[1]}
-		if len(parts) == 3 {
-			p.Arch = parts[2]
+		field := func(i int) string {
+			if i >= len(parts) || parts[i] == "(none)" {
+				return ""
+			}
+			return strings.TrimSpace(parts[i])
+		}
+		p := Package{Name: parts[0], Version: parts[1], Arch: field(2), Vendor: cleanVendor(field(3)), Category: field(4)}
+		if v := field(5); v != "" {
+			if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+				p.InstalledAt = time.Unix(secs, 0).UTC().Format("2006-01-02")
+			}
 		}
 		pkgs = append(pkgs, p)
 	}
@@ -68,6 +119,81 @@ func parseTSV(data []byte) []Package {
 		pkgs = []Package{}
 	}
 	return pkgs
+}
+
+// cleanVendor drops the e-mail address from a maintainer
+// ("Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>").
+func cleanVendor(v string) string {
+	if i := strings.Index(v, "<"); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// collectSnaps lists installed snaps ("snap list": Name Version Rev
+// Tracking Publisher Notes). Nothing when snapd isn't there.
+func collectSnaps(ctx context.Context) []Package {
+	if !have("snap") {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "snap", "list").Output()
+	if err != nil {
+		return nil
+	}
+	return parseSnapList(out)
+}
+
+func parseSnapList(out []byte) []Package {
+	var pkgs []Package
+	for i, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if i == 0 || len(f) < 5 {
+			continue // header or short line
+		}
+		category := ""
+		if len(f) >= 6 && (strings.Contains(f[5], "base") || strings.Contains(f[5], "snapd")) {
+			category = "system"
+		}
+		// Verified publishers carry a check mark ("canonical✓").
+		vendor := strings.TrimRight(f[4], "✓*")
+		if vendor == "-" {
+			vendor = ""
+		}
+		pkgs = append(pkgs, Package{Name: f[0], Version: f[1], Vendor: vendor, Source: "snap", Category: category})
+	}
+	return pkgs
+}
+
+// collectFlatpaks lists installed flatpak applications (runtimes left
+// out). Nothing when flatpak isn't there.
+func collectFlatpaks(ctx context.Context) []Package {
+	if !have("flatpak") {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "flatpak", "list", "--app",
+		"--columns=name,version,arch,application").Output()
+	if err != nil {
+		return nil
+	}
+	var pkgs []Package
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) < 4 || f[0] == "" {
+			continue
+		}
+		pkgs = append(pkgs, Package{Name: f[0], Version: f[1], Arch: f[2], Source: "flatpak", Vendor: flatpakVendor(f[3])})
+	}
+	return pkgs
+}
+
+// flatpakVendor guesses the publisher from a reverse-DNS application id
+// ("org.mozilla.firefox" -> "mozilla").
+func flatpakVendor(appID string) string {
+	parts := strings.Split(appID, ".")
+	if len(parts) >= 3 {
+		return parts[1]
+	}
+	return ""
 }
 
 // InstallPackages installs the named packages with the host package

@@ -48,9 +48,13 @@ type HardwareNIC struct {
 
 // SoftwarePackage is one installed package (dpkg/rpm).
 type SoftwarePackage struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Arch    string `json:"arch,omitempty"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Arch        string `json:"arch,omitempty"`
+	Vendor      string `json:"vendor,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Category    string `json:"category,omitempty"`
+	InstalledAt string `json:"installed_at,omitempty"`
 }
 
 // ServiceState is one systemd service and its current substate.
@@ -87,7 +91,10 @@ func UpsertSoftware(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID
 		ON CONFLICT (device_id) DO UPDATE
 		SET packages = EXCLUDED.packages, collected_at = EXCLUDED.collected_at, updated_at = now()`,
 		deviceID, tenantID, data, collectedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	return ReplaceDevicePackages(ctx, tx, tenantID, deviceID, pkgs)
 }
 
 func UpsertServices(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, services []ServiceState) error {
