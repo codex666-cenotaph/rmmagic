@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
@@ -191,18 +191,30 @@ function CustomerRow({
   );
 }
 
-type CustomerTab = "sites" | "devices" | "users" | "tenants";
+type CustomerTab = "overview" | "sites" | "devices" | "users" | "tenants";
 
-// CustomerPanel is what an expanded customer shows: its sites, devices,
-// users and CloudManager tenants, one tab each (only the tabs the user may
-// see).
+// What the Devices tab shows when the overview sends the user there from
+// one slice of a chart: only that site, health state or connection state.
+type DeviceFilter = { site?: string; health?: api.HealthStatus; online?: boolean };
+
+// CustomerPanel is what an expanded customer shows: an overview of the
+// customer at a glance, then its sites, devices, users and CloudManager
+// tenants, one tab each (only the tabs the user may see).
 function CustomerPanel({ customerId, canManage }: { customerId: string; canManage: boolean }) {
   const { can } = useAuth();
-  const tabs: [CustomerTab, string][] = [["sites", "Sites"]];
+  const tabs: [CustomerTab, string][] = [
+    ["overview", "Overview"],
+    ["sites", "Sites"],
+  ];
   if (can("devices.read")) tabs.push(["devices", "Devices"]);
   if (can("users.read")) tabs.push(["users", "Users"]);
   if (can("cloud.read")) tabs.push(["tenants", "Tenants"]);
-  const [tab, setTab] = useState<CustomerTab>("sites");
+  const [tab, setTab] = useState<CustomerTab>("overview");
+  const [deviceFilter, setDeviceFilter] = useState<DeviceFilter>({});
+  const open = (t: CustomerTab, filter: DeviceFilter = {}) => {
+    setDeviceFilter(filter);
+    setTab(t);
+  };
   return (
     <div className="customer-panel">
       <div className="tabs" role="tablist" aria-label="Customer details">
@@ -213,40 +225,392 @@ function CustomerPanel({ customerId, canManage }: { customerId: string; canManag
             role="tab"
             aria-selected={tab === t}
             className={tab === t ? "tab active" : "tab"}
-            onClick={() => setTab(t)}
+            onClick={() => open(t)}
           >
             {label}
           </button>
         ))}
       </div>
+      {tab === "overview" && <CustomerOverview customerId={customerId} onOpen={open} />}
       {tab === "sites" && <SitesPanel customerId={customerId} canManage={canManage} />}
-      {tab === "devices" && <CustomerDevices customerId={customerId} />}
+      {tab === "devices" && (
+        <CustomerDevices customerId={customerId} filter={deviceFilter} onClearFilter={() => setDeviceFilter({})} />
+      )}
       {tab === "users" && <CustomerUsers customerId={customerId} />}
       {tab === "tenants" && <CustomerTenants customerId={customerId} />}
     </div>
   );
 }
 
+const HEALTH_ORDER: api.HealthStatus[] = ["healthy", "warning", "critical", "unknown"];
+const HEALTH_COLOR: Record<api.HealthStatus, string> = {
+  healthy: "var(--green)",
+  warning: "var(--amber)",
+  critical: "var(--red)",
+  unknown: "var(--border-strong)",
+};
+
+type Slice = { key: string; label: string; value: number; color: string; onClick?: () => void };
+
+// Donut draws slices as a ring; each slice (and its legend row) is a button
+// when it has an onClick.
+function Donut({ slices, center, label }: { slices: Slice[]; center: string; label: string }) {
+  const total = slices.reduce((s, x) => s + x.value, 0);
+  const r = 34;
+  const c = 2 * Math.PI * r;
+  let offset = 0;
+  return (
+    <div className="co-donut-wrap">
+      <svg className="co-donut" viewBox="0 0 88 88" role="img" aria-label={label}>
+        <circle cx="44" cy="44" r={r} className="co-donut-track" />
+        {total > 0 &&
+          slices.map((s) => {
+            if (s.value === 0) return null;
+            const len = (s.value / total) * c;
+            const el = (
+              <circle
+                key={s.key}
+                cx="44"
+                cy="44"
+                r={r}
+                className={s.onClick ? "co-donut-seg clickable" : "co-donut-seg"}
+                stroke={s.color}
+                strokeDasharray={`${len} ${c - len}`}
+                strokeDashoffset={-offset}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  s.onClick?.();
+                }}
+              >
+                <title>{`${s.label}: ${s.value}`}</title>
+              </circle>
+            );
+            offset += len;
+            return el;
+          })}
+        <text x="44" y="44" className="co-donut-center">
+          {center}
+        </text>
+      </svg>
+      <Legend slices={slices} />
+    </div>
+  );
+}
+
+function Legend({ slices }: { slices: Slice[] }) {
+  return (
+    <ul className="co-legend">
+      {slices.map((s) => (
+        <li key={s.key}>
+          <button
+            type="button"
+            className="co-legend-btn"
+            disabled={!s.onClick || s.value === 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              s.onClick?.();
+            }}
+          >
+            <i style={{ background: s.color }} />
+            <span>{s.label}</span>
+            <strong>{s.value}</strong>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Bars draws one horizontal bar per row, scaled to the largest; each row
+// is a button when it has an onClick.
+function Bars({ rows, empty }: { rows: Slice[]; empty: string }) {
+  if (rows.length === 0) return <p className="muted co-empty">{empty}</p>;
+  const max = Math.max(1, ...rows.map((r) => r.value));
+  return (
+    <ul className="co-bars">
+      {rows.map((r) => (
+        <li key={r.key}>
+          <button
+            type="button"
+            className="co-bar-row"
+            disabled={!r.onClick}
+            title={`${r.label}: ${r.value}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              r.onClick?.();
+            }}
+          >
+            <span className="co-bar-label">{r.label}</span>
+            <span className="co-bar-track">
+              <i style={{ width: `${r.value ? Math.max(3, (r.value / max) * 100) : 0}%`, background: r.color }} />
+            </span>
+            <strong>{r.value}</strong>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// OverviewCard is one tile of the overview: the whole card opens its tab,
+// the chart inside can open a narrower view.
+function OverviewCard({
+  title,
+  value,
+  sub,
+  onOpen,
+  children,
+}: {
+  title: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  onOpen: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className="co-card"
+      role="link"
+      tabIndex={0}
+      aria-label={`Open ${title}`}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+    >
+      <div className="co-card-head">
+        <span className="co-card-title">{title}</span>
+        <span className="co-card-open" aria-hidden="true">
+          Open ›
+        </span>
+      </div>
+      <div className="co-card-value">{value}</div>
+      {sub && <div className="co-card-sub muted">{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
+// CustomerOverview is the customer at a glance: a small dashboard of the
+// other tabs. Every card opens its tab; chart slices open the Devices tab
+// filtered to that slice.
+function CustomerOverview({
+  customerId,
+  onOpen,
+}: {
+  customerId: string;
+  onOpen: (t: CustomerTab, filter?: DeviceFilter) => void;
+}) {
+  const { can } = useAuth();
+  const canDevices = can("devices.read");
+  const canUsers = can("users.read");
+  const canCloud = can("cloud.read");
+  const sites = useQuery({ queryKey: ["sites", customerId], queryFn: () => api.listSites(customerId) });
+  const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices, enabled: canDevices });
+  const users = useQuery({ queryKey: ["users"], queryFn: api.listUsers, enabled: canUsers });
+  const tenants = useQuery({ queryKey: ["cloud-tenants"], queryFn: () => api.listCloudTenants(), enabled: canCloud });
+
+  const siteList = sites.data?.sites ?? [];
+  const deviceList = (devices.data?.devices ?? []).filter((d) => d.customer_id === customerId);
+  const active = deviceList.filter((d) => d.status === "active");
+  const online = active.filter((d) => d.online).length;
+
+  const perSite = new Map<string, number>(siteList.map((s) => [s.id, 0]));
+  for (const d of deviceList) perSite.set(d.site_id, (perSite.get(d.site_id) ?? 0) + 1);
+  const siteRows: Slice[] = siteList
+    .map((s) => ({
+      key: s.id,
+      label: s.name,
+      value: perSite.get(s.id) ?? 0,
+      color: "var(--accent)",
+      onClick: canDevices ? () => onOpen("devices", { site: s.id }) : undefined,
+    }))
+    .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+
+  const healthSlices: Slice[] = HEALTH_ORDER.map((h) => ({
+    key: h,
+    label: h,
+    value: active.filter((d) => d.health === h).length,
+    color: HEALTH_COLOR[h],
+    onClick: () => onOpen("devices", { health: h }),
+  }));
+
+  const userInfo = users.data ? scopedUsers(users.data.users, new Set(siteList.map((s) => s.id)), customerId) : null;
+  const mfaOn = userInfo?.scoped.filter((u) => u.user.mfa_enabled).length ?? 0;
+
+  const tenantList = (tenants.data?.tenants ?? []).filter((t) => t.customer_id === customerId);
+  const tenantBuckets = { healthy: 0, degraded: 0, unchecked: 0, stopped: 0 };
+  for (const t of tenantList) {
+    if (t.status !== "running") tenantBuckets.stopped++;
+    else if (!t.health) tenantBuckets.unchecked++;
+    else if (t.health.healthy) tenantBuckets.healthy++;
+    else tenantBuckets.degraded++;
+  }
+  const toTenants = () => onOpen("tenants");
+
+  return (
+    <div className="co-grid">
+      {canDevices && (
+        <OverviewCard
+          title="Device health"
+          value={devices.isLoading ? "…" : active.length}
+          sub={`${online} online · ${active.length - online} offline`}
+          onOpen={() => onOpen("devices")}
+        >
+          <Donut
+            slices={healthSlices}
+            center={`${active.length ? Math.round((healthSlices[0].value / active.length) * 100) : 0}%`}
+            label="Devices by health"
+          />
+        </OverviewCard>
+      )}
+      {canDevices && (
+        <OverviewCard
+          title="Connectivity"
+          value={devices.isLoading ? "…" : `${online}/${active.length}`}
+          sub="devices online now"
+          onOpen={() => onOpen("devices")}
+        >
+          <Donut
+            slices={[
+              { key: "on", label: "online", value: online, color: "var(--green)", onClick: () => onOpen("devices", { online: true }) },
+              {
+                key: "off",
+                label: "offline",
+                value: active.length - online,
+                color: "var(--muted)",
+                onClick: () => onOpen("devices", { online: false }),
+              },
+            ]}
+            center={`${active.length ? Math.round((online / active.length) * 100) : 0}%`}
+            label="Devices online and offline"
+          />
+        </OverviewCard>
+      )}
+      <OverviewCard
+        title="Sites"
+        value={sites.isLoading ? "…" : siteList.length}
+        sub={canDevices ? "devices per site" : undefined}
+        onOpen={() => onOpen("sites")}
+      >
+        {canDevices && <Bars rows={siteRows.slice(0, 5)} empty="No sites yet." />}
+        {canDevices && siteRows.length > 5 && <p className="muted co-more">+{siteRows.length - 5} more</p>}
+      </OverviewCard>
+      {canUsers && (
+        <OverviewCard
+          title="Users"
+          value={users.isLoading ? "…" : (userInfo?.scoped.length ?? 0)}
+          sub={userInfo && userInfo.tenantWide > 0 ? `+${userInfo.tenantWide} with tenant-wide access` : "assigned to this customer"}
+          onOpen={() => onOpen("users")}
+        >
+          <Bars
+            rows={[
+              { key: "mfa", label: "MFA on", value: mfaOn, color: "var(--green)", onClick: () => onOpen("users") },
+              {
+                key: "nomfa",
+                label: "MFA off",
+                value: (userInfo?.scoped.length ?? 0) - mfaOn,
+                color: "var(--amber)",
+                onClick: () => onOpen("users"),
+              },
+            ]}
+            empty=""
+          />
+        </OverviewCard>
+      )}
+      {canCloud && (
+        <OverviewCard
+          title="Tenants"
+          value={tenants.isLoading ? "…" : tenantList.length}
+          sub="CloudManager environments"
+          onOpen={toTenants}
+        >
+          <Bars
+            rows={[
+              { key: "h", label: "healthy", value: tenantBuckets.healthy, color: "var(--green)", onClick: toTenants },
+              { key: "d", label: "degraded", value: tenantBuckets.degraded, color: "var(--red)", onClick: toTenants },
+              { key: "u", label: "no checks", value: tenantBuckets.unchecked, color: "var(--amber)", onClick: toTenants },
+              { key: "s", label: "not running", value: tenantBuckets.stopped, color: "var(--muted)", onClick: toTenants },
+            ]}
+            empty=""
+          />
+        </OverviewCard>
+      )}
+    </div>
+  );
+}
+
+// scopedUsers returns the users with a role on this customer or one of its
+// sites, and how many more active users reach it through a tenant-wide role.
+function scopedUsers(all: api.User[], siteIds: Set<string>, customerId: string, siteNames?: Map<string, string>) {
+  const scoped: { user: api.User; roles: string[] }[] = [];
+  let tenantWide = 0;
+  for (const u of all) {
+    const roles: string[] = [];
+    for (const a of u.assignments) {
+      if (a.scope_type === "customer" && a.scope_id === customerId) roles.push(a.role_name);
+      else if (a.scope_type === "site" && a.scope_id && siteIds.has(a.scope_id))
+        roles.push(`${a.role_name} (site ${siteNames?.get(a.scope_id) ?? a.scope_id})`);
+    }
+    if (roles.length > 0) scoped.push({ user: u, roles });
+    else if (u.status === "active" && u.assignments.some((a) => a.scope_type === "tenant")) tenantWide++;
+  }
+  scoped.sort((a, b) => a.user.email.localeCompare(b.user.email));
+  return { scoped, tenantWide };
+}
+
 const OS_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", darwin: "macOS" };
 
-function CustomerDevices({ customerId }: { customerId: string }) {
+function CustomerDevices({
+  customerId,
+  filter = {},
+  onClearFilter,
+}: {
+  customerId: string;
+  filter?: DeviceFilter;
+  onClearFilter?: () => void;
+}) {
   const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices });
   if (devices.isLoading) return <p className="muted">Loading devices…</p>;
   if (devices.error) return <ErrorText error={devices.error} />;
-  const list = (devices.data?.devices ?? [])
-    .filter((d) => d.customer_id === customerId)
+  const all = (devices.data?.devices ?? []).filter((d) => d.customer_id === customerId);
+  const filtered = filter.site !== undefined || filter.health !== undefined || filter.online !== undefined;
+  const list = all
+    .filter(
+      (d) =>
+        (filter.site === undefined || d.site_id === filter.site) &&
+        // Health and connection slices on the overview count active devices only.
+        (filter.health === undefined || (d.status === "active" && d.health === filter.health)) &&
+        (filter.online === undefined || (d.status === "active" && d.online === filter.online)),
+    )
     .sort((a, b) => a.hostname.localeCompare(b.hostname));
+  const filterLabel = [
+    filter.site !== undefined && `site ${all.find((d) => d.site_id === filter.site)?.site_name ?? ""}`.trim(),
+    filter.health !== undefined && `health ${filter.health}`,
+    filter.online !== undefined && (filter.online ? "online" : "offline"),
+  ]
+    .filter(Boolean)
+    .join(", ");
   return (
     <div className="sites-panel">
       <div className="sites-panel-head">
         <strong>Devices</strong>
         <span className="muted">
-          {list.length} device{list.length === 1 ? "" : "s"} across this customer&apos;s sites.{" "}
+          {list.length} device{list.length === 1 ? "" : "s"}
+          {filtered ? ` of ${all.length}` : " across this customer’s sites"}.{" "}
           <Link to={`/devices?customer=${customerId}`}>Open in Devices</Link>
         </span>
+        {filtered && (
+          <button type="button" className="co-filter-chip" onClick={onClearFilter} title="Show all devices">
+            {filterLabel} <span aria-hidden="true">×</span>
+          </button>
+        )}
       </div>
       {list.length === 0 ? (
-        <p className="sites-empty">No devices enrolled yet.</p>
+        <p className="sites-empty">{filtered ? "No devices match this filter." : "No devices enrolled yet."}</p>
       ) : (
         <table className="data">
           <thead>
@@ -291,19 +655,7 @@ function CustomerUsers({ customerId }: { customerId: string }) {
   if (users.isLoading || sites.isLoading) return <p className="muted">Loading users…</p>;
   if (users.error) return <ErrorText error={users.error} />;
   const siteNames = new Map((sites.data?.sites ?? []).map((s) => [s.id, s.name]));
-  const scoped: { user: api.User; roles: string[] }[] = [];
-  let tenantWide = 0;
-  for (const u of users.data?.users ?? []) {
-    const roles: string[] = [];
-    for (const a of u.assignments) {
-      if (a.scope_type === "customer" && a.scope_id === customerId) roles.push(a.role_name);
-      else if (a.scope_type === "site" && a.scope_id && siteNames.has(a.scope_id))
-        roles.push(`${a.role_name} (site ${siteNames.get(a.scope_id)})`);
-    }
-    if (roles.length > 0) scoped.push({ user: u, roles });
-    else if (u.status === "active" && u.assignments.some((a) => a.scope_type === "tenant")) tenantWide++;
-  }
-  scoped.sort((a, b) => a.user.email.localeCompare(b.user.email));
+  const { scoped, tenantWide } = scopedUsers(users.data?.users ?? [], new Set(siteNames.keys()), customerId, siteNames);
   return (
     <div className="sites-panel">
       <div className="sites-panel-head">
