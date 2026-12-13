@@ -1,0 +1,111 @@
+name: Nightly
+
+# Daily build of main (docs/RELEASING.md). When main changed since the last
+# nightly it runs every test on that commit, publishes images tagged
+# "<version>" and "nightly", and then tags the commit
+# vX.Y.Z-nightly.YYYYMMDD (X.Y.Z from VERSION). The Azure test instance
+# deploys each new nightly by itself (deploy/install-auto-update.sh).
+# A tested nightly is promoted to beta with the Promote workflow.
+
+on:
+  schedule:
+    - cron: "17 1 * * *" # 01:17 UTC every day
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if main has not changed since the last nightly
+        type: boolean
+        default: false
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - id: plan
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          source deploy/lib/release-tags.sh
+          base=$(repo_version)
+          if tag_exists "v$base"; then
+            echo "::error::v$base is already released. Bump VERSION on main (e.g. to the next patch or minor) to start the next version."
+            exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          last=$(newest_tag nightly)
+          if [ -n "$last" ] && [ "$(git rev-list -n1 "$last")" = "$sha" ] && [ "$FORCE" != "true" ]; then
+            echo "::notice::main has not changed since $last; no nightly today."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=$(next_nightly_tag "$base")
+          {
+            echo "build=true"
+            echo "sha=$sha"
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Nightly **$tag** from \`${sha:0:7}\` (previous: ${last:-none})" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+
+  images:
+    needs: [plan, test]
+    uses: ./.github/workflows/build-images.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      tags: ${{ needs.plan.outputs.version }} nightly
+    secrets: inherit
+
+  # The tag goes on last: a deployment that sees it can rely on its images.
+  tag:
+    needs: [plan, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+      - name: Tag ${{ needs.plan.outputs.tag }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -a "$TAG" "$SHA" -m "Nightly build $TAG"
+          git push origin "refs/tags/$TAG"
+      - name: Prune old nightly tags (keep the newest 30)
+        run: |
+          set -euo pipefail
+          source deploy/lib/release-tags.sh
+          old=$(channel_tags nightly | head -n -30)
+          [ -z "$old" ] || echo "$old" | xargs -n 50 git push origin --delete

@@ -1,0 +1,178 @@
+name: Promote
+
+# Promotes a tested build (docs/RELEASING.md):
+#   beta:    a nightly tag (or a release/X.Y branch, for hotfixes) → vX.Y.Z-beta.N
+#   release: a beta tag → vX.Y.Z, plus a release/X.Y branch for hotfixes
+# The promoted commit is tested again, rebuilt with its new version number
+# (images tagged "<version>" and "beta", or "stable"/"latest"), tagged, and
+# its signed agents are published as a GitHub release.
+#
+# Approval: create the "beta" and "release" environments under Settings →
+# Environments and add required reviewers; the gate job then waits for one.
+
+run-name: Promote ${{ inputs.source }} to ${{ inputs.stage }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Promote to
+        type: choice
+        options: [beta, release]
+        required: true
+      source:
+        description: "What to promote — beta: a nightly tag (v0.1.1-nightly.20261213) or release/X.Y for a hotfix; release: a beta tag (v0.1.1-beta.2)"
+        type: string
+        required: true
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      image_tags: ${{ steps.plan.outputs.image_tags }}
+      channel: ${{ steps.plan.outputs.channel }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      latest: ${{ steps.plan.outputs.latest }}
+      release_branch: ${{ steps.plan.outputs.release_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          fetch-depth: 0
+      - id: plan
+        env:
+          STAGE: ${{ inputs.stage }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -euo pipefail
+          source deploy/lib/release-tags.sh
+          fail() { echo "::error::$*"; exit 1; }
+          base=$(repo_version)
+          sha=$(git rev-parse HEAD)
+          tag_exists "v$base" && fail "v$base is already released. To ship a fix, bump VERSION on the release branch (e.g. to the next patch) and promote that."
+          newest_stable=$(newest_tag stable)
+
+          case "$STAGE" in
+            beta)
+              [[ "$SOURCE" =~ $RELEASE_NIGHTLY_RE || "$SOURCE" == release/* ]] || \
+                echo "::warning::$SOURCE is not a nightly tag or release branch; promoting it anyway."
+              tag=$(next_beta_tag "$base")
+              image_tags="${tag#v} beta"
+              channel=beta; prerelease=true; latest=false; release_branch=""
+              ;;
+            release)
+              [[ "$SOURCE" =~ ^v${base//./\\.}-beta\.[0-9]+$ ]] || \
+                fail "A release is promoted from a beta of $base (v$base-beta.N), not '$SOURCE'. Promote to beta first."
+              tag="v$base"
+              major_minor="${base%.*}"
+              image_tags="$base $major_minor"
+              # Only move stable/latest forward (a hotfix of an older line must not).
+              latest=false
+              if [ -z "$newest_stable" ] || version_gt "$base" "$(tag_base "$newest_stable")"; then
+                image_tags="$image_tags stable latest"; latest=true
+              fi
+              channel=stable; prerelease=false
+              release_branch="release/$major_minor"
+              git ls-remote --exit-code --heads origin "$release_branch" >/dev/null && release_branch=""
+              ;;
+          esac
+          {
+            echo "sha=$sha"
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "image_tags=$image_tags"
+            echo "channel=$channel"
+            echo "prerelease=$prerelease"
+            echo "latest=$latest"
+            echo "release_branch=$release_branch"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "Promote \`$SOURCE\` (\`${sha:0:7}\`) → **$tag**"
+            echo ""
+            echo "- images: \`$image_tags\`"
+            echo "- agent channel: $channel"
+            if [ -n "$release_branch" ]; then echo "- creates branch \`$release_branch\`"; fi
+            echo ""
+            echo "Changes since the previous ${STAGE}:"
+            prev=$( [ "$STAGE" = beta ] && newest_tag beta || echo "$newest_stable" )
+            # shellcheck disable=SC2016 # backticks are markdown, not expansions
+            if [ -n "$prev" ] && git merge-base --is-ancestor "$prev" "$sha" 2>/dev/null; then
+              git log --no-merges --format='- %s (`%h`)' "$prev..$sha" | head -n 100 || true
+            else
+              echo "- (no earlier $STAGE on this line)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: plan
+    uses: ./.github/workflows/tests.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+
+  # Waits for a reviewer when the environment has protection rules.
+  gate:
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    steps:
+      - run: echo "Approved ${{ inputs.source }} → ${{ needs.plan.outputs.tag }}"
+
+  images:
+    needs: [plan, gate]
+    uses: ./.github/workflows/build-images.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      tags: ${{ needs.plan.outputs.image_tags }}
+    secrets: inherit
+
+  tag:
+    needs: [plan, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+      - name: Tag ${{ needs.plan.outputs.tag }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          SOURCE: ${{ inputs.source }}
+          BRANCH: ${{ needs.plan.outputs.release_branch }}
+        run: |
+          set -euo pipefail
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            tag -a "$TAG" "$SHA" -m "$TAG (promoted from $SOURCE)"
+          git push origin "refs/tags/$TAG"
+          if [ -n "$BRANCH" ]; then
+            git push origin "$SHA:refs/heads/$BRANCH"
+            echo "Created $BRANCH for hotfixes" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  agents:
+    needs: [plan, tag]
+    uses: ./.github/workflows/agent-release.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      channel: ${{ needs.plan.outputs.channel }}
+      prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
+      make_latest: ${{ needs.plan.outputs.latest == 'true' }}
+    secrets: inherit

@@ -12,6 +12,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
 // Paged, filtered device search. GET /api/v1/devices returns every
@@ -31,9 +32,14 @@ var deviceStates = map[string]bool{
 	"critical": true, "warning": true, "outdated": true, "decommissioned": true,
 }
 
-// compareVersions orders dotted versions numerically ("1.10.0" > "1.9.2");
-// non-numeric parts count as 0, matching the web UI's compareVersions.
+// compareVersions orders agent versions. Build versions (releases, betas,
+// nightlies, dev builds) follow version.Compare; anything else is compared
+// as dotted numbers ("1.10.0" > "1.9.2") with non-numeric parts counting
+// as 0. Matches the web UI's compareVersions.
 func compareVersions(a, b string) int {
+	if c, ok := version.Compare(a, b); ok {
+		return c
+	}
 	split := func(s string) []string {
 		return strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '-' || r == '+' })
 	}

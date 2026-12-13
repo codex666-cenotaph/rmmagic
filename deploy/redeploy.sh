@@ -3,7 +3,9 @@
 # redeploy.sh — resync git and redeploy the rmmagic stack via Docker Compose.
 #
 # Stages (each can be skipped with a flag):
-#   1. sync     git fetch + hard-reset to the tracked remote branch
+#   1. sync     git fetch + hard-reset to the tracked remote branch, or with
+#               --channel, check out the newest release tag of that channel
+#               (docs/RELEASING.md)
 #   2. pull     docker compose pull (fetches the latest images from GHCR)
 #   3. restart  docker compose up -d --wait (migrations run inside the container);
 #               first moves the Postgres data to a new major version if needed
@@ -13,8 +15,17 @@
 # (RMM_MASTER_KEY, POSTGRES_PASSWORD, MINIO_ROOT_PASSWORD) belong in that
 # file, never in args. Set IMAGE_TAG to pin a specific release (default: latest).
 #
+# Following a release channel (nightly, beta or stable): --channel, or
+# RMM_CHANNEL in the env file, checks out the newest tag on that channel and
+# deploys exactly that version's images (IMAGE_TAG=<version>). When that
+# version is already deployed it does nothing, so it is safe to run from a
+# timer (deploy/install-auto-update.sh). The deployed version is recorded
+# in deploy/.deployed-version.
+#
 # Usage:
 #   deploy/redeploy.sh [options]
+#     --channel NAME    follow nightly | beta | stable instead of a branch
+#     --force           with --channel: redeploy even if already on the newest version
 #     --branch NAME     branch to sync to        (default: current branch)
 #     --env-file PATH   env file to source       (default: deploy/rmmagic.env)
 #     --allow-dirty     stash local changes instead of aborting
@@ -30,6 +41,10 @@ cd "$REPO_ROOT"
 
 # --- defaults --------------------------------------------------------------
 BRANCH=""
+CHANNEL=""
+FORCE=0
+ORIG_ARGS=("$@")
+STATE_FILE="$REPO_ROOT/deploy/.deployed-version"
 ENV_FILE="${ENV_FILE:-deploy/rmmagic.env}"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 ALLOW_DIRTY=0
@@ -41,12 +56,14 @@ DO_RESTART=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --branch)      BRANCH="$2"; shift 2 ;;
+    --channel)     CHANNEL="$2"; shift 2 ;;
+    --force)       FORCE=1; shift ;;
     --env-file)    ENV_FILE="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     --build)       DO_BUILD=1; shift ;;
     --no-sync)     DO_SYNC=0; shift ;;
     --no-restart)  DO_RESTART=0; shift ;;
-    -h|--help)     sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)     sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -65,7 +82,52 @@ else
   warn "No env file at $ENV_FILE — relying on the current environment"
 fi
 
+CHANNEL="${CHANNEL:-${RMM_CHANNEL:-}}"
+[[ -n "$CHANNEL" && -n "$BRANCH" ]] && die "--channel and --branch are mutually exclusive"
+
+# Re-run of this script after a channel checkout (below): deploy exactly
+# that version, whatever IMAGE_TAG the env file says.
+if [[ -n "${RMM_DEPLOY_VERSION:-}" ]]; then
+  export IMAGE_TAG="$RMM_DEPLOY_VERSION"
+fi
+
 # --- 1. git resync ---------------------------------------------------------
+if [[ "$DO_SYNC" == 1 && -n "$CHANNEL" ]]; then
+  # shellcheck source=lib/release-tags.sh
+  source "$REPO_ROOT/deploy/lib/release-tags.sh"
+  channel_tags "$CHANNEL" >/dev/null || die "unknown channel '$CHANNEL' (nightly, beta or stable)"
+
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    die "Working tree has uncommitted changes; a channel deploy checks out release tags. Commit or discard them first."
+  fi
+  n=0
+  until git fetch --quiet --force --prune --prune-tags --tags origin; do
+    n=$((n + 1)); [[ $n -ge 4 ]] && die "git fetch failed after $n attempts"
+    sleep $((2 ** n)); warn "fetch failed, retrying ($n)…"
+  done
+
+  TAG="$(latest_tag "$CHANNEL")"
+  [[ -n "$TAG" ]] || die "No $CHANNEL release yet (no matching tags on origin)"
+  VERSION="${TAG#v}"
+  DEPLOYED="$(cat "$STATE_FILE" 2>/dev/null || true)"
+  if [[ "$VERSION" == "$DEPLOYED" && "$FORCE" == 0 ]]; then
+    log "Already on $VERSION, the newest $CHANNEL release; nothing to do (--force redeploys)"
+    exit 0
+  fi
+  git cat-file -e "$TAG:deploy/lib/release-tags.sh" 2>/dev/null || \
+    die "$TAG predates release channels and can't be deployed with --channel; deploy it with --branch or IMAGE_TAG instead"
+  if [[ -n "$DEPLOYED" && "$FORCE" == 0 ]] && version_gt "$(tag_base "$DEPLOYED")" "$(tag_base "$TAG")"; then
+    die "$DEPLOYED is deployed; $TAG would be a downgrade (databases only migrate forward). Use --force to deploy it anyway."
+  fi
+  log "Deploying $TAG (channel $CHANNEL; was ${DEPLOYED:-unknown})"
+  git checkout --quiet --detach "$TAG"
+  log "Now at $(git rev-parse --short HEAD) — $TAG"
+
+  # Continue with this release's own copy of the script and compose files.
+  export RMM_DEPLOY_VERSION="$VERSION"
+  exec "$REPO_ROOT/deploy/redeploy.sh" "${ORIG_ARGS[@]}" --no-sync
+fi
+
 if [[ "$DO_SYNC" == 1 ]]; then
   [[ -z "$BRANCH" ]] && BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   log "Syncing to origin/$BRANCH"
@@ -116,4 +178,9 @@ if [[ "$DO_RESTART" == 1 ]]; then
   docker compose -f "$COMPOSE_FILE" up -d --wait
 fi
 
-log "Redeploy complete."
+if [[ -n "${RMM_DEPLOY_VERSION:-}" && "$DO_RESTART" == 1 ]]; then
+  printf '%s\n' "$RMM_DEPLOY_VERSION" >"$STATE_FILE"
+  log "Redeploy complete: $RMM_DEPLOY_VERSION is running."
+else
+  log "Redeploy complete."
+fi

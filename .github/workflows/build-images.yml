@@ -1,0 +1,125 @@
+name: Build images
+
+# Builds the server, web and caddy images from one commit and pushes them to
+# GHCR as sha-<commit> plus the given tags. Reusable: called by CI (main →
+# "main"), Nightly ("nightly", "<version>") and Promote ("beta" or
+# "stable"/"latest", "<version>"). See docs/RELEASING.md.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to build (default: the commit of the triggering event)"
+        type: string
+        default: ""
+      version:
+        description: Version stamped into the bundled agents (default derived from git, see deploy/lib/agent-build.sh)
+        type: string
+        default: ""
+      tags:
+        description: Extra image tags, space separated
+        type: string
+        default: ""
+      push:
+        description: Push to GHCR (false builds only, e.g. for pull requests)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: server
+            dockerfile: server/Dockerfile
+            image: ghcr.io/codex666-cenotaph/rmmagic/server
+          - name: web
+            dockerfile: web/Dockerfile
+            image: ghcr.io/codex666-cenotaph/rmmagic/web
+          - name: caddy
+            dockerfile: server/internal/cloud/caddy.Dockerfile
+            image: ghcr.io/codex666-cenotaph/rmmagic/caddy
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # release tags / git describe for the version
+
+      - name: Version, tags and agent build args
+        id: v
+        env:
+          VERSION_IN: ${{ inputs.version }}
+          TAGS_IN: ${{ inputs.tags }}
+          IMAGE: ${{ matrix.image }}
+          RMM_UPDATE_SIGNING_KEY: ${{ secrets.RMM_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          source deploy/lib/agent-build.sh
+          version="${VERSION_IN:-$(agent_version)}"
+          sha=$(git rev-parse HEAD)
+          tags="$IMAGE:sha-${sha:0:7}"
+          for t in $TAGS_IN; do tags="$tags,$IMAGE:$t"; done
+          {
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "commit=${sha:0:7}"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          # Public half only; the private key never enters the image build.
+          if [ -n "$RMM_UPDATE_SIGNING_KEY" ]; then
+            printf '%s' "$RMM_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/k.pem"
+            echo "keys=$(openssl pkey -in "$RUNNER_TEMP/k.pem" -pubout -outform DER | tail -c 32 | base64 -w0)" >> "$GITHUB_OUTPUT"
+            rm -f "$RUNNER_TEMP/k.pem"
+          fi
+          echo "### ${{ matrix.name }} $version" >> "$GITHUB_STEP_SUMMARY"
+          echo "${tags//,/  }" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: inputs.push
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The cluster proxy checks rmmagic.build against the hash of the
+      # Dockerfile it was sent (cloud.CaddyBuildID) to spot stale images.
+      - name: Build ID
+        id: build
+        run: echo "id=$(sha256sum '${{ matrix.dockerfile }}' | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push ${{ matrix.name }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: ${{ inputs.push }}
+          tags: ${{ steps.v.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.v.outputs.sha }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            rmmagic.build=${{ steps.build.outputs.id }}
+          build-args: |
+            AGENT_VERSION=${{ steps.v.outputs.version }}
+            AGENT_COMMIT=${{ steps.v.outputs.commit }}
+            TRUSTED_UPDATE_KEYS=${{ steps.v.outputs.keys }}
+            CODESIGN_AZURE_VAULT=${{ inputs.push && vars.CODESIGN_AZURE_VAULT || '' }}
+            CODESIGN_AZURE_CERT=${{ vars.CODESIGN_AZURE_CERT }}
+            CODESIGN_AZURE_TENANT_ID=${{ vars.CODESIGN_AZURE_TENANT_ID }}
+            CODESIGN_AZURE_CLIENT_ID=${{ vars.CODESIGN_AZURE_CLIENT_ID }}
+            CODESIGN_TSA_URL=${{ vars.CODESIGN_TSA_URL }}
+          # Azure client secret for Authenticode-signing the bundled Windows
+          # agent (BuildKit secret; never stored in a layer).
+          secrets: |
+            codesign_client_secret=${{ secrets.CODESIGN_AZURE_CLIENT_SECRET }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

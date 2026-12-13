@@ -76,6 +76,15 @@ Integration tests (live RLS tenant-isolation probes, full API flows):
 make test-integration   # resets the dev database schema
 ```
 
+### Releases and deployments
+
+Changes reach `main` through pull requests. A nightly build of `main`
+deploys itself to the test instance, a tested nightly is promoted to beta
+for pilot sites, and an accepted beta becomes the release. Each
+installation follows one channel (`nightly`, `beta` or `stable`) with
+`deploy/install-auto-update.sh`. The current version is in `VERSION`.
+See `docs/RELEASING.md`.
+
 ### Upgrading from Postgres 16
 
 Postgres now runs version 19 in a new `postgres` volume. Postgres can't open

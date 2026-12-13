@@ -12,7 +12,8 @@ func TestCompareVersions(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want int
-	}{{"1.10.0", "1.9.2", 1}, {"1.8.2", "1.8.2", 0}, {"1.8", "1.8.1", -1}, {"2.0.0-rc1", "1.99", 1}} {
+	}{{"1.10.0", "1.9.2", 1}, {"1.8.2", "1.8.2", 0}, {"1.8", "1.8.1", -1}, {"2.0.0-rc1", "1.99", 1},
+		{"0.1.1", "0.1.1-beta.2", 1}, {"0.1.1-beta.1", "0.1.1-nightly.20261213", 1}, {"0.1.1-nightly.20261213.2", "0.1.1-nightly.20261214", -1}} {
 		if got := compareVersions(c.a, c.b); got != c.want {
 			t.Errorf("compareVersions(%q,%q)=%d want %d", c.a, c.b, got, c.want)
 		}

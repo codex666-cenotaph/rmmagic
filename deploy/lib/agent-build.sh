@@ -12,14 +12,26 @@
 # Usage: source this file, then call export_agent_build_args before
 # `docker compose ... build`.
 
-# Version stamped into the bundled agents: the git tag/commit of this
-# checkout ("0.1.0-12-gabc1234"); dirty trees get a timestamp so each
-# rebuild registers as a new release instead of colliding.
+# shellcheck source=release-tags.sh
+source "$(dirname "${BASH_SOURCE[0]}")/release-tags.sh"
+
+# Version stamped into the bundled agents (docs/RELEASING.md):
+#   - the release tag on this exact commit ("0.1.1", "0.1.1-beta.2",
+#     "0.1.1-nightly.20261213"), else
+#   - git describe from the nearest release tag ("0.1.1-nightly.20261213-3-gabc1234"), else
+#   - the VERSION file plus commit count and hash ("0.1.1-dev-57-g2c4c811").
+# Dirty trees get a timestamp so each rebuild registers as a new release
+# instead of colliding.
 agent_version() {
-  local raw
-  raw=$(git describe --tags --always --dirty 2>/dev/null || echo "")
+  local raw="" dirty=""
+  [[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]] && dirty=1
+  [[ -z "$dirty" ]] && raw=$(exact_release_tag HEAD)
+  [[ -z "$raw" ]] && raw=$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || true)
+  if [[ -z "$raw" ]]; then
+    raw="$(repo_version 2>/dev/null || echo 0.0.0)-dev-$(git rev-list --count HEAD 2>/dev/null || echo 0)-g$(git rev-parse --short HEAD 2>/dev/null || echo 0)"
+    [[ -n "$dirty" ]] && raw="${raw}-dirty"
+  fi
   raw="${raw#v}"
-  [[ -z "$raw" ]] && raw="dev"
   [[ "$raw" =~ ^[0-9]+\.[0-9]+ ]] || raw="0.0.0-$raw"
   [[ "$raw" == *-dirty ]] && raw="${raw}.$(date -u +%Y%m%d%H%M%S)"
   printf '%s' "$raw"

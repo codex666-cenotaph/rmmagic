@@ -65,7 +65,9 @@ services:
       # CloudManager cluster proxies: the Caddy image run on proxy servers,
       # and the acme-dns API for DNS-01 validation of customer domains
       # (optional; see the acme-dns service below).
-      RMM_CADDY_IMAGE: ${RMM_CADDY_IMAGE:-ghcr.io/codex666-cenotaph/rmmagic/caddy:latest}
+      # Defaults to the same tag as the other images, so a site on the
+      # nightly or beta channel runs proxies from its own build.
+      RMM_CADDY_IMAGE: ${RMM_CADDY_IMAGE:-ghcr.io/codex666-cenotaph/rmmagic/caddy:${IMAGE_TAG:-latest}}
       RMM_ACMEDNS_URL: ${RMM_ACMEDNS_URL:-}
       RMM_ACMEDNS_PROXY_URL: ${RMM_ACMEDNS_PROXY_URL:-}
     depends_on:

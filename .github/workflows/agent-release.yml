@@ -1,7 +1,9 @@
-name: Release
+name: Agent release
 
-# Builds signed agent binaries on a version tag, publishes them to a GitHub
-# Release, and emits an agent_releases registration manifest.
+# Builds signed agent binaries for a release tag, publishes them to a GitHub
+# Release, and emits an agent_releases registration manifest. Called by the
+# Promote workflow for every beta (pre-release, "beta" agent channel) and
+# release ("stable" channel); see docs/RELEASING.md.
 #
 # Signing model (M6): the agent embeds a trusted Ed25519 public key at build
 # time and verifies a detached Ed25519 signature over the exact binary bytes
@@ -9,9 +11,24 @@ name: Release
 # (PEM, generate with: openssl genpkey -algorithm ed25519 -out update_key.pem).
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build (vX.Y.Z or vX.Y.Z-beta.N); must already exist
+        type: string
+        required: true
+      channel:
+        description: Agent update channel in the manifest (stable or beta)
+        type: string
+        default: stable
+      prerelease:
+        description: Mark the GitHub release as a pre-release
+        type: boolean
+        default: false
+      make_latest:
+        description: Mark the GitHub release as the latest release
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -21,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
 
       - uses: actions/setup-go@v7
         with:
@@ -46,7 +65,7 @@ jobs:
 
       - name: Build signed binaries and packages
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ inputs.tag }}
         run: |
           # Strip a leading "v" from the tag for the package version.
           export VERSION="${VERSION#v}"
@@ -84,9 +103,10 @@ jobs:
           dist=agent/packaging/dist
           key="$RUNNER_TEMP/update_key.pem"
           repo="${{ github.repository }}"
-          tag="${{ github.ref_name }}"
+          tag="${{ inputs.tag }}"
+          channel="${{ inputs.channel }}"
           manifest="$dist/agent_releases.json"
-          echo '{"channel":"stable","tag":"'"$tag"'","releases":[]}' > "$manifest"
+          jq -n --arg channel "$channel" --arg tag "$tag" '{channel:$channel,tag:$tag,releases:[]}' > "$manifest"
 
           declare -A platforms=(
             ["rmmagent-linux-amd64"]="linux amd64"
@@ -105,8 +125,8 @@ jobs:
             tmp=$(mktemp)
             jq --arg os "$os" --arg arch "$arch" --arg url "$url" \
                --arg sha "$sha" --arg sig "$sig" --argjson size "$size" \
-               --arg version "${tag#v}" \
-               '.releases += [{"channel":"stable","version":$version,"os":$os,"arch":$arch,"url":$url,"sha256":$sha,"signature":$sig,"size_bytes":$size}]' \
+               --arg version "${tag#v}" --arg channel "$channel" \
+               '.releases += [{"channel":$channel,"version":$version,"os":$os,"arch":$arch,"url":$url,"sha256":$sha,"signature":$sig,"size_bytes":$size}]' \
                "$manifest" > "$tmp" && mv "$tmp" "$manifest"
           done
           (cd "$dist" && sha256sum rmmagent-* > SHA256SUMS)
@@ -115,6 +135,11 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.tag }}
+          prerelease: ${{ inputs.prerelease }}
+          make_latest: ${{ inputs.make_latest }}
+          generate_release_notes: true
           files: |
             agent/packaging/dist/rmmagent-linux-amd64
             agent/packaging/dist/rmmagent-linux-arm64

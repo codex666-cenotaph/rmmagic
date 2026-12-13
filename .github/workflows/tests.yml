@@ -1,0 +1,211 @@
+name: Tests
+
+# Every check a build must pass: build/vet/test of all Go modules, agent
+# cross-compiles, Windows packaging and tests, integration tests against
+# Postgres, the dashboard build, security scans and proto lint.
+# Reusable: run by CI (pushes and pull requests), Nightly and Promote, the
+# last two on the exact commit they are about to tag.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to test (default: the commit of the triggering event)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [server, agent, shared, collector]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Build
+        working-directory: ${{ matrix.module }}
+        run: go build ./...
+      - name: Vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+      - name: Test
+        working-directory: ${{ matrix.module }}
+        run: go test -race ./...
+
+  # The agent must keep cross-compiling for every endpoint OS (Windows agent
+  # phase 1); vet runs per-GOOS so platform-tagged files are checked too.
+  agent-cross-compile:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [windows, darwin]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Build (GOOS=${{ matrix.goos }})
+        working-directory: agent
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+        run: go build ./...
+      - name: Vet (GOOS=${{ matrix.goos }})
+        working-directory: agent
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+        run: go vet ./...
+
+  # Build the Windows MSI package using WiX v4 on a real Windows runner.
+  # Uploads rmmagent.exe and rmmagent.msi as build artifacts.
+  package-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Build agent binary (windows/amd64)
+        working-directory: agent
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory -Force packaging/dist | Out-Null
+          go build -ldflags="-s -w" -o packaging/dist/rmmagent-windows-amd64.exe ./cmd/rmmagent
+      - name: Install WiX Toolset v4
+        run: dotnet tool install --global wix --version "4.*"
+      - name: Add WiX to PATH
+        run: echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build MSI
+        working-directory: agent/packaging
+        run: wix build -d ProductVersion=0.0.0-dev -o dist/rmmagent-windows-amd64.msi rmmagent.wxs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rmmagent-windows
+          path: |
+            agent/packaging/dist/rmmagent-windows-amd64.exe
+            agent/packaging/dist/rmmagent-windows-amd64.msi
+
+  # Run the Windows-tagged unit tests on a real Windows runner so the
+  # registry/SCM helpers are exercised (build tags exclude them on Linux).
+  agent-windows-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+      - name: Test (windows/amd64)
+        working-directory: agent
+        run: go test ./internal/platform/...
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: rmm
+          POSTGRES_PASSWORD: rmm-ci
+          POSTGRES_DB: rmm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rmm"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Integration tests (RLS isolation probes, API flows)
+        working-directory: server
+        env:
+          RMM_TEST_DATABASE_URL: postgres://rmm:rmm-ci@localhost:5432/rmm?sslmode=disable
+        run: go test ./internal/api/ -run TestAPIIntegration -v
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build dashboard
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history so the gitleaks step can scan every commit, not a shallow clone.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: govulncheck
+        continue-on-error: true
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          (cd server && govulncheck ./...)
+          (cd agent && govulncheck ./...)
+          (cd collector && govulncheck ./...)
+      # Scan the full history deterministically. gitleaks-action@v2 derives a
+      # commit range from the event (<before>^..<head>); after force-pushes or
+      # resets that base ref is unreachable, so it scanned 0 bytes and reported
+      # a false "no leaks found" while exiting non-zero. A pinned, whole-repo
+      # `detect` has no range dependency. (fetch-depth: 0 above gives full history.)
+      - name: gitleaks (secret scan)
+        run: |
+          ver=8.24.3
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${ver}/gitleaks_${ver}_linux_x64.tar.gz" -o "$tmp/gitleaks.tar.gz"
+          tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks
+          "$tmp/gitleaks" detect --source . --redact -v --exit-code 2
+
+  proto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+      - name: Lint protos
+        working-directory: proto
+        run: buf lint

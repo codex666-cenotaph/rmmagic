@@ -278,8 +278,37 @@ export function fmtBytes(n: number): string {
   return `${i === 0 ? Math.round(v) : v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-// Compare dotted version strings ("1.4.2"); returns >0 if a is newer.
+// Build versions (see docs/RELEASING.md and shared/version/compare.go):
+// 0.1.1, 0.1.1-beta.2, 0.1.1-nightly.20261213[.2], 0.1.1-dev-57-gabc1234,
+// each optionally followed by git-describe "-N-g<hash>" and "-dirty".
+const BUILD_VERSION =
+  /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-(dev|alpha|nightly|beta|rc)((?:\.\d+)*))?(?:-(\d+)-g[0-9a-f]+)?(?:-dirty)?$/;
+const STAGE_RANK: Record<string, number> = { dev: 0, alpha: 1, nightly: 2, beta: 3, rc: 4, "": 5 };
+
+function buildVersionKey(v: string): number[] | null {
+  const m = BUILD_VERSION.exec(v);
+  if (!m) return null;
+  const pre = (m[5] ?? "").split(".").filter(Boolean).map(Number);
+  // Pre-release numbers padded with -1 so "nightly.20261213.2" sorts after
+  // "nightly.20261213" but before "nightly.20261214".
+  while (pre.length < 4) pre.push(-1);
+  // core, stage, pre-release numbers, commits since the tag.
+  return [Number(m[1]), Number(m[2]), Number(m[3] ?? 0), STAGE_RANK[m[4] ?? ""],
+    ...pre, Number(m[6] ?? 0)];
+}
+
+// Compare version strings; returns >0 if a is newer. Build versions follow
+// shared/version (nightly < beta < release for one X.Y.Z); anything else is
+// compared as dotted numbers ("1.4.2").
 export function compareVersions(a: string, b: string): number {
+  const ka = buildVersionKey(a);
+  const kb = buildVersionKey(b);
+  if (ka && kb && ka.length === kb.length) {
+    for (let i = 0; i < ka.length; i++) {
+      if (ka[i] !== kb[i]) return ka[i] - kb[i];
+    }
+    return 0;
+  }
   const pa = a.split(/[.\-+]/);
   const pb = b.split(/[.\-+]/);
   const n = Math.max(pa.length, pb.length);
