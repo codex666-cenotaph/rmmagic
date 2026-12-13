@@ -12,6 +12,7 @@ clients via `Authorization: Bearer rmm_<token>`.
 | POST /auth/mfa/verify | `{code}` (TOTP or recovery code) | 200 `{}` — upgrades pending session. 401 bad code. |
 | POST /auth/logout | – | 204 |
 | GET /auth/me | – | 200 `{user: {id, email, mfa_enabled}, tenant: {id, name, slug}, grants: [{scope_type, scope_id, permissions: [string]}]}` |
+| GET /version | – | 200 `{version, commit, channel: release\|beta\|nightly\|dev, protocol}`: the build this server runs (docs/RELEASING.md) |
 | POST /auth/mfa/setup | – | 200 `{secret, otpauth_url}` (authed, MFA not yet enabled) |
 | POST /auth/mfa/enable | `{code}` | 200 `{recovery_codes: [string]}` — shown once |
 

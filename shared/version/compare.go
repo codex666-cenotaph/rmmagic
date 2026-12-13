@@ -116,3 +116,22 @@ func AtLeast(have, want string) bool {
 	c, ok := Compare(have, want)
 	return ok && c >= 0
 }
+
+// Channel names the release stage of a build version: "release", "beta",
+// "nightly" or "dev" (untagged builds, git-describe builds after a tag, and
+// anything unrecognised). See docs/RELEASING.md.
+func Channel(v string) string {
+	m := describeRE.FindStringSubmatch(v)
+	if m == nil || m[6] != "" || strings.HasSuffix(v, "-dirty") {
+		return "dev"
+	}
+	switch m[4] {
+	case "":
+		return "release"
+	case "beta", "rc":
+		return "beta"
+	case "nightly":
+		return "nightly"
+	}
+	return "dev"
+}

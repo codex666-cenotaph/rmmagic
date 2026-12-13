@@ -1,7 +1,7 @@
 import { ComponentType, Fragment, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import { logout } from "./api/client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getVersion, logout } from "./api/client";
 import { useAuth } from "./auth";
 import { useTheme } from "./theme";
 import { Assistant, AssistantAsk } from "./components/Assistant";
@@ -302,8 +302,25 @@ function UserMenu({ email, tenant, onLogout }: { email: string; tenant: string; 
           <button type="button" role="menuitem" className="menu-item danger" onClick={onLogout}>
             Log out
           </button>
+          <VersionLine />
         </div>
       )}
+    </div>
+  );
+}
+
+// The build the server runs, at the foot of the user menu: which version
+// is live on a test or beta instance at a glance (docs/RELEASING.md).
+function VersionLine() {
+  const v = useQuery({ queryKey: ["server-version"], queryFn: getVersion, staleTime: 60_000 });
+  if (!v.data) return null;
+  const { version, commit, channel } = v.data;
+  return (
+    <div className="menu-foot" title={`Commit ${commit}`}>
+      <span>
+        rmmagic <span className="menu-version">{version}</span>
+      </span>
+      {channel !== "release" && <span className={`channel-pill channel-${channel}`}>{channel}</span>}
     </div>
   );
 }

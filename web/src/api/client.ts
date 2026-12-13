@@ -221,6 +221,15 @@ export const logout = () => request<void>("POST", "/auth/logout");
 
 export const getMe = () => request<Me>("GET", "/auth/me");
 
+// The build this server runs (docs/RELEASING.md).
+export interface ServerVersion {
+  version: string;
+  commit: string;
+  channel: "release" | "beta" | "nightly" | "dev";
+  protocol: number;
+}
+export const getVersion = () => request<ServerVersion>("GET", "/version");
+
 export const mfaSetup = () =>
   request<MfaSetupResponse>("POST", "/auth/mfa/setup");
 

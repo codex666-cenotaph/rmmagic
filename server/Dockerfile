@@ -12,7 +12,13 @@ COPY agent/ ./agent/
 COPY mcp/ ./mcp/
 COPY collector/ ./collector/
 
-RUN CGO_ENABLED=0 go build -o /app/rmmserver ./server/cmd/rmmserver
+# The build's version (docs/RELEASING.md), stamped into the server — shown
+# in the portal, GET /api/v1/version — and into the bundled agents below.
+ARG AGENT_VERSION=0.0.0-dev
+ARG AGENT_COMMIT=unknown
+RUN CGO_ENABLED=0 go build \
+      -ldflags "-X github.com/codex666-cenotaph/rmmagic/shared/version.Version=$AGENT_VERSION -X github.com/codex666-cenotaph/rmmagic/shared/version.Commit=$AGENT_COMMIT" \
+      -o /app/rmmserver ./server/cmd/rmmserver
 
 # Bundle the agent built from this same source. On startup the server signs
 # these with RMM_UPDATE_SIGNING_KEY and registers them as releases, so every
@@ -20,8 +26,6 @@ RUN CGO_ENABLED=0 go build -o /app/rmmserver ./server/cmd/rmmserver
 # TRUSTED_UPDATE_KEYS is the *public* key agents accept updates from (not a
 # secret); deploy.sh derives it from the signing key. Without it the agents
 # refuse all updates and the server will not register them.
-ARG AGENT_VERSION=0.0.0-dev
-ARG AGENT_COMMIT=unknown
 ARG TRUSTED_UPDATE_KEYS=
 ARG AGENT_TARGETS="linux/amd64 linux/arm64 windows/amd64"
 RUN set -eu; mkdir -p /app/agents; \

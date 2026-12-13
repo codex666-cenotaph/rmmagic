@@ -44,3 +44,23 @@ func TestAtLeast(t *testing.T) {
 		}
 	}
 }
+
+func TestChannel(t *testing.T) {
+	for v, want := range map[string]string{
+		"0.1.1":                             "release",
+		"v0.1.1":                            "release",
+		"0.1.1-beta.2":                      "beta",
+		"0.1.1-nightly.20261213":            "nightly",
+		"0.1.1-nightly.20261213.2":          "nightly",
+		"0.1.1-nightly.20261213-3-gabc1234": "dev", // built after the nightly
+		"0.1.0-66-g7eb1a0e":                 "dev",
+		"0.1.1-dev-57-g2c4c811":             "dev",
+		"0.1.1-dirty":                       "dev",
+		"0.0.0-dev":                         "dev",
+		"something":                         "dev",
+	} {
+		if got := Channel(v); got != want {
+			t.Errorf("Channel(%q) = %q, want %q", v, got, want)
+		}
+	}
+}

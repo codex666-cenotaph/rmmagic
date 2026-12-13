@@ -105,6 +105,7 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/auth/mfa/verify", Perm: PermSelf, AllowPendingMFA: true, Handler: s.handleMFAVerify},
 		{Method: "POST", Pattern: "/api/v1/auth/logout", Perm: PermSelf, AllowPendingMFA: true, Handler: s.handleLogout},
 		{Method: "GET", Pattern: "/api/v1/auth/me", Perm: PermSelf, Handler: s.handleMe},
+		{Method: "GET", Pattern: "/api/v1/version", Perm: PermSelf, Handler: s.handleVersion},
 		{Method: "POST", Pattern: "/api/v1/auth/mfa/setup", Perm: PermSelf, Handler: s.handleMFASetup},
 		{Method: "POST", Pattern: "/api/v1/auth/mfa/enable", Perm: PermSelf, Handler: s.handleMFAEnable},
 

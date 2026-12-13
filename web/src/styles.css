@@ -812,6 +812,44 @@ label:has(> input[type="radio"]:first-child) {
   background: var(--red-soft);
 }
 
+.menu-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px 4px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.menu-version {
+  font-family: var(--mono);
+  color: var(--text);
+  user-select: all;
+}
+
+.channel-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: var(--surface-2);
+  color: var(--text-dim);
+}
+
+.channel-pill.channel-beta {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.channel-pill.channel-nightly {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
 /* ---- Body: icon rail + content ---- */
 
 .shell-body {
