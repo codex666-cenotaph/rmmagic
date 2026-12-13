@@ -13,6 +13,9 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
+// maxEmailLen is the longest email address accepted (RFC 5321 path limit).
+const maxEmailLen = 254
+
 // dummyHash equalizes login timing when the email is unknown.
 var dummyHash, _ = auth.HashPassword("dummy-password-for-timing")
 
@@ -30,8 +33,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := clientIP(r)
-	if !s.loginLimiter.Allow(ip+"|"+req.Email) || !s.loginLimiter.Allow(ip) {
+	// An address is at most 254 characters (RFC 5321); refuse anything
+	// longer before it reaches the limiter.
+	if len(req.Email) > maxEmailLen {
+		writeError(w, http.StatusBadRequest, "invalid email")
+		return
+	}
+
+	ip := s.clientIP(r)
+	// Per-address bucket first, so a refused address records no
+	// per-email state.
+	if !s.loginLimiter.Allow(ip) || !s.loginLimiter.Allow(ip+"|"+req.Email) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
 	}
@@ -116,7 +128,7 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Code = strings.TrimSpace(req.Code)
 
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if !s.loginLimiter.Allow("mfa|" + si.UserID.String()) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
@@ -277,7 +289,7 @@ func (s *Server) handleMFAEnable(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 
 	var resp struct {
 		RecoveryCodes []string `json:"recovery_codes"`

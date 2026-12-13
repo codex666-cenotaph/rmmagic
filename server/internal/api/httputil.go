@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -71,32 +73,115 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // rateLimiter is a small fixed-window in-memory limiter, good enough
 // for single-instance M1 (Redis-backed limiting arrives with the
 // horizontal-scaling work).
+//
+// Memory is bounded: keys longer than maxLimiterKeyLen are stored as a
+// hash, expired keys are swept at most once per window, and at most
+// maxKeys keys are tracked (further new keys are refused until the
+// next sweep frees room, so a flood fails closed instead of exhausting
+// memory).
 type rateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	maxKeys   int
+	hits      map[string][]time.Time
+	lastSweep time.Time
+	now       func() time.Time // tests
 }
+
+const (
+	maxLimiterKeyLen     = 128
+	defaultLimiterMaxKey = 100_000
+)
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
-	return &rateLimiter{limit: limit, window: window, hits: map[string][]time.Time{}}
+	return &rateLimiter{
+		limit: limit, window: window, maxKeys: defaultLimiterMaxKey,
+		hits: map[string][]time.Time{}, now: time.Now,
+	}
 }
 
-func (l *rateLimiter) Allow(key string) bool {
-	now := time.Now()
-	cutoff := now.Add(-l.window)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	kept := l.hits[key][:0]
-	for _, t := range l.hits[key] {
+// limiterKey caps the stored key size: over-long keys are replaced by
+// their SHA-256, so an attacker-chosen component (e.g. an email) cannot
+// make each entry large.
+func limiterKey(key string) string {
+	if len(key) <= maxLimiterKeyLen {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// recent returns the timestamps of key still inside the window,
+// deleting the key when none remain. Caller holds l.mu.
+func (l *rateLimiter) recent(key string, cutoff time.Time) []time.Time {
+	ts, ok := l.hits[key]
+	if !ok {
+		return nil
+	}
+	kept := ts[:0]
+	for _, t := range ts {
 		if t.After(cutoff) {
 			kept = append(kept, t)
 		}
 	}
+	if len(kept) == 0 {
+		delete(l.hits, key)
+		return nil
+	}
+	l.hits[key] = kept
+	return kept
+}
+
+// sweep drops every expired key if the last sweep is at least every
+// ago. Caller holds l.mu.
+func (l *rateLimiter) sweep(now time.Time, every time.Duration) {
+	if now.Sub(l.lastSweep) < every {
+		return
+	}
+	l.lastSweep = now
+	cutoff := now.Add(-l.window)
+	for k := range l.hits {
+		l.recent(k, cutoff)
+	}
+}
+
+// Blocked reports whether key has used up its budget, without
+// recording an attempt.
+func (l *rateLimiter) Blocked(key string) bool {
+	key = limiterKey(key)
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(key, now.Add(-l.window))) >= l.limit
+}
+
+// Allow records an attempt for key and reports whether it is within
+// the budget. A refused attempt is not recorded.
+func (l *rateLimiter) Allow(key string) bool {
+	key = limiterKey(key)
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(now, l.window)
+	kept := l.recent(key, now.Add(-l.window))
 	if len(kept) >= l.limit {
-		l.hits[key] = kept
 		return false
+	}
+	if kept == nil && len(l.hits) >= l.maxKeys {
+		// Sweep early, but not on every request of a flood.
+		l.sweep(now, min(time.Second, l.window))
+		if len(l.hits) >= l.maxKeys {
+			return false
+		}
 	}
 	l.hits[key] = append(kept, now)
 	return true
+}
+
+// size is the number of tracked keys (tests).
+func (l *rateLimiter) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.hits)
 }

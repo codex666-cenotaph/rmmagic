@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/clientip"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/osupdate"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
@@ -51,6 +52,9 @@ type Gateway struct {
 	// start its next task as soon as the result arrives; without it the
 	// worker advances migrations on its tick.
 	Box *secrets.Box
+	// ClientIP resolves the agent's real address behind a trusted
+	// reverse proxy (for logging). Nil uses the direct peer.
+	ClientIP *clientip.Resolver
 	// InsecureAllowed permits non-TLS upgrades (dev only).
 }
 
@@ -72,7 +76,7 @@ func (g *Gateway) HandleConnect(w http.ResponseWriter, r *http.Request) {
 	ac := &agentConn{ws: ws}
 	deviceID, tenantID, err := g.authenticate(r.Context(), ac)
 	if err != nil {
-		g.Log.Info("agent auth failed", "error", err, "remote", r.RemoteAddr)
+		g.Log.Info("agent auth failed", "error", err, "remote", g.ClientIP.IP(r))
 		ws.Close(websocket.StatusPolicyViolation, "authentication failed")
 		return
 	}

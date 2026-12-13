@@ -39,8 +39,8 @@ func (s *Server) handleCollectorEnroll(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ip := clientIP(r)
-	if !s.loginLimiter.Allow("enroll|" + ip) {
+	ip := s.clientIP(r)
+	if s.enrollFailLimiter.Blocked(ip) || !s.enrollLimiter.Allow(ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
 	}
@@ -74,6 +74,7 @@ func (s *Server) handleCollectorEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil || tok.Kind != store.TokenKindCollector || tok.RevokedAt != nil ||
 		tok.ExpiresAt.Before(time.Now()) || tok.UseCount >= tok.MaxUses {
+		s.enrollFailLimiter.Allow(ip)
 		writeError(w, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}
@@ -174,7 +175,7 @@ func (s *Server) handleCollectorTargets(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	out := hardware.TargetsResponse{Targets: []hardware.Target{}}
 	err = s.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
-		if err := store.TouchCollector(ctx, tx, collectorID, clientIP(r), r.Header.Get("X-Collector-Version")); err != nil {
+		if err := store.TouchCollector(ctx, tx, collectorID, s.clientIP(r), r.Header.Get("X-Collector-Version")); err != nil {
 			return err
 		}
 		c, err := store.GetCollector(ctx, tx, collectorID)
@@ -251,7 +252,7 @@ func (s *Server) handleCollectorSnapshots(w http.ResponseWriter, r *http.Request
 	ctx := r.Context()
 	accepted := 0
 	err = s.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
-		if err := store.TouchCollector(ctx, tx, collectorID, clientIP(r), truncate(req.Version, 64)); err != nil {
+		if err := store.TouchCollector(ctx, tx, collectorID, s.clientIP(r), truncate(req.Version, 64)); err != nil {
 			return err
 		}
 		for _, snap := range req.Snapshots {

@@ -8,7 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
+
 	"net/http"
 	"os"
 	"sync"
@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/clientip"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
@@ -55,7 +56,18 @@ type Server struct {
 	// wizard's package search (downloaded on first use).
 	Winget *winget.Catalog
 
+	// ClientIP resolves the real client address, honouring forwarding
+	// headers only from trusted proxies (RMM_TRUSTED_PROXIES). Nil
+	// trusts no proxy: the direct peer address is used.
+	ClientIP *clientip.Resolver
+
 	loginLimiter *rateLimiter
+	// enrollLimiter bounds enrollment requests per client address; it
+	// is generous so a site enrolling many machines from behind one NAT
+	// address still works. enrollFailLimiter is the tight budget of
+	// failed (bad-token) attempts per address that stops token guessing.
+	enrollLimiter     *rateLimiter
+	enrollFailLimiter *rateLimiter
 
 	// bundled is the outcome of registering the agent binaries compiled
 	// into this server image (see bundled_agents.go), shown on Agent
@@ -72,15 +84,17 @@ type Server struct {
 
 func NewServer(st *store.Store, box *secrets.Box, log *slog.Logger, cookieSecure bool) *Server {
 	return &Server{
-		Store:        st,
-		Box:          box,
-		Log:          log,
-		CookieSecure: cookieSecure,
-		SessionTTL:   12 * time.Hour,
-		TOTPIssuer:   "rmmagic",
-		BlastRadius:  defaultBlastRadius,
-		loginLimiter: newRateLimiter(10, time.Minute),
-		Winget:       winget.NewCatalog(os.Getenv("RMM_WINGET_SOURCE_URL")),
+		Store:             st,
+		Box:               box,
+		Log:               log,
+		CookieSecure:      cookieSecure,
+		SessionTTL:        12 * time.Hour,
+		TOTPIssuer:        "rmmagic",
+		BlastRadius:       defaultBlastRadius,
+		loginLimiter:      newRateLimiter(10, time.Minute),
+		enrollLimiter:     newRateLimiter(enrollPerMinute, time.Minute),
+		enrollFailLimiter: newRateLimiter(10, time.Minute),
+		Winget:            winget.NewCatalog(os.Getenv("RMM_WINGET_SOURCE_URL")),
 	}
 }
 
@@ -414,12 +428,14 @@ func sessionFrom(ctx context.Context) (*sessionInfo, bool) {
 	return si, ok
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// enrollPerMinute is the per-address enrollment budget: enough for a
+// mass rollout of a site behind one NAT address, while failed attempts
+// are separately held to enrollFailLimiter.
+const enrollPerMinute = 600
+
+// clientIP is the address of the client behind r (see ClientIP).
+func (s *Server) clientIP(r *http.Request) string {
+	return s.ClientIP.IP(r)
 }
 
 // requireAuth authenticates the request (session cookie or bearer API
@@ -428,7 +444,7 @@ func clientIP(r *http.Request) string {
 // the fine-grained scope check against the specific resource.
 func (s *Server) requireAuth(rt Route, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), ctxIP, clientIP(r))
+		ctx := context.WithValue(r.Context(), ctxIP, s.clientIP(r))
 
 		if tok := bearerToken(r); tok != "" && auth.IsAPIToken(tok) {
 			p, err := s.authAPIToken(ctx, tok)

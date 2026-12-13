@@ -261,8 +261,10 @@ func TestAPIIntegration(t *testing.T) {
 	testCloudFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	// Earlier flows used up the per-IP enrollment budget.
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	srv.enrollFailLimiter = newRateLimiter(10, time.Minute)
 	testRemoteAccessFlow(t, ts.URL, alpha, beta, siteID, appStore, gw)
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	srv.enrollFailLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
 }
