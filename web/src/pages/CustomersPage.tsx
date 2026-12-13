@@ -1,8 +1,10 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, Modal, PageHeader, fmtTime, IconActions, IconButton } from "../components/ui";
+import { DeviceStatusBadge, ErrorText, HealthBadge, Modal, PageHeader, fmtRelative, fmtTime, IconActions, IconButton } from "../components/ui";
+import { TenantHealthBadge, TenantStatusBadge } from "./cloud/common";
 import { EditIcon, MapPinIcon, TrashIcon } from "../components/icons";
 
 export function CustomersPage() {
@@ -154,7 +156,7 @@ function CustomerRow({
         <td>
           <IconActions>
             <IconButton
-              label={expanded ? "Hide sites" : "Show sites"}
+              label={expanded ? "Hide details" : "Show sites, devices, users and tenants"}
               name={customer.name}
               icon={<MapPinIcon />}
               tone={expanded ? "primary" : undefined}
@@ -181,11 +183,218 @@ function CustomerRow({
       {expanded && (
         <tr className="row-detail">
           <td colSpan={3}>
-            <SitesPanel customerId={customer.id} canManage={canManage} />
+            <CustomerPanel customerId={customer.id} canManage={canManage} />
           </td>
         </tr>
       )}
     </>
+  );
+}
+
+type CustomerTab = "sites" | "devices" | "users" | "tenants";
+
+// CustomerPanel is what an expanded customer shows: its sites, devices,
+// users and CloudManager tenants, one tab each (only the tabs the user may
+// see).
+function CustomerPanel({ customerId, canManage }: { customerId: string; canManage: boolean }) {
+  const { can } = useAuth();
+  const tabs: [CustomerTab, string][] = [["sites", "Sites"]];
+  if (can("devices.read")) tabs.push(["devices", "Devices"]);
+  if (can("users.read")) tabs.push(["users", "Users"]);
+  if (can("cloud.read")) tabs.push(["tenants", "Tenants"]);
+  const [tab, setTab] = useState<CustomerTab>("sites");
+  return (
+    <div className="customer-panel">
+      <div className="tabs" role="tablist" aria-label="Customer details">
+        {tabs.map(([t, label]) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            className={tab === t ? "tab active" : "tab"}
+            onClick={() => setTab(t)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "sites" && <SitesPanel customerId={customerId} canManage={canManage} />}
+      {tab === "devices" && <CustomerDevices customerId={customerId} />}
+      {tab === "users" && <CustomerUsers customerId={customerId} />}
+      {tab === "tenants" && <CustomerTenants customerId={customerId} />}
+    </div>
+  );
+}
+
+const OS_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", darwin: "macOS" };
+
+function CustomerDevices({ customerId }: { customerId: string }) {
+  const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices });
+  if (devices.isLoading) return <p className="muted">Loading devices…</p>;
+  if (devices.error) return <ErrorText error={devices.error} />;
+  const list = (devices.data?.devices ?? [])
+    .filter((d) => d.customer_id === customerId)
+    .sort((a, b) => a.hostname.localeCompare(b.hostname));
+  return (
+    <div className="sites-panel">
+      <div className="sites-panel-head">
+        <strong>Devices</strong>
+        <span className="muted">
+          {list.length} device{list.length === 1 ? "" : "s"} across this customer&apos;s sites.{" "}
+          <Link to={`/devices?customer=${customerId}`}>Open in Devices</Link>
+        </span>
+      </div>
+      {list.length === 0 ? (
+        <p className="sites-empty">No devices enrolled yet.</p>
+      ) : (
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Site</th>
+              <th>OS</th>
+              <th>Status</th>
+              <th>Health</th>
+              <th>Last seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((d) => (
+              <tr key={d.id}>
+                <td>
+                  <Link to={`/devices/${d.id}`}>{d.hostname}</Link>
+                </td>
+                <td>{d.site_name}</td>
+                <td>{OS_NAMES[d.os] ?? d.os}</td>
+                <td>
+                  <DeviceStatusBadge status={d.status} online={d.online} />
+                </td>
+                <td>
+                  <HealthBadge status={d.health} reason={d.health_reason} />
+                </td>
+                <td className="muted">{d.last_seen_at ? fmtRelative(d.last_seen_at) : "never"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+// Users with a role on this customer or one of its sites. Users with a
+// tenant-wide role can reach every customer; they're counted, not listed.
+function CustomerUsers({ customerId }: { customerId: string }) {
+  const users = useQuery({ queryKey: ["users"], queryFn: api.listUsers });
+  const sites = useQuery({ queryKey: ["sites", customerId], queryFn: () => api.listSites(customerId) });
+  if (users.isLoading || sites.isLoading) return <p className="muted">Loading users…</p>;
+  if (users.error) return <ErrorText error={users.error} />;
+  const siteNames = new Map((sites.data?.sites ?? []).map((s) => [s.id, s.name]));
+  const scoped: { user: api.User; roles: string[] }[] = [];
+  let tenantWide = 0;
+  for (const u of users.data?.users ?? []) {
+    const roles: string[] = [];
+    for (const a of u.assignments) {
+      if (a.scope_type === "customer" && a.scope_id === customerId) roles.push(a.role_name);
+      else if (a.scope_type === "site" && a.scope_id && siteNames.has(a.scope_id))
+        roles.push(`${a.role_name} (site ${siteNames.get(a.scope_id)})`);
+    }
+    if (roles.length > 0) scoped.push({ user: u, roles });
+    else if (u.status === "active" && u.assignments.some((a) => a.scope_type === "tenant")) tenantWide++;
+  }
+  scoped.sort((a, b) => a.user.email.localeCompare(b.user.email));
+  return (
+    <div className="sites-panel">
+      <div className="sites-panel-head">
+        <strong>Users</strong>
+        <span className="muted">
+          Users with a role on this customer or its sites
+          {tenantWide > 0 && `; ${tenantWide} more user${tenantWide === 1 ? " has" : "s have"} tenant-wide access`}.{" "}
+          <Link to="/users">Manage users</Link>
+        </span>
+      </div>
+      {scoped.length === 0 ? (
+        <p className="sites-empty">No users are assigned to this customer specifically.</p>
+      ) : (
+        <table className="data">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Roles</th>
+              <th>Status</th>
+              <th>MFA</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scoped.map(({ user, roles }) => (
+              <tr key={user.id}>
+                <td>{user.email}</td>
+                <td>{roles.join(", ")}</td>
+                <td>
+                  <span className={user.status === "active" ? "badge badge-ok" : "badge"}>{user.status}</span>
+                </td>
+                <td>{user.mfa_enabled ? "on" : <span className="muted">off</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+// The customer's CloudManager tenants.
+function CustomerTenants({ customerId }: { customerId: string }) {
+  const tenants = useQuery({ queryKey: ["cloud-tenants"], queryFn: () => api.listCloudTenants() });
+  if (tenants.isLoading) return <p className="muted">Loading tenants…</p>;
+  if (tenants.error) return <ErrorText error={tenants.error} />;
+  const list = (tenants.data?.tenants ?? [])
+    .filter((t) => t.customer_id === customerId)
+    .sort((a, b) => (a.display_name || a.name).localeCompare(b.display_name || b.name));
+  return (
+    <div className="sites-panel">
+      <div className="sites-panel-head">
+        <strong>Tenants</strong>
+        <span className="muted">
+          CloudManager environments hosted for this customer.{" "}
+          <Link to={`/cloud/tenants?customer=${customerId}`}>Open in CloudManager</Link>
+        </span>
+      </div>
+      {list.length === 0 ? (
+        <p className="sites-empty">No tenants assigned to this customer.</p>
+      ) : (
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Tenant</th>
+              <th>Template</th>
+              <th>Server</th>
+              <th>Status</th>
+              <th>Health</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((t) => (
+              <tr key={t.id}>
+                <td>
+                  <Link to={`/cloud/tenants?focus=${t.id}`}>{t.display_name || t.name}</Link>
+                  {t.display_name && t.display_name !== t.name && <span className="muted mono"> {t.name}</span>}
+                </td>
+                <td>{t.template_name ?? <span className="muted">—</span>}</td>
+                <td>{t.server_name}</td>
+                <td>
+                  <TenantStatusBadge tenant={t} />
+                </td>
+                <td>
+                  <TenantHealthBadge tenant={t} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 
