@@ -7,6 +7,7 @@ import { useTheme } from "./theme";
 import { Assistant, AssistantAsk } from "./components/Assistant";
 import { buildIssuePrompt, isIssueTag, ISSUE_SELECTOR, markIssueTags } from "./components/askAI";
 import { IssuePopover } from "./components/IssuePopover";
+import { watchTableLabels } from "./components/responsiveTables";
 import {
   CommandPalette,
   PaletteAction,
@@ -386,7 +387,9 @@ export function AppShell() {
       }
     });
     obs.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "title"] });
+    const stopTableLabels = watchTableLabels(document.body);
     return () => {
+      stopTableLabels();
       document.removeEventListener("click", onClick, true);
       document.removeEventListener("keydown", onKey, true);
       obs.disconnect();

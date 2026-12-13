@@ -7557,3 +7557,108 @@ button.dataset-card.active {
   font-size: 12px;
   font-weight: 500;
 }
+
+/* ============================================================
+   Tables on phones — each row becomes a card. Every body cell
+   carries its column name in data-label (components/
+   responsiveTables.ts); the first cell is the row's title.
+   ============================================================ */
+@media (max-width: 720px) {
+  table.data,
+  table.data-table {
+    display: block;
+    overflow: visible;
+    white-space: normal;
+  }
+  table.data > thead,
+  table.data-table > thead {
+    display: none;
+  }
+  table.data > tbody,
+  table.data-table > tbody {
+    display: block;
+  }
+  table.data > tbody > tr,
+  table.data-table > tbody > tr {
+    display: block;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  table.data > tbody > tr:last-child,
+  table.data-table > tbody > tr:last-child {
+    border-bottom: none;
+  }
+  table.data > tbody > tr > td,
+  table.data-table > tbody > tr > td {
+    display: block;
+    position: relative;
+    /* Inline widths are for the desktop columns. */
+    width: auto !important;
+    max-width: none !important;
+    min-height: 0;
+    padding: 4px 0 4px calc(34% + 10px);
+    border-bottom: none;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  table.data > tbody > tr > td::before,
+  table.data-table > tbody > tr > td::before {
+    content: attr(data-label);
+    position: absolute;
+    top: 6px;
+    left: 0;
+    width: 34%;
+    color: var(--text-faint);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    line-height: 1.5;
+    text-transform: uppercase;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The title cell, cells without a column name and spanning cells use
+     the card's full width. */
+  table.data > tbody > tr > td:first-child,
+  table.data-table > tbody > tr > td:first-child,
+  table.data > tbody > tr > td:not([data-label]),
+  table.data-table > tbody > tr > td:not([data-label]) {
+    padding-left: 0;
+  }
+  table.data > tbody > tr > td:first-child::before,
+  table.data-table > tbody > tr > td:first-child::before,
+  table.data > tbody > tr > td:not([data-label])::before,
+  table.data-table > tbody > tr > td:not([data-label])::before {
+    display: none;
+  }
+  table.data > tbody > tr > td:first-child,
+  table.data-table > tbody > tr > td:first-child {
+    padding-bottom: 6px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  table.data > tbody > tr > td:empty,
+  table.data-table > tbody > tr > td:empty {
+    display: none;
+  }
+  /* An expanded row and its detail row read as one grey card. */
+  table.data > tbody > tr.row-expanded,
+  table.data > tbody > tr.row-detail {
+    background: var(--surface-2);
+  }
+  table.data > tbody > tr.row-expanded > td {
+    background: transparent;
+  }
+  /* A detail row (an expanded customer) holds its own content. */
+  table.data > tbody > tr.row-detail,
+  table.data-table > tbody > tr.row-detail {
+    padding: 0 10px 10px;
+  }
+  table.data > tbody > tr.row-detail > td,
+  table.data-table > tbody > tr.row-detail > td {
+    font-size: 13.5px;
+    font-weight: 400;
+  }
+}
