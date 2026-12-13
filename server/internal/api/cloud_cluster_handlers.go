@@ -636,6 +636,9 @@ func (s *Server) handleRemoveCloudClusterServer(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleCreateCloudCluster(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req cloudClusterReq
@@ -687,6 +690,9 @@ func joinCluster(ctx context.Context, tx pgx.Tx, serverID, clusterID uuid.UUID) 
 }
 
 func (s *Server) handleUpdateCloudCluster(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -728,6 +734,9 @@ func (s *Server) handleUpdateCloudCluster(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleDeleteCloudCluster(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -768,6 +777,9 @@ func (s *Server) handleDeleteCloudCluster(w http.ResponseWriter, r *http.Request
 // handleSyncCloudCluster pushes the cluster's proxy config now, even when
 // the proxy reportedly runs it already (e.g. after rebuilding the server).
 func (s *Server) handleSyncCloudCluster(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")

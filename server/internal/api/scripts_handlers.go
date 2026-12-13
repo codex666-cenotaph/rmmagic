@@ -163,6 +163,9 @@ func (b *scriptBody) tags() []string {
 }
 
 func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermScriptsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req scriptBody
@@ -191,6 +194,9 @@ func (s *Server) handleCreateScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermScriptsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -224,6 +230,9 @@ func (s *Server) handleUpdateScript(w http.ResponseWriter, r *http.Request) {
 // API token (which is what the MCP server uses) or a call replayed by the
 // assistant is refused, so an AI can never approve its own scripts.
 func (s *Server) handleSetScriptAIClearance(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermScriptsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	if via, _ := ctx.Value(ctxVia).(string); via != "" || p.APITokenID != nil {
@@ -265,6 +274,9 @@ func (s *Server) handleSetScriptAIClearance(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleArchiveScript(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermScriptsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")

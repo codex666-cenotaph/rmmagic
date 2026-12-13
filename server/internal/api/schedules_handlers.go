@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,48 @@ import (
 )
 
 var errScheduleScriptChange = errors.New("script_id of an existing schedule can't be changed; create a new schedule instead")
+
+// errScheduleTargetTenantWide refuses a tag or OS target to a principal
+// without a tenant-wide grant.
+var errScheduleTargetTenantWide = errors.New("a schedule that targets a tag or an OS picks up matching devices anywhere in the organization when it fires: it needs scripts.execute for the whole organization")
+
+// authorizeScheduleTarget checks perm on what a schedule's target can
+// reach whenever it fires, not only on the devices it matches now: the
+// worker resolves the target again at every run. A site or customer
+// target needs perm there (an empty site of another customer is still
+// out of scope); a tag or OS target can come to match any device in the
+// tenant, so it needs perm tenant-wide. Device-ID targets cannot grow;
+// resolveAuthorizedTarget checks their sites.
+func authorizeScheduleTarget(ctx context.Context, tx pgx.Tx, target store.JobTarget, perm auth.Permission) error {
+	switch {
+	case target.SiteID != nil:
+		return requireInTx(ctx, tx, perm, auth.Scope{Type: auth.ScopeSite, ID: *target.SiteID})
+	case target.CustomerID != nil:
+		return requireInTx(ctx, tx, perm, auth.Scope{Type: auth.ScopeCustomer, ID: *target.CustomerID})
+	case target.Tag != "", target.OS != "":
+		if requireInTx(ctx, tx, perm, auth.TenantScope()) != nil {
+			return errScheduleTargetTenantWide
+		}
+	}
+	return nil
+}
+
+// authorizeExistingSchedule checks that the caller may act on every
+// device the schedule's current target can reach, so a scoped principal
+// can neither change nor delete another customer's schedule.
+func authorizeExistingSchedule(ctx context.Context, tx pgx.Tx, sch store.Schedule) error {
+	var target store.JobTarget
+	if err := json.Unmarshal(sch.Target, &target); err != nil {
+		// An unreadable target can't be scoped: only a tenant-wide grant may touch it.
+		return requireInTx(ctx, tx, auth.PermScriptsExecute, auth.TenantScope())
+	}
+	if err := authorizeScheduleTarget(ctx, tx, target, auth.PermScriptsExecute); err != nil {
+		// Hide schedules outside the caller's scope (404, not 403).
+		return auth.ErrForbidden
+	}
+	_, err := resolveAuthorizedTarget(ctx, tx, target, auth.PermScriptsExecute)
+	return err
+}
 
 // Schedules fire in UTC: cron expressions are evaluated against UTC
 // wall-clock time by the worker.
@@ -213,6 +256,9 @@ func (s *Server) upsertSchedule(w http.ResponseWriter, r *http.Request, id uuid.
 			if err != nil {
 				return err
 			}
+			if err := authorizeExistingSchedule(ctx, tx, existing); err != nil {
+				return err
+			}
 			if req.ScriptID != existing.ScriptID {
 				return errScheduleScriptChange
 			}
@@ -226,6 +272,9 @@ func (s *Server) upsertSchedule(w http.ResponseWriter, r *http.Request, id uuid.
 		}
 		if viaAI && !sc.AICleared {
 			return errScriptNotAICleared
+		}
+		if err := authorizeScheduleTarget(ctx, tx, req.Target, auth.PermScriptsExecute); err != nil {
+			return err
 		}
 		devices, err := resolveAuthorizedTarget(ctx, tx, req.Target, auth.PermScriptsExecute)
 		if err != nil {
@@ -265,6 +314,9 @@ func (s *Server) upsertSchedule(w http.ResponseWriter, r *http.Request, id uuid.
 	case errors.Is(err, errScheduleScriptChange):
 		writeError(w, http.StatusBadRequest, errScheduleScriptChange.Error())
 		return
+	case errors.Is(err, errScheduleTargetTenantWide):
+		writeError(w, http.StatusForbidden, errScheduleTargetTenantWide.Error())
+		return
 	case err != nil:
 		writeStoreError(w, err)
 		return
@@ -287,6 +339,13 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		existing, err := store.GetSchedule(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := authorizeExistingSchedule(ctx, tx, existing); err != nil {
+			return err
+		}
 		if err := store.DeleteSchedule(ctx, tx, id); err != nil {
 			return err
 		}
