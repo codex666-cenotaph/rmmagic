@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 
@@ -33,11 +34,27 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		deviceID = &id
 	}
 
-	var als []store.Alert
+	// Scope-filter in SQL (before LIMIT): a customer- or site-scoped
+	// principal sees only alerts on devices in its granted customers or
+	// sites, mirroring visibleDevices / handleListJobs.
+	var scope *store.AlertScope
+	if !p.HasTenantWide(auth.PermAlertsRead) {
+		scope = &store.AlertScope{
+			CustomerIDs: p.CustomerIDsWith(auth.PermAlertsRead),
+			SiteIDs:     p.SiteIDsWith(auth.PermAlertsRead),
+		}
+	}
+
+	als := []store.Alert{}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		var err error
-		als, err = store.ListAlerts(ctx, tx, status, deviceID, limit)
-		return err
+		list, err := store.ListAlerts(ctx, tx, status, deviceID, scope, limit)
+		if err != nil {
+			return err
+		}
+		if list != nil {
+			als = list
+		}
+		return nil
 	})
 	if err != nil {
 		writeStoreError(w, err)
@@ -56,7 +73,7 @@ func (s *Server) handleGetAlert(w http.ResponseWriter, r *http.Request) {
 	var al store.Alert
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
-		al, err = store.GetAlert(ctx, tx, id)
+		al, err = getAuthorizedAlert(ctx, tx, auth.PermAlertsRead, id)
 		return err
 	})
 	if err != nil {
@@ -74,6 +91,9 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
+		if _, err := getAuthorizedAlert(ctx, tx, auth.PermAlertsManage, id); err != nil {
+			return err
+		}
 		return store.AckAlert(ctx, tx, id, p.UserID)
 	})
 	if err != nil {
@@ -81,4 +101,19 @@ func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// getAuthorizedAlert resolves the alert under RLS and checks perm at its
+// device's site scope; alerts outside the caller's grants surface as
+// auth.ErrForbidden, which writeStoreError maps to 404 (same as
+// getAuthorizedDevice) so their existence is not revealed.
+func getAuthorizedAlert(ctx context.Context, tx pgx.Tx, perm auth.Permission, id uuid.UUID) (store.Alert, error) {
+	al, err := store.GetAlert(ctx, tx, id)
+	if err != nil {
+		return al, err
+	}
+	if err := requireInTx(ctx, tx, perm, auth.Scope{Type: auth.ScopeSite, ID: al.SiteID}); err != nil {
+		return store.Alert{}, err
+	}
+	return al, nil
 }

@@ -159,6 +159,23 @@ export function TokensIcon(p: IconProps) {
   );
 }
 
+export function ReportIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+      <path d="M14 3v5h5M9 17v-3M12 17v-6M15 17v-2" />
+    </Svg>
+  );
+}
+
+export function DownloadIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
+    </Svg>
+  );
+}
+
 export function AuditIcon(p: IconProps) {
   return (
     <Svg {...p}>

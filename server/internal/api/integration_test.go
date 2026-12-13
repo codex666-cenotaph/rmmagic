@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 	"google.golang.org/protobuf/proto"
@@ -175,6 +176,7 @@ func TestAPIIntegration(t *testing.T) {
 	techClient.post(t, "/api/v1/users", obj{"email": "x@alpha.test", "password": "irrelevant-pass-1"}, 403)
 	// Technician lacks org.manage entirely → coarse middleware 403.
 	techClient.post(t, "/api/v1/customers", obj{"name": "Nope"}, 403)
+	testAlertScoping(t, ctx, priv, tenantA, alpha, techClient, siteID, other["id"].(string))
 
 	// --- API tokens ---
 	tok := alpha.post(t, "/api/v1/api-tokens",
@@ -263,6 +265,83 @@ func TestAPIIntegration(t *testing.T) {
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+}
+
+// testAlertScoping guards alert visibility for scoped principals: a
+// customer-scoped technician must neither list, read nor ack an alert on
+// another customer's device, while still seeing its own customer's.
+func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tenantID uuid.UUID,
+	alpha, tech *client, ownSiteID, otherCustID string) {
+	t.Helper()
+	otherSite := alpha.post(t, "/api/v1/customers/"+otherCustID+"/sites", obj{"name": "Other HQ"}, 201)
+	otherSiteID := otherSite["id"].(string)
+
+	var ownAlert, otherAlert string
+	var deviceIDs []string
+	if err := priv.System(ctx, func(tx pgx.Tx) error {
+		insert := func(siteID, hostname string, age time.Duration) (string, error) {
+			var devID, alertID string
+			if err := tx.QueryRow(ctx, `INSERT INTO devices (tenant_id, site_id, hostname, os, arch)
+				VALUES ($1, $2, $3, 'linux', 'amd64') RETURNING id::text`, tenantID, siteID, hostname).Scan(&devID); err != nil {
+				return "", err
+			}
+			deviceIDs = append(deviceIDs, devID)
+			err := tx.QueryRow(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, dedup_key, message, fired_at)
+				VALUES ($1, $2::uuid, 'offline', $2::uuid::text || ':offline', $3, $4) RETURNING id::text`,
+				tenantID, devID, hostname+" is offline", time.Now().Add(-age)).Scan(&alertID)
+			return alertID, err
+		}
+		var err error
+		if ownAlert, err = insert(ownSiteID, "scoped-own-box", time.Hour); err != nil {
+			return err
+		}
+		otherAlert, err = insert(otherSiteID, "scoped-other-box", 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Remove the fixtures so later flows see the same device set as before
+	// (alerts cascade with their device).
+	defer func() {
+		if err := priv.System(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id::text = ANY($1)`, deviceIDs)
+			return err
+		}); err != nil {
+			t.Errorf("cleanup alert-scoping fixtures: %v", err)
+		}
+	}()
+
+	alertIDs := func(c *client) map[string]bool {
+		out := map[string]bool{}
+		for _, a := range c.get(t, "/api/v1/alerts", 200)["alerts"].([]any) {
+			m := a.(map[string]any)
+			out[m["id"].(string)] = true
+			if c == tech && m["hostname"] == "scoped-other-box" {
+				t.Fatalf("scoped tech sees other customer's alert: %v", m)
+			}
+		}
+		return out
+	}
+	if got := alertIDs(alpha); !got[ownAlert] || !got[otherAlert] {
+		t.Fatalf("tenant owner should see both alerts, got %v", got)
+	}
+	if got := alertIDs(tech); !got[ownAlert] || got[otherAlert] {
+		t.Fatalf("scoped tech should see only its customer's alert, got %v", got)
+	}
+	// limit=1 is applied after scoping: the other customer's alert is
+	// newer, so an unscoped LIMIT would leave the tech an empty page.
+	if got := tech.get(t, "/api/v1/alerts?limit=1", 200)["alerts"].([]any); len(got) != 1 ||
+		got[0].(map[string]any)["id"] != ownAlert {
+		t.Fatalf("scoped tech limit=1 should return its own alert, got %v", got)
+	}
+
+	tech.get(t, "/api/v1/alerts/"+ownAlert, 200)
+	tech.get(t, "/api/v1/alerts/"+otherAlert, 404)
+	tech.post(t, "/api/v1/alerts/"+otherAlert+"/ack", nil, 404)
+	if a := alpha.get(t, "/api/v1/alerts/"+otherAlert, 200); a["acked_at"] != nil {
+		t.Fatalf("out-of-scope ack must not mutate the alert: %v", a)
+	}
+	tech.post(t, "/api/v1/alerts/"+ownAlert+"/ack", nil, 204)
 }
 
 // testPolicyJSONShape guards the wire contract of the policy endpoints: the
@@ -760,6 +839,8 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	if n := len(alpha.get(t, "/api/v1/dashboard/fleet?customer=00000000-0000-4000-8000-000000000001", 200)["metrics"].([]any)); n != 0 {
 		t.Fatalf("an unrelated customer filter must match no devices, got %d", n)
 	}
+
+	testServiceReport(t, alpha, beta, appStore, alphaTID, deviceID, dev["customer_id"].(string))
 
 	// Decommission: live connection receives Decommission and re-auth fails.
 	alpha.post(t, "/api/v1/devices/"+deviceID+"/decommission", nil, 200)
@@ -1367,4 +1448,62 @@ func (c *client) postFile(t *testing.T, path string, data []byte, want int) obj 
 func (c *client) post(t *testing.T, path string, body any, want int) obj {
 	t.Helper()
 	return c.req(t, "POST", path, body, want)
+}
+
+// testServiceReport covers the Reports page's service report: a
+// customer's devices, telemetry and alerts over a period, and its scope.
+func testServiceReport(t *testing.T, alpha, beta *client, appStore *store.Store, tenantID uuid.UUID, deviceID, customerID string) {
+	ctx := context.Background()
+	if err := appStore.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, dedup_key, severity, message, status, fired_at, resolved_at)
+			VALUES ($1, $2, 'cpu_pct', $3, 'critical', 'CPU above 90%', 'resolved', now() - interval '2 hours', now() - interval '1 hour')`,
+			tenantID, deviceID, deviceID+":cpu_pct:report")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := alpha.get(t, "/api/v1/reports/service?customer="+customerID, 200)
+	if c := rep["customer"].(map[string]any); c["id"] != customerID {
+		t.Fatalf("report customer = %v", c)
+	}
+	devs := rep["devices"].([]any)
+	if len(devs) != 1 {
+		t.Fatalf("report devices = %v", devs)
+	}
+	d := devs[0].(map[string]any)
+	if d["hostname"] != "test-box" || d["cpu_max"].(float64) != 40 || d["alerts"].(float64) != 1 || d["critical_alerts"].(float64) != 1 {
+		t.Fatalf("report device = %v", d)
+	}
+	// Enrolled seconds ago: too short a span for an uptime figure.
+	if d["uptime_pct"] != nil {
+		t.Fatalf("report device uptime over a seconds-long span: %v", d["uptime_pct"])
+	}
+	alerts := rep["alerts"].([]any)
+	if len(alerts) != 1 || alerts[0].(map[string]any)["duration_s"].(float64) < 3500 {
+		t.Fatalf("report alerts = %v", alerts)
+	}
+	if n := len(rep["daily"].([]any)); n < 30 || n > 31 {
+		t.Fatalf("report daily: want ~30 days, got %d", n)
+	}
+	if len(rep["sites"].([]any)) != 1 || rep["activity"] == nil {
+		t.Fatalf("report sites/activity = %v / %v", rep["sites"], rep["activity"])
+	}
+
+	// Fleet-wide (no customer) sees the same device.
+	if n := len(alpha.get(t, "/api/v1/reports/service?from=2020-01-01&to=2020-12-31", 200)["devices"].([]any)); n != 0 {
+		t.Fatalf("a period before enrollment must list no devices, got %d", n)
+	}
+	if n := len(alpha.get(t, "/api/v1/reports/service", 200)["devices"].([]any)); n != 1 {
+		t.Fatalf("fleet report devices = %d", n)
+	}
+
+	// Another tenant cannot report on the customer, and sees nothing.
+	beta.get(t, "/api/v1/reports/service?customer="+customerID, 404)
+	if n := len(beta.get(t, "/api/v1/reports/service", 200)["devices"].([]any)); n != 0 {
+		t.Fatalf("beta fleet report devices = %d", n)
+	}
+	alpha.get(t, "/api/v1/reports/service?customer=nope", 400)
+	alpha.get(t, "/api/v1/reports/service?from=2026-02-01&to=2026-01-01", 400)
+	alpha.get(t, "/api/v1/reports/service?from=2020-01-01&to=2026-01-01", 400)
 }

@@ -1896,6 +1896,142 @@ export const listAudit = (params: { limit?: number; before?: string }) => {
   );
 };
 
+// ---- Reports ----
+// GET /reports/service: a customer's (or the visible fleet's) history over
+// a period, for the Reports page and its PDF / Excel / CSV exports.
+
+export interface ReportPatch {
+  state: OSUpdateState;
+  pending: number;
+  security: number;
+  reboot_required: boolean;
+  upgrade_available: boolean;
+  latest_version: string;
+  scanned_at: string | null;
+  last_install_at: string | null;
+  last_install_status: string;
+  last_install_count: number;
+}
+
+export interface ReportDevice {
+  id: string;
+  hostname: string;
+  customer_name: string;
+  site_name: string;
+  os: string;
+  os_name: string;
+  os_version: string;
+  class: DeviceClass;
+  arch: string;
+  agent_version: string;
+  status: DeviceStatus;
+  online: boolean;
+  health: HealthStatus;
+  tags: string[];
+  enrolled_at: string;
+  last_seen_at: string | null;
+  vendor: string;
+  model: string;
+  serial: string;
+  cpu_model: string;
+  cpu_cores: number;
+  mem_total: number;
+  disk_total: number;
+  apps: number;
+  uptime_pct: number | null;
+  cpu_avg: number | null;
+  cpu_max: number | null;
+  mem_avg: number | null;
+  mem_max: number | null;
+  disk_pct: number | null;
+  alerts: number;
+  critical_alerts: number;
+  jobs: number;
+  jobs_failed: number;
+  patch: ReportPatch;
+}
+
+export interface ReportAlert {
+  id: string;
+  device_id: string;
+  hostname: string;
+  rule_type: string;
+  severity: "warning" | "critical";
+  message: string;
+  status: AlertStatus;
+  fired_at: string;
+  resolved_at: string | null;
+  acked_at: string | null;
+  acked_by: string;
+  duration_s: number;
+}
+
+export interface ReportJob {
+  id: string;
+  kind: JobKind;
+  name: string;
+  device_id: string;
+  hostname: string;
+  status: JobStatus;
+  scheduled: boolean;
+  exit_code: number | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ReportDay {
+  day: string; // YYYY-MM-DD (UTC)
+  cpu_avg: number | null;
+  mem_avg: number | null;
+  reporting: number;
+  alerts: number;
+  critical: number;
+  jobs: number;
+  jobs_failed: number;
+}
+
+export interface ReportSoftware {
+  name: string;
+  vendor: string;
+  versions: string[];
+  devices: number;
+}
+
+export interface ReportActivity {
+  at: string;
+  actor: string;
+  via: string;
+  action: string;
+  target_type: string;
+  target: string;
+  details: Record<string, unknown>;
+}
+
+export interface ServiceReport {
+  generated_at: string;
+  from: string;
+  to: string;
+  load_since: string;
+  customer: { id: string; name: string; created_at: string } | null;
+  sites: { id: string; name: string; customer_name: string; timezone: string; devices: number }[];
+  devices: ReportDevice[];
+  alerts: ReportAlert[];
+  jobs: ReportJob[];
+  daily: ReportDay[];
+  software: ReportSoftware[];
+  activity: ReportActivity[] | null;
+  alerts_truncated: boolean;
+  jobs_truncated: boolean;
+  activity_truncated: boolean;
+}
+
+export const getServiceReport = (p: { customer?: string; from: string; to: string }) => {
+  const q = new URLSearchParams({ from: p.from, to: p.to });
+  if (p.customer) q.set("customer", p.customer);
+  return request<ServiceReport>("GET", `/reports/service?${q}`);
+};
+
 // ---- CloudManager ----
 // Customer environments (deployed from environment templates) hosted on
 // RMM-managed servers. Every host-side operation is a cloud task: a job

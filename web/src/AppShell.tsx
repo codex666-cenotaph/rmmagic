@@ -26,6 +26,7 @@ import {
   JobsIcon,
   PatchIcon,
   PoliciesIcon,
+  ReportIcon,
   RmmIcon,
   RocketIcon,
   SchedulesIcon,
@@ -131,6 +132,12 @@ const NAV: NavGroup[] = [
       { to: "/jobs", label: "Jobs", icon: JobsIcon, perm: "scripts.read" },
       { to: "/schedules", label: "Schedules", icon: SchedulesIcon, perm: "scripts.read" },
     ],
+  },
+  {
+    id: "reports",
+    title: "Reports",
+    icon: ReportIcon,
+    items: [{ to: "/reports", label: "Reports", icon: ReportIcon, perm: "devices.read" }],
   },
   {
     id: "admin",

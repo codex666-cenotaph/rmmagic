@@ -130,6 +130,8 @@ func (s *Server) Routes() []Route {
 		{Method: "DELETE", Pattern: "/api/v1/api-tokens/{id}", Perm: auth.PermTokensManage, Handler: s.handleRevokeAPIToken},
 
 		{Method: "GET", Pattern: "/api/v1/audit", Perm: auth.PermAuditRead, Handler: s.handleListAudit},
+		// Service reports (Reports page): a customer's or the visible fleet's history.
+		{Method: "GET", Pattern: "/api/v1/reports/service", Perm: auth.PermDevicesRead, Handler: s.handleServiceReport},
 
 		// In-dashboard AI assistant. Any authenticated user may chat; each
 		// tool it runs is authorized against the user's own grants.

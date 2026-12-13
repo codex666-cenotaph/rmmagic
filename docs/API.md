@@ -507,6 +507,33 @@ Results are read via `GET /devices/{id}/health`.
 |---|---|---|
 | GET /audit?limit=50&before=RFC3339 | audit.read | `{entries: [{id, actor_type, actor_id, action, target_type, target_id, ip, details, created_at}]}` newest first |
 
+## Reports
+
+| Method & path | Permission | Notes |
+|---|---|---|
+| GET /reports/service?customer=&from=&to= | devices.read | A service report: everything that happened on a customer's endpoints in a period. `from`/`to` are RFC 3339 or `YYYY-MM-DD` (`to` exclusive; default the last 30 days; at most 366 days). With `customer` the caller needs devices.read on the whole customer; without it the report covers every visible device. Returns `{generated_at, from, to, load_since, customer, sites, devices, alerts, jobs, daily, software, activity, alerts_truncated, jobs_truncated, activity_truncated}` |
+
+- `devices[]`: inventory (OS, hardware, serial, app count), current health and
+  patch state (`patch: {state, pending, security, reboot_required, …}`), and
+  for the period `uptime_pct` (share of minutes the agent reported in),
+  `cpu_avg/cpu_max/mem_avg/mem_max`, `disk_pct` (fullest volume at the last
+  sample), and counts of alerts and jobs. Devices enrolled after the period
+  are left out.
+- `alerts[]`: alerts open at any point in the period, with `duration_s`
+  (to resolution, or to the end of the period while open). Up to 20,000.
+- `jobs[]`: jobs created in the period, CloudManager tasks excluded, with a
+  readable `name` (script, packages, or OS update action). Up to 50,000.
+- `daily[]`: one entry per UTC day: alerts, jobs and failed jobs, and the
+  average CPU/memory of the devices that reported. Load is read from raw
+  telemetry over at most the last 93 days of the period (`load_since`).
+- `software[]`: applications across the devices (system components left
+  out), most widespread first.
+- `activity[]`: audit entries on the customer, its sites and devices; `null`
+  without a customer or without audit.read.
+
+The dashboard's Reports page builds its PDF, Excel and CSV exports from this
+response in the browser.
+
 ## CloudManager
 
 Customer environments hosted on RMM-managed Linux servers. A **cloud
