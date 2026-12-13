@@ -35,8 +35,11 @@ function caLabel(ca: string) {
 /** A cluster's own page: its settings, members, host names, proxy and history. */
 export function CloudClusterDetailPage() {
   const { id = "" } = useParams();
-  const { can } = useAuth();
+  const { can, hasTenantWide } = useAuth();
+  // Adding or removing a server is checked against that server's site;
+  // the cluster itself (settings, proxy sync, delete) is tenant-wide.
   const canManage = can("cloud.manage");
+  const canEditCluster = hasTenantWide("cloud.manage");
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("overview");
@@ -152,7 +155,7 @@ export function CloudClusterDetailPage() {
             </p>
           )}
         </div>
-        {canManage && (
+        {canEditCluster && (
           <div className="hero-actions hero-icon-actions" role="toolbar" aria-label="Cluster actions">
             <button
               type="button"

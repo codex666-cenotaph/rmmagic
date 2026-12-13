@@ -36,8 +36,10 @@ export function installSummary(pkg: api.AppPackage): string {
 }
 
 export function DeploymentsPage() {
-  const { can } = useAuth();
-  const canManage = can("apps.manage");
+  const { can, hasTenantWide } = useAuth();
+  // The package catalog and deployment rules are shared by every customer:
+  // changing them needs apps.manage for the whole organization.
+  const canManage = hasTenantWide("apps.manage");
   const qc = useQueryClient();
   const [showNewPkg, setShowNewPkg] = useState(false);
   const [showNewRule, setShowNewRule] = useState(false);
@@ -519,7 +521,7 @@ export function PackageForm({
   onSaved: () => void;
 }) {
   const qc = useQueryClient();
-  const { can } = useAuth();
+  const { can, hasTenantWide } = useAuth();
   const isEditing = !!pkg;
   const [name, setName] = useState(pkg?.name ?? "");
   const [description, setDescription] = useState(pkg?.description ?? "");
@@ -552,7 +554,7 @@ export function PackageForm({
   );
   const [wingetVersion, setWingetVersion] = useState(prevWinget?.version ?? "");
   const [wingetScope, setWingetScope] = useState<"machine" | "any">(prevWinget?.scope ?? "machine");
-  const canWinget = can("scripts.manage") && can("scripts.execute");
+  const canWinget = hasTenantWide("scripts.manage") && hasTenantWide("scripts.execute");
   const methods: api.AppInstallMethod[] =
     os === "windows" ? ["packages", "script", "winget"] : ["packages", "script"];
 

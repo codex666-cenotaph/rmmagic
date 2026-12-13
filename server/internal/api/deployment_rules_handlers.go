@@ -117,6 +117,9 @@ func (s *Server) handleGetDeploymentRule(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCreateDeploymentRule(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req deploymentRuleReq
@@ -155,6 +158,9 @@ func (s *Server) handleCreateDeploymentRule(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUpdateDeploymentRule(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -192,6 +198,9 @@ func (s *Server) handleUpdateDeploymentRule(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleDeleteDeploymentRule(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAppsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
