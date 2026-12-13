@@ -20,6 +20,9 @@
 #     --schedule SPEC   systemd OnCalendar expression     (default: daily 03:30)
 #                       e.g. "*:0/30" every 30 minutes, "Sat 02:00" weekly
 #     --env-file PATH   env file for redeploy.sh          (default: deploy/rmmagic.env)
+#     --build           build the images on this host instead of pulling them,
+#                       so the bundled agents trust this host's own
+#                       RMM_UPDATE_SIGNING_KEY (each site its own key)
 #     --uninstall       remove the timer
 #     -h, --help        show this help
 #
@@ -36,6 +39,7 @@ CHANNEL=nightly
 SCHEDULE="*-*-* 03:30:00"
 ENV_FILE="deploy/rmmagic.env"
 UNINSTALL=0
+BUILD=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,7 +47,8 @@ while [[ $# -gt 0 ]]; do
     --schedule)  SCHEDULE="$2"; shift 2 ;;
     --env-file)  ENV_FILE="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help)   sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --build)     BUILD=" --build"; shift ;;
+    -h|--help)   sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -84,8 +89,8 @@ Type=oneshot
 User=$OWNER
 WorkingDirectory=$REPO_ROOT
 Environment=ENV_FILE=$ENV_FILE
-ExecStart=$REPO_ROOT/deploy/redeploy.sh --channel $CHANNEL
-TimeoutStartSec=1h
+ExecStart=$REPO_ROOT/deploy/redeploy.sh --channel $CHANNEL$BUILD
+TimeoutStartSec=2h
 EOF
 
 cat >"/etc/systemd/system/$UNIT.timer" <<EOF
@@ -103,7 +108,7 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now "$UNIT.timer" >/dev/null
-log "Installed: $REPO_ROOT follows the $CHANNEL channel (as $OWNER, schedule: $SCHEDULE)"
+log "Installed: $REPO_ROOT follows the $CHANNEL channel (as $OWNER, schedule: $SCHEDULE${BUILD:+, builds images here})"
 systemctl list-timers "$UNIT.timer" --no-pager || true
 echo
 echo "  Deploy now : sudo systemctl start $UNIT"

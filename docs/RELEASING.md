@@ -154,17 +154,31 @@ sudo systemctl start rmmagic-update     # deploy now
 journalctl -u rmmagic-update            # what it did
 ```
 
-Without the timer: `deploy/redeploy.sh --channel beta`, or set
+**Each site has its own signing key.** A device only installs agent
+updates signed with the key of the site it was installed from. Images
+from GitHub carry agents that trust the GitHub secret
+`RMM_UPDATE_SIGNING_KEY`, which is the key of the Azure test instance only.
+Every other site builds its images itself from the release tag, so its
+agents trust its own `.env` key: add `--build`.
+
+```sh
+sudo deploy/install-auto-update.sh --channel stable --build --schedule "Sun 02:00"
+```
+
+A site that pulls GitHub images with a different key still updates its
+server, but its devices are never offered the new agent.
+
+Without the timer: `deploy/redeploy.sh --channel beta --build`, or set
 `RMM_CHANNEL=beta` in the env file and run `deploy/redeploy.sh`.
 
 ## One-time GitHub setup
 
 - **Signing key secret.** `RMM_UPDATE_SIGNING_KEY` (Settings → Secrets and
-  variables → Actions) signs the agents of every build. Prebuilt images
-  bundle agents that trust this key, and a server only registers them if
-  its own `RMM_UPDATE_SIGNING_KEY` is the same key. Use the key your
-  installations already have, so their installed agents keep accepting
-  updates. The secret is PEM; `deploy.sh` stores base64 DER in `.env`.
+  variables → Actions) is the key of the site that runs the prebuilt
+  images (the Azure test instance). Prebuilt images bundle agents that
+  trust it, and a server only registers them if its own
+  `RMM_UPDATE_SIGNING_KEY` is the same key. Other sites keep their own
+  keys and build with `--build` (see Sites). The secret is PEM; `deploy.sh` stores base64 DER in `.env`.
   Convert it with:
 
   ```sh
