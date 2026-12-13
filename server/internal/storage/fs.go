@@ -94,3 +94,14 @@ func (f *FS) Exists(_ context.Context, key string) (bool, error) {
 	}
 	return false, err
 }
+
+func (f *FS) Delete(_ context.Context, key string) error {
+	p, err := f.safePath(key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}

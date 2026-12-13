@@ -147,6 +147,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/settings/script-versions", Perm: auth.PermTenantManage, Handler: s.handleUpdateScriptVersionSettings},
 		{Method: "GET", Pattern: "/api/v1/settings/log-retention", Perm: auth.PermTenantManage, Handler: s.handleGetLogRetention},
 		{Method: "PUT", Pattern: "/api/v1/settings/log-retention", Perm: auth.PermTenantManage, Handler: s.handleUpdateLogRetention},
+		{Method: "GET", Pattern: "/api/v1/settings/maintenance", Perm: auth.PermTenantManage, Handler: s.handleGetMaintenance},
+		{Method: "PUT", Pattern: "/api/v1/settings/maintenance", Perm: auth.PermTenantManage, Handler: s.handleUpdateMaintenance},
 
 		{Method: "GET", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleListEnrollmentTokens},
 		{Method: "POST", Pattern: "/api/v1/enrollment-tokens", Perm: auth.PermDevicesEnroll, Handler: s.handleCreateEnrollmentToken},

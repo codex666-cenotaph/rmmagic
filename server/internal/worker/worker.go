@@ -23,6 +23,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/notify"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -52,6 +53,15 @@ type Worker struct {
 	// lastPrune: per tenant, when log retention last ran (uuid.UUID ->
 	// time.Time). Pruning runs at most every pruneEvery, not every tick.
 	lastPrune sync.Map
+	// lastDecommission: per tenant, when offline devices were last
+	// checked for automatic decommissioning (same cadence as lastPrune).
+	lastDecommission sync.Map
+
+	// Blobs holds agent release binaries; old ones are deleted when the
+	// catalog is trimmed. nil trims catalog rows only.
+	Blobs            storage.Store
+	releasePruneMu   sync.Mutex
+	lastReleasePrune time.Time
 }
 
 func New(st *store.Store, log *slog.Logger, gw *gateway.Gateway) *Worker {
@@ -86,6 +96,8 @@ func (w *Worker) Tick(ctx context.Context) {
 		w.Log.Error("worker: list tenants failed", "error", err)
 		return
 	}
+	// Trim the global agent release catalog (Settings → Maintenance).
+	w.pruneReleases(ctx, time.Now())
 	for _, tenantID := range tenants {
 		if ctx.Err() != nil {
 			return
@@ -160,6 +172,13 @@ func (w *Worker) tickTenant(ctx context.Context, tenantID uuid.UUID) {
 	// Delete job history older than the tenant's log retention.
 	if err := w.pruneLogs(ctx, tenantID, time.Now()); err != nil {
 		w.Log.Error("worker: log retention failed", "tenant_id", tenantID, "error", err)
+	}
+
+	// Decommission devices offline longer than the tenant allows.
+	if now := time.Now(); !recentlyRan(&w.lastDecommission, tenantID, now) {
+		if err := w.decommissionStale(ctx, tenantID, now); err != nil {
+			w.Log.Error("worker: offline device decommissioning failed", "tenant_id", tenantID, "error", err)
+		}
 	}
 
 	// Evaluate monitoring policies and fan out alert notifications.

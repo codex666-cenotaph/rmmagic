@@ -2206,6 +2206,25 @@ export const getLogRetention = () =>
 export const updateLogRetention = (job_log_days: number) =>
   request<LogRetentionSettings>("PUT", "/settings/log-retention", { job_log_days });
 
+// Maintenance (Settings → Maintenance): agent versions kept in the global
+// release catalog (0 = all) and days offline before a device is
+// decommissioned (0 = off).
+export interface MaintenanceSettings {
+  keep_agent_versions: number;
+  max_keep_versions: number;
+  agent_releases: number;
+  agent_versions: number;
+  can_edit_releases: boolean;
+  decommission_offline_days: number;
+  min_offline_days: number;
+  max_offline_days: number;
+  offline_devices_past_limit: number;
+}
+
+export const getMaintenance = () => request<MaintenanceSettings>("GET", "/settings/maintenance");
+export const updateMaintenance = (body: { keep_agent_versions?: number; decommission_offline_days?: number }) =>
+  request<MaintenanceSettings>("PUT", "/settings/maintenance", body);
+
 // Script version history: how many earlier versions of each script are
 // kept (1-100).
 export interface ScriptVersionSettings {

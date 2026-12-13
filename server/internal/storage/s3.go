@@ -86,3 +86,8 @@ func (s *S3) Exists(ctx context.Context, key string) (bool, error) {
 	}
 	return false, err
 }
+
+func (s *S3) Delete(ctx context.Context, key string) error {
+	// RemoveObject succeeds for a missing key.
+	return s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
+}

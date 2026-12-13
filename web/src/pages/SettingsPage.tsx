@@ -7,7 +7,7 @@ import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
-type SettingsTab = "account" | "assistant" | "remote" | "logs" | "scripts" | "codesign";
+type SettingsTab = "account" | "assistant" | "remote" | "logs" | "scripts" | "maintenance" | "codesign";
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   account: "Account",
@@ -15,6 +15,7 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   remote: "Remote access",
   logs: "Logs",
   scripts: "Scripts",
+  maintenance: "Maintenance",
   codesign: "Code signing",
 };
 
@@ -24,7 +25,7 @@ export function SettingsPage() {
 
   // Only offer the tabs this user can use.
   const tabs: SettingsTab[] = ["account"];
-  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts");
+  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts", "maintenance");
   if (can("devices.read")) tabs.push("codesign");
 
   // The open tab lives in the URL (?tab=) so a refresh or a shared link
@@ -79,6 +80,7 @@ export function SettingsPage() {
         {tab === "remote" && <RemoteAccessSection />}
         {tab === "logs" && <LogRetentionSection />}
         {tab === "scripts" && <ScriptVersionsSection />}
+        {tab === "maintenance" && <MaintenanceSections />}
         {tab === "codesign" && (
           <SettingsSection
             title="Code signing"
@@ -655,5 +657,173 @@ function ScriptVersionsSection() {
         </form>
       )}
     </SettingsSection>
+  );
+}
+
+// Choices for the maintenance settings; a value saved through the API that
+// isn't listed still shows.
+const KEEP_VERSION_CHOICES = [3, 5, 10, 20, 50, 0];
+const OFFLINE_DAY_CHOICES = [30, 60, 90, 180, 365, 0];
+
+function withValue(choices: number[], v: number | undefined): number[] {
+  if (v === undefined || choices.includes(v)) return choices;
+  return [...choices, v].sort((a, b) => (a || Infinity) - (b || Infinity));
+}
+
+function MaintenanceSections() {
+  const qc = useQueryClient();
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["maintenance-settings"],
+    queryFn: api.getMaintenance,
+  });
+  const [keep, setKeep] = useState(10);
+  const [days, setDays] = useState(90);
+  const [savedKeep, setSavedKeep] = useState(false);
+  const [savedDays, setSavedDays] = useState(false);
+  useEffect(() => {
+    if (data) {
+      setKeep(data.keep_agent_versions);
+      setDays(data.decommission_offline_days);
+    }
+  }, [data]);
+
+  const keepMut = useMutation({
+    mutationFn: (v: number) => api.updateMaintenance({ keep_agent_versions: v }),
+    onSuccess: (r) => {
+      setSavedKeep(true);
+      qc.setQueryData(["maintenance-settings"], r);
+      void qc.invalidateQueries({ queryKey: ["agent-releases"] });
+    },
+  });
+  const daysMut = useMutation({
+    mutationFn: (v: number) => api.updateMaintenance({ decommission_offline_days: v }),
+    onSuccess: (r) => {
+      setSavedDays(true);
+      qc.setQueryData(["maintenance-settings"], r);
+    },
+  });
+
+  if (isLoading) return <p className="muted">Loading…</p>;
+  if (error || !data) return <ErrorText error={error} />;
+
+  function saveKeep(e: FormEvent) {
+    e.preventDefault();
+    setSavedKeep(false);
+    const shrinks = keep !== 0 && (data!.keep_agent_versions === 0 || keep < data!.keep_agent_versions);
+    if (
+      shrinks &&
+      !confirm(
+        `Agent versions beyond the newest ${keep} are deleted now, with their binaries. Versions a device still runs are kept. Continue?`,
+      )
+    )
+      return;
+    keepMut.mutate(keep);
+  }
+
+  function saveDays(e: FormEvent) {
+    e.preventDefault();
+    setSavedDays(false);
+    const tighter = days !== 0 && (data!.decommission_offline_days === 0 || days < data!.decommission_offline_days);
+    if (
+      tighter &&
+      !confirm(
+        `Devices offline for more than ${days} days will be decommissioned within about 10 minutes. ` +
+          "Their agents can't reconnect without being enrolled again. Continue?",
+      )
+    )
+      return;
+    daysMut.mutate(days);
+  }
+
+  return (
+    <>
+      <SettingsSection
+        title="Agent versions"
+        description={
+          <>
+            How many agent versions the update catalog keeps per channel. Each deploy adds a version (one
+            build per platform); older ones are deleted with their binaries. The newest build of every
+            platform, and any version a device still runs or is being updated to, is always kept. This
+            catalog is shared by the whole server.
+          </>
+        }
+      >
+        <form className="form" onSubmit={saveKeep}>
+          <fieldset disabled={!data.can_edit_releases} style={{ border: 0, padding: 0, margin: 0 }}>
+            <label>
+              Keep agent versions
+              <select value={keep} onChange={(e) => setKeep(Number(e.target.value))}>
+                {withValue(KEEP_VERSION_CHOICES, data.keep_agent_versions).map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "All versions" : `Newest ${n}`}
+                  </option>
+                ))}
+              </select>
+              <span className="hint">
+                Now {data.agent_versions} version{data.agent_versions === 1 ? "" : "s"} ({data.agent_releases}{" "}
+                build{data.agent_releases === 1 ? "" : "s"}).{" "}
+                {keep === 0 ? "Nothing is deleted." : "Checked every 10 minutes and right after saving."}
+              </span>
+            </label>
+            <div className="form-actions">
+              <button
+                type="submit"
+                className="primary"
+                disabled={keepMut.isPending || keep === data.keep_agent_versions}
+              >
+                {keepMut.isPending ? "Saving…" : "Save changes"}
+              </button>
+              {savedKeep && !keepMut.isPending && <span className="badge on">saved</span>}
+            </div>
+          </fieldset>
+          {!data.can_edit_releases && (
+            <p className="muted">Changing this needs the agent update permission.</p>
+          )}
+          <ErrorText error={keepMut.error} />
+        </form>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Offline devices"
+        description={
+          <>
+            Devices that haven&apos;t connected for this many days are decommissioned automatically, the same as
+            the Decommission button: the agent&apos;s credentials are revoked, so it can&apos;t reconnect without
+            being enrolled again. Each one is recorded in the audit log.
+          </>
+        }
+      >
+        <form className="form" onSubmit={saveDays}>
+          <label>
+            Decommission devices offline for
+            <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+              {withValue(OFFLINE_DAY_CHOICES, data.decommission_offline_days).map((d) => (
+                <option key={d} value={d}>
+                  {d === 0 ? "Never (off)" : `${d} days`}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              {data.decommission_offline_days === 0
+                ? "Off: offline devices stay until you decommission them."
+                : data.offline_devices_past_limit > 0
+                  ? `${data.offline_devices_past_limit} device${data.offline_devices_past_limit === 1 ? " is" : "s are"} past the limit and will be decommissioned at the next check (every 10 minutes).`
+                  : "No device is past the limit right now. Checked every 10 minutes."}
+            </span>
+          </label>
+          <div className="form-actions">
+            <button
+              type="submit"
+              className="primary"
+              disabled={daysMut.isPending || days === data.decommission_offline_days}
+            >
+              {daysMut.isPending ? "Saving…" : "Save changes"}
+            </button>
+            {savedDays && !daysMut.isPending && <span className="badge on">saved</span>}
+          </div>
+          <ErrorText error={daysMut.error} />
+        </form>
+      </SettingsSection>
+    </>
   );
 }

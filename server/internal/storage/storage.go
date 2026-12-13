@@ -23,4 +23,6 @@ type Store interface {
 	Get(ctx context.Context, key string) (io.ReadCloser, int64, error)
 	// Exists reports whether key is present.
 	Exists(ctx context.Context, key string) (bool, error)
+	// Delete removes the object; a missing key is not an error.
+	Delete(ctx context.Context, key string) error
 }

@@ -180,6 +180,7 @@ func runServe(log *slog.Logger) {
 		}
 
 		var gw *gateway.Gateway
+		var blobs storage.Store
 		if enabled["gateway"] {
 			gw = gateway.New(st, log)
 			gw.Box = box
@@ -189,7 +190,8 @@ func runServe(log *slog.Logger) {
 			cookieSecure := envOr("RMM_COOKIE_SECURE", "true") != "false"
 			srv := api.NewServer(st, box, log, cookieSecure)
 			srv.Gateway = gw
-			srv.Blobs = openBlobs(log)
+			blobs = openBlobs(log)
+			srv.Blobs = blobs
 			// How often agents re-run software discovery (Docker,
 			// Kubernetes, ...). Go duration, e.g. "6h", "30m".
 			if v := os.Getenv("RMM_DISCOVERY_INTERVAL"); v != "" {
@@ -231,6 +233,13 @@ func runServe(log *slog.Logger) {
 			// jobs then reach agents via reconnect drain instead.
 			wk := worker.New(st, log, gw)
 			wk.Box = box
+			// Old agent binaries are deleted when the release catalog is
+			// trimmed (Settings → Maintenance).
+			if blobs != nil {
+				wk.Blobs = blobs
+			} else {
+				wk.Blobs = openBlobs(log)
+			}
 			go wk.Run(ctx)
 		}
 	}
