@@ -95,6 +95,9 @@ type createReleaseReq struct {
 }
 
 func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAgentUpdate) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req createReleaseReq
@@ -156,6 +159,9 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 // the server cannot verify the Ed25519 signature (no public key
 // server-side) — that remains the agent's check before swapping.
 func (s *Server) handleUploadReleaseBinary(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermAgentUpdate) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")

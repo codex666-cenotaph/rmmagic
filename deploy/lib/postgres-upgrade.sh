@@ -98,6 +98,9 @@ _pgup_copy() {  # _pgup_copy OLD_VOL NEW_VOL NEW_IMG OLD_MAJOR OLD_C NEW_C
   _pgup_log "Copying roles"
   # The superuser already exists in the new cluster; everything else about
   # it (attributes, password) comes from the ALTER ROLE that follows.
+  # The other roles come across whole, including rmm_app's LOGIN and
+  # password hash (the server logs in as it; the entrypoint re-applies both
+  # from RMM_APP_DB_PASSWORD on every start anyway).
   docker exec "$old_c" pg_dumpall -U "$_PGUP_USER" --globals-only \
     | grep -vx "CREATE ROLE ${_PGUP_USER};" \
     | docker exec -i "$new_c" psql -U "$_PGUP_USER" -d postgres -Xq -v ON_ERROR_STOP=1 >/dev/null

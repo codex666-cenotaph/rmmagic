@@ -36,7 +36,7 @@ func (s *Server) loadMaintenance(ctx context.Context, p *auth.Principal) (mainte
 		MaxKeepVersions: store.MaxKeepAgentVersions,
 		MinOfflineDays:  store.MinDecommissionOfflineDays,
 		MaxOfflineDays:  store.MaxDecommissionOfflineDays,
-		CanEditReleases: p.Has(auth.PermAgentUpdate),
+		CanEditReleases: p.HasTenantWide(auth.PermAgentUpdate),
 	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
@@ -74,6 +74,9 @@ func (s *Server) handleGetMaintenance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateMaintenance(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermTenantManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req struct {
@@ -90,7 +93,7 @@ func (s *Server) handleUpdateMaintenance(w http.ResponseWriter, r *http.Request)
 	if k := req.KeepAgentVersions; k != nil {
 		// The catalog is shared by every tenant: only users who may manage
 		// agent releases change how much of it is kept.
-		if !p.Has(auth.PermAgentUpdate) {
+		if !p.HasTenantWide(auth.PermAgentUpdate) {
 			writeError(w, http.StatusForbidden, "changing kept agent versions needs the agent update permission")
 			return
 		}

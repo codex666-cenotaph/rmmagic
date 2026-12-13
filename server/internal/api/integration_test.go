@@ -40,7 +40,7 @@ import (
 )
 
 // Integration suite: runs the full API against real Postgres, with the
-// pool downgraded to the rmm_app role so RLS is live. The cross-tenant
+// pool logged in as the rmm_app role (as the server is) so RLS is live. The cross-tenant
 // probes here are the tenant-isolation guardrail required by the plan.
 // Skipped unless RMM_TEST_DATABASE_URL is set (see `make test-integration`).
 
@@ -81,8 +81,8 @@ func TestAPIIntegration(t *testing.T) {
 	}
 	_ = tenantA
 
-	// App store under the RLS-constrained role.
-	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	// App store logged in as the RLS-constrained role.
+	appStore, err := openAppStore(ctx, dsn, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +267,8 @@ func TestAPIIntegration(t *testing.T) {
 	srv.enrollFailLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	testTenantWideScoping(t, ts.URL, alpha, custID, other["id"].(string))
 }
 
 // testAlertScoping guards alert visibility for scoped principals: a
@@ -1334,7 +1336,7 @@ func applyMigrations(t *testing.T, ctx context.Context, priv *store.Store) {
 	}
 	sort.Strings(files)
 	err = priv.System(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO PUBLIC"); err != nil {
+		if _, err := tx.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT USAGE ON SCHEMA public TO PUBLIC"); err != nil {
 			return err
 		}
 		for _, f := range files {

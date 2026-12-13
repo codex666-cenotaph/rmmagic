@@ -102,6 +102,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
   {
     printf "POSTGRES_PASSWORD='%s'\n"    "${POSTGRES_PASSWORD}"
     printf "MINIO_ROOT_PASSWORD='%s'\n"  "${MINIO_ROOT_PASSWORD}"
+    printf "RMM_APP_DB_PASSWORD='%s'\n"  "$(gen_key)"
     printf "RMM_MASTER_KEY='%s'\n"       "${GENERATED_KEY}"
     printf "RMM_COOKIE_SECURE='%s'\n"    "${RMM_COOKIE_SECURE}"
     printf "HTTP_PORT='%s'\n"            "${HTTP_PORT}"
@@ -154,6 +155,21 @@ done
 
 [[ ${#RMM_MASTER_KEY} -ne 64 ]] && \
   die "RMM_MASTER_KEY must be exactly 64 hex characters. Regenerate with: head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'"
+
+# ── database app-role password ───────────────────────────────────────────────
+#
+# The server logs in to Postgres as the restricted rmm_app role, not as the
+# owner, so row-level security binds every query it runs. The container
+# entrypoint gives rmm_app this password on each start; .env files from
+# before this existed get one here.
+
+if [[ -z "${RMM_APP_DB_PASSWORD:-}" ]]; then
+  RMM_APP_DB_PASSWORD=$(gen_key)
+  [[ -s "$ENV_FILE" && -n "$(tail -c1 "$ENV_FILE")" ]] && echo >> "$ENV_FILE"
+  printf "RMM_APP_DB_PASSWORD='%s'\n" "$RMM_APP_DB_PASSWORD" >> "$ENV_FILE"
+  export RMM_APP_DB_PASSWORD
+  ok "Generated the rmm_app database password (saved to $ENV_FILE)"
+fi
 
 # ── Windows code signing (Azure Key Vault) ───────────────────────────────────
 #

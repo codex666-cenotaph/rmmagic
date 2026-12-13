@@ -71,6 +71,9 @@ func (s *Server) handleGetAssistantSettings(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleUpdateAssistantSettings(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermTenantManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 

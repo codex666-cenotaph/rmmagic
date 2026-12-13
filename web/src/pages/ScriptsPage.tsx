@@ -61,8 +61,10 @@ function groupScripts(list: api.Script[]): [string, api.Script[]][] {
 }
 
 export function ScriptsPage() {
-  const { can } = useAuth();
-  const canManage = can("scripts.manage");
+  const { can, hasTenantWide } = useAuth();
+  // Scripts are shared by every customer: changing one needs the permission
+  // for the whole organization, not only for a customer or site.
+  const canManage = hasTenantWide("scripts.manage");
   const canExecute = can("scripts.execute");
   const qc = useQueryClient();
   const scripts = useQuery({ queryKey: ["scripts"], queryFn: () => api.listScripts() });

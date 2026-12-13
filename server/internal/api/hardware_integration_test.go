@@ -53,7 +53,7 @@ func TestHardwareIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	appStore, err := openAppStore(ctx, dsn, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
