@@ -2,3 +2,5 @@
 024c0da1c880c233e9262ba5a7c42cd1050dcec5:server/internal/api/integration_test.go:generic-api-key:267
 1deabcb4290869ef1cd00c5e39d1489017b61b18:server/internal/api/cloud_migrate_integration_test.go:generic-api-key:209
 1deabcb4290869ef1cd00c5e39d1489017b61b18:server/internal/api/cloud_migrate_integration_test.go:generic-api-key:220
+# Character set for generated VRRP passwords (the alphabet, not a secret).
+072d658a7866a06f0f9868b70751a7906a3ac284:server/internal/cloud/proxy.go:generic-api-key:376
