@@ -81,7 +81,7 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecur
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := NewHTTPClient(30*time.Second, allowInsecure).Do(req)
 	if err != nil {
 		return fmt.Errorf("enrollment request failed: %w", err)
 	}
@@ -171,7 +171,7 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 	}
 	return &Agent{ID: id, Key: key, Log: log, Journal: journal, Outbox: outbox, StateDir: stateDir,
 		allowInsecure:     allowInsecure,
-		HTTP:              &http.Client{Timeout: 30 * time.Second},
+		HTTP:              NewHTTPClient(30*time.Second, allowInsecure),
 		Restart:           func() { os.Exit(0) },
 		Discovery:         discovery.NewEngine(log, stateDir),
 		DiscoveryInterval: DefaultDiscoveryInterval,
@@ -233,7 +233,9 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		return err
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, target, nil)
+	ws, _, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
+		HTTPClient: NewHTTPClient(0, a.allowInsecure),
+	})
 	cancel()
 	if err != nil {
 		return err
@@ -695,7 +697,7 @@ func (a *Agent) handleUpdateOffer(ctx context.Context, ws *websocket.Conn, offer
 				devicesig.SignRequest(a.Key, ts, []byte(offer.Url))),
 		}
 	}
-	data, err := update.Download(dlCtx, &http.Client{Timeout: 15 * time.Minute}, downloadURL, headers)
+	data, err := update.Download(dlCtx, NewHTTPClient(15*time.Minute, a.allowInsecure), downloadURL, headers)
 	if err != nil {
 		a.sendUpdateStatus(ctx, ws, offer.Version, rmmpb.UpdatePhase_UPDATE_PHASE_FAILED,
 			"download failed: "+err.Error())

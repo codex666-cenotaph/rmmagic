@@ -78,8 +78,8 @@ func TestInsecureAllowedByEnv(t *testing.T) {
 	}
 }
 
-// enrollServer answers /agent/v1/enroll and, through the default HTTP
-// client, receives every enrollment request whatever host it names, so a
+// enrollServer answers /agent/v1/enroll and, through serverTransport (the
+// agent's server clients), receives every enrollment request whatever host it names, so a
 // "remote" http:// URL can be exercised without leaving the machine.
 func enrollServer(t *testing.T) *int {
 	t.Helper()
@@ -97,9 +97,9 @@ func enrollServer(t *testing.T) *int {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}}
-	prev := http.DefaultClient.Transport
-	http.DefaultClient.Transport = tr
-	t.Cleanup(func() { http.DefaultClient.Transport = prev; tr.CloseIdleConnections() })
+	prev := serverTransport
+	serverTransport = tr
+	t.Cleanup(func() { serverTransport = prev; tr.CloseIdleConnections() })
 	return hits
 }
 

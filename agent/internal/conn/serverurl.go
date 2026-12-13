@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // AllowInsecureEnv is the environment variable that opts an agent into
@@ -74,3 +76,49 @@ func isLoopbackHost(host string) bool {
 const InsecureWarning = "INSECURE: plain-HTTP server URL allowed by opt-in. Commands from this " +
 	"server run as root and travel unencrypted and unauthenticated: anyone on the network path " +
 	"can run code on this device. Use https:// outside of isolated test networks."
+
+// maxRedirects caps how many redirects one agent request follows.
+const maxRedirects = 5
+
+// RedirectPolicy is the CheckRedirect for every HTTP client the agent uses
+// to reach its server (enrollment, uploads, release downloads, the gateway
+// WebSocket handshake). Go follows redirects by default, which would let a
+// response carry the agent past CheckServerURL; so each hop must pass:
+//
+//   - the same rule as the configured server URL (https://, or http:// to a
+//     loopback host, or http:// anywhere only with the insecure opt-in);
+//   - no downgrade: once a request started on https:// it never continues
+//     on http://, opt-in or not;
+//   - a request carrying the device signature (X-Signature) stays on the
+//     host it was signed for. Go forwards custom headers to other hosts,
+//     and a captured signature is replayable within the skew window.
+func RedirectPolicy(allowInsecure bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		first := via[0]
+		target := req.URL.Scheme + "://" + req.URL.Host
+		if _, _, err := CheckServerURL(target, allowInsecure); err != nil {
+			return fmt.Errorf("redirect to %s refused: %w", target, err)
+		}
+		if strings.EqualFold(first.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("%w: redirect from https:// to %s refused", ErrInsecureServerURL, target)
+		}
+		if first.Header.Get("X-Signature") != "" && !strings.EqualFold(req.URL.Host, first.URL.Host) {
+			return fmt.Errorf("redirect of a signed request to another host (%s) refused", req.URL.Host)
+		}
+		return nil
+	}
+}
+
+// NewHTTPClient returns an HTTP client for talking to the server, with
+// RedirectPolicy applied. timeout 0 means none (required for the
+// WebSocket dialer, which applies its own deadline).
+func NewHTTPClient(timeout time.Duration, allowInsecure bool) *http.Client {
+	return &http.Client{Transport: serverTransport, Timeout: timeout, CheckRedirect: RedirectPolicy(allowInsecure)}
+}
+
+// serverTransport is the transport of NewHTTPClient's clients; nil means
+// http.DefaultTransport. Tests replace it.
+var serverTransport http.RoundTripper
