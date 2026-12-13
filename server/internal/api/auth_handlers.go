@@ -90,15 +90,52 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"mfa_required": !mfaPassed})
 }
 
+// sessionCookieName is the dashboard session cookie's name. With secure
+// cookies it carries the __Host- prefix, which browsers only accept with
+// Secure, Path=/ and no Domain: a sibling sub-domain can then neither set
+// nor overwrite it (cookie tossing). Plain-http local development keeps
+// the unprefixed name, which browsers refuse to prefix-check without
+// Secure.
+func (s *Server) sessionCookieName() string {
+	if s.CookieSecure {
+		return auth.SecureSessionCookieName
+	}
+	return auth.SessionCookieName
+}
+
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     auth.SessionCookieName,
+		Name:     s.sessionCookieName(),
 		Value:    token,
 		Path:     "/",
 		MaxAge:   int(s.SessionTTL.Seconds()),
 		HttpOnly: true,
 		Secure:   s.CookieSecure,
 		SameSite: http.SameSiteLaxMode,
+	})
+	s.clearLegacySessionCookie(w)
+}
+
+// clearSessionCookie expires the session cookie (and the legacy one).
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: s.sessionCookieName(), Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+	s.clearLegacySessionCookie(w)
+}
+
+// clearLegacySessionCookie removes a session cookie stored under the
+// unprefixed name before secure deployments switched to __Host-. It is
+// deliberately never read: an unprefixed cookie can be planted by a
+// sibling sub-domain. Old sessions therefore need one re-login.
+func (s *Server) clearLegacySessionCookie(w http.ResponseWriter) {
+	if !s.CookieSecure {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: auth.SessionCookieName, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 }
 
@@ -165,10 +202,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			return store.DeleteSession(ctx, tx, si.TokenHash)
 		})
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: auth.SessionCookieName, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode,
-	})
+	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 

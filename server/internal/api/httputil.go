@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"sync"
 	"time"
@@ -14,9 +15,18 @@ import (
 
 const maxBodyBytes = 64 << 10 // requests in M1 are small control-plane payloads
 
-// decodeJSON strictly decodes the request body: unknown fields and
-// trailing garbage are rejected, size is capped.
+// decodeJSON strictly decodes the request body: the content type must be
+// JSON, unknown fields and trailing garbage are rejected, size is capped.
+//
+// Requiring application/json matters for CSRF (RMM-07): an HTML form can
+// only send urlencoded, multipart or text/plain bodies, and a cross-origin
+// fetch with a JSON content type needs a CORS preflight this server never
+// grants.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if !isJSONContentType(r.Header.Get("Content-Type")) {
+		writeError(w, http.StatusUnsupportedMediaType, "content type must be application/json")
+		return false
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -29,6 +39,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	return true
+}
+
+// isJSONContentType accepts "application/json" with optional parameters
+// (e.g. "; charset=utf-8").
+func isJSONContentType(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && mt == "application/json"
 }
 
 // jsonUnmarshalStrict mirrors decodeJSON for pre-read bodies (used when
