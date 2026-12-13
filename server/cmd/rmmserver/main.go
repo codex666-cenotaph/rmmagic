@@ -31,6 +31,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/api"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/bootstrap"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/clientip"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
@@ -187,11 +188,25 @@ func runServe(log *slog.Logger) {
 			}
 		}
 
+		// Reverse proxies (the bundled nginx) whose X-Forwarded-For /
+		// X-Real-IP headers are believed. Empty: none, the direct peer is
+		// the client.
+		trusted, err := clientip.ParseTrusted(os.Getenv("RMM_TRUSTED_PROXIES"))
+		if err != nil {
+			log.Error("RMM_TRUSTED_PROXIES invalid", "error", err)
+			os.Exit(2)
+		}
+		ips := clientip.New(trusted)
+		if len(trusted) > 0 {
+			log.Info("trusting forwarding headers from proxies", "prefixes", fmt.Sprint(trusted))
+		}
+
 		var gw *gateway.Gateway
 		var blobs storage.Store
 		if enabled["gateway"] {
 			gw = gateway.New(st, log)
 			gw.Box = box
+			gw.ClientIP = ips
 			mux.HandleFunc("GET /agent/v1/connect", gw.HandleConnect)
 		}
 		if enabled["api"] {
@@ -207,6 +222,7 @@ func runServe(log *slog.Logger) {
 			}
 			srv.AllowedOrigins = origins
 			srv.Gateway = gw
+			srv.ClientIP = ips
 			blobs = openBlobs(log)
 			srv.Blobs = blobs
 			// How often agents re-run software discovery (Docker,

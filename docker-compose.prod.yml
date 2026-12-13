@@ -59,6 +59,13 @@ services:
       RMM_APP_DB_PASSWORD: ${RMM_APP_DB_PASSWORD:-}
       RMM_MASTER_KEY: ${RMM_MASTER_KEY}
       RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-true}
+      # The bundled nginx (web) reaches the server over the compose
+      # network, so every request's peer address is nginx. Trust its
+      # X-Forwarded-For / X-Real-IP from private (container network)
+      # ranges so rate limits, audit entries and sessions see the real
+      # client. The server publishes no port, so only containers on this
+      # network can reach it directly.
+      RMM_TRUSTED_PROXIES: ${RMM_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       # Dashboard URL(s) users open, for the CSRF origin check (optional;
       # see deploy/rmmagic.env.example).
       RMM_PUBLIC_URL: ${RMM_PUBLIC_URL:-}

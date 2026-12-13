@@ -46,8 +46,8 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	ip := clientIP(r)
-	if !s.loginLimiter.Allow("enroll|" + ip) {
+	ip := s.clientIP(r)
+	if s.enrollFailLimiter.Blocked(ip) || !s.enrollLimiter.Allow(ip) {
 		writeError(w, http.StatusTooManyRequests, "too many attempts")
 		return
 	}
@@ -73,6 +73,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 	// remote execution, and their tokens must not mint agents that do.
 	if err != nil || tok.Kind != store.TokenKindAgent || tok.RevokedAt != nil ||
 		tok.ExpiresAt.Before(time.Now()) || tok.UseCount >= tok.MaxUses {
+		s.enrollFailLimiter.Allow(ip)
 		writeError(w, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}
