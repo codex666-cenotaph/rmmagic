@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../../api/client";
 import { useAuth } from "../../auth";
-import { CloudIcon, ServerIcon, TenantIcon } from "../../components/icons";
+import { CloudIcon, NetworkIcon, ServerIcon, TenantIcon } from "../../components/icons";
 import { ErrorText } from "../../components/ui";
 import { unhealthyDetail } from "./common";
 import { LoadSpikeCharts } from "./LoadSpikeCharts";
@@ -25,6 +25,22 @@ const CheckCircle = () => (
     <path d="m8.5 12 2.5 2.5 4.5-5" />
   </svg>
 );
+
+/** A cluster's state in one word, for the dashboard. */
+export function clusterState(c: api.CloudCluster): { label: string; tone: "ok" | "warn" | "error"; detail: string } {
+  if (c.proxy_vip && c.vip_lost_since)
+    return { label: "VIP lost", tone: "error", detail: `No proxy holds ${c.proxy_vip}` };
+  if (c.proxy_status === "error") return { label: "proxy error", tone: "error", detail: c.proxy_error ?? "A proxy's last sync failed" };
+  if (c.proxy_status === "no_proxy") return { label: "no proxy", tone: "warn", detail: "Pick a proxy server for the cluster" };
+  if (c.proxy_status === "pending") return { label: "syncing", tone: "warn", detail: "A new proxy configuration is on its way" };
+  if (c.proxy_vip && !c.active_proxy_id) return { label: "no active proxy", tone: "warn", detail: `No proxy reports holding ${c.proxy_vip} yet` };
+  const active = c.proxies.find((p) => p.server_id === c.active_proxy_id) ?? c.proxies[0];
+  return {
+    label: "ok",
+    tone: "ok",
+    detail: c.proxy_vip ? `${c.proxy_vip} on ${active?.server_name ?? "—"}` : `proxy ${active?.server_name ?? "—"}`,
+  };
+}
 
 interface Attention {
   key: string;
@@ -53,18 +69,36 @@ export function CloudDashboardPage() {
     queryFn: () => api.listCloudTenants(),
     refetchInterval: 15_000,
   });
+  const clusters = useQuery({
+    queryKey: ["cloud-clusters"],
+    queryFn: api.listCloudClusters,
+    refetchInterval: 15_000,
+  });
 
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["cloud-summary"] });
     void qc.invalidateQueries({ queryKey: ["cloud-servers"] });
     void qc.invalidateQueries({ queryKey: ["cloud-tenants"] });
+    void qc.invalidateQueries({ queryKey: ["cloud-clusters"] });
   };
 
   const serverList = useMemo(() => servers.data?.servers ?? [], [servers.data]);
   const tenantList = useMemo(() => tenants.data?.tenants ?? [], [tenants.data]);
+  const clusterList = useMemo(() => clusters.data?.clusters ?? [], [clusters.data]);
 
   const attention = useMemo(() => {
     const out: Attention[] = [];
+    for (const c of clusterList) {
+      const st = clusterState(c);
+      if (st.tone === "ok") continue;
+      out.push({
+        key: `cl-${c.id}`,
+        title: st.tone === "error" ? `Cluster ${c.name}: ${st.label}` : `Cluster ${c.name} is ${st.label}`,
+        sub: st.detail,
+        to: `/cloud/clusters/${c.id}`,
+        tone: st.tone === "error" ? "var(--red)" : "var(--amber)",
+      });
+    }
     for (const s of serverList) {
       if (s.status === "offline")
         out.push({
@@ -116,7 +150,7 @@ export function CloudDashboardPage() {
         });
     }
     return out;
-  }, [serverList, tenantList]);
+  }, [serverList, tenantList, clusterList]);
 
   if (summary.isLoading) return <p>Loading CloudManager…</p>;
   if (summary.error) return <ErrorText error={summary.error} />;
@@ -171,6 +205,10 @@ export function CloudDashboardPage() {
               <TenantIcon size={15} />
               {s.tenants.total}
             </span>
+            <span title="Clusters">
+              <NetworkIcon size={15} />
+              {clusterList.length}
+            </span>
           </div>
           <div className="ud-kv">
             <span>Servers online</span>
@@ -192,6 +230,27 @@ export function CloudDashboardPage() {
             <span>Errors</span>
             <span className={`ud-num${s.tenants.error ? " ud-err" : ""}`}>{s.tenants.error}</span>
           </div>
+          {clusterList.length > 0 && (
+            <div className="ud-clusters">
+              <div className="ud-sub-head">Clusters</div>
+              {clusterList.map((c) => {
+                const st = clusterState(c);
+                return (
+                  <Link key={c.id} to={`/cloud/clusters/${c.id}`} className="ud-kv ud-cluster" title={st.detail}>
+                    <span>
+                      {c.name}
+                      <span className="ud-cluster-detail">
+                        {c.server_count} server{c.server_count === 1 ? "" : "s"} · {st.detail}
+                      </span>
+                    </span>
+                    <span className={`badge badge-sm ${st.tone === "ok" ? "badge-ok" : st.tone === "error" ? "badge-crit" : "badge-warn"}`}>
+                      {st.label}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
           {canManage && (
             <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
               <Link to="/cloud/servers?add=1" className="ud-obtn">
