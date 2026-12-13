@@ -3,6 +3,9 @@ services:
     image: postgres:19-alpine
     restart: unless-stopped
     environment:
+      # The image makes POSTGRES_USER a superuser; it owns the schema and
+      # runs migrations (which create roles and extensions). The server
+      # does not run as it: see RMM_APP_DB_PASSWORD below.
       POSTGRES_USER: rmm
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: rmm
@@ -47,7 +50,13 @@ services:
     image: ghcr.io/codex666-cenotaph/rmmagic/server:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
+      # Owner connection: the entrypoint runs the migrations with it and
+      # then lets rmm_app log in with RMM_APP_DB_PASSWORD. The server itself
+      # logs in as rmm_app, so row-level security binds all its queries.
+      # deploy.sh and deploy/redeploy.sh generate the password; without it
+      # the server falls back to SET ROLE on the owner connection and warns.
       RMM_DATABASE_URL: "postgres://rmm:${POSTGRES_PASSWORD}@postgres:5432/rmm?sslmode=disable"
+      RMM_APP_DB_PASSWORD: ${RMM_APP_DB_PASSWORD:-}
       RMM_MASTER_KEY: ${RMM_MASTER_KEY}
       RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-true}
       # Agent release binaries are served from the control plane (private

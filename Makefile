@@ -1,5 +1,7 @@
 SHELL := /bin/bash
 DATABASE_URL ?= postgres://rmm:rmm-dev-only@localhost:5432/rmm?sslmode=disable
+# Password the dev server's restricted rmm_app login gets (provision-app-role).
+APP_DB_PASSWORD ?= rmm-app-dev-only
 
 .PHONY: branch build build-web test test-integration lint vet proto migrate-up migrate-down dev-stack dev-stack-down dev e2e clean agent-binaries agent-packages collector-packages
 
@@ -62,11 +64,13 @@ dev-stack-down:
 # dev starts the backend (port 8080) and the Vite HMR dev server (port
 # 5173) together. Open http://localhost:5173 in your browser; API
 # requests are proxied to the backend automatically by vite.config.ts.
-# Requires dev-stack to be running first (make dev-stack).
+# Requires dev-stack to be running first (make dev-stack) and the
+# migrations applied (make migrate-up). Like the container entrypoint, it
+# first lets rmm_app log in, then runs the server as rmm_app.
 dev: dev-stack
 	@trap 'kill 0' EXIT; \
-	RMM_DATABASE_URL="$(DATABASE_URL)" \
-	RMM_APP_ROLE=rmm_app \
+	export RMM_DATABASE_URL="$(DATABASE_URL)" RMM_APP_ROLE=rmm_app RMM_APP_DB_PASSWORD="$(APP_DB_PASSWORD)"; \
+	go run ./server/cmd/rmmserver provision-app-role || exit 1; \
 	RMM_MASTER_KEY=$$(grep RMM_MASTER_KEY .env 2>/dev/null | cut -d= -f2 || echo "0000000000000000000000000000000000000000000000000000000000000000") \
 	RMM_COOKIE_SECURE=false \
 	RMM_STORAGE_DIR="$(CURDIR)/.dev-releases" \

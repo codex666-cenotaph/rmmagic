@@ -45,7 +45,7 @@ func TestOSUpdatesIntegration(t *testing.T) {
 		TenantName: "MSP Alpha", Slug: "alpha", Email: "owner@alpha.test", Password: "alpha-owner-pass-1"}); err != nil {
 		t.Fatal(err)
 	}
-	appStore, err := store.Open(ctx, dsn, "rmm_app")
+	appStore, err := openAppStore(ctx, dsn, priv)
 	if err != nil {
 		t.Fatal(err)
 	}

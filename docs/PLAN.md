@@ -40,7 +40,7 @@ Infra: Postgres 19 (pgx/v5 + sqlc), NATS embedded at MVP behind an `events` inte
 
 ## Data Model (key tables)
 
-All tenant-owned tables carry `tenant_id`. **Isolation = app-level scoping primary + Postgres RLS backstop**: store layer does `SET LOCAL app.tenant_id` per transaction (never session-level — pgx pool), RLS policies enforce it, non-superuser DB role so RLS applies.
+All tenant-owned tables carry `tenant_id`. **Isolation = app-level scoping primary + Postgres RLS backstop**: store layer does `SET LOCAL app.tenant_id` per transaction (never session-level — pgx pool), RLS policies enforce it; the server logs in as the non-superuser, non-owner role `rmm_app` (no `SET ROLE` from the owner), so RLS applies and cannot be reset away.
 
 `tenants`, `customers`, `sites`, `devices` (status, last_seen, hw fingerprint), `device_credentials` (cert serials, revocation), `enrollment_tokens` (hashed, expiry, max_uses), `users` (argon2id, encrypted TOTP secret), `roles`/`role_assignments` (scope_type: tenant|customer|site), `api_tokens` (hashed, scoped permissions), `scripts`/`script_versions` (params_schema jsonb), `jobs` (target_selector, schedule, blast_radius_ack, rollout jsonb), `job_runs`/`job_run_devices` (per-device status/exit_code/output_ref, expires_at), `policies` (inheritance via device→site→customer→tenant merge), `alerts` (dedup_key, fire/resolve/ack), `notification_channels`, `device_stats` (day-partitioned + hourly rollups), `inventory_hw`/`inventory_sw`, `shell_sessions` (recording_ref), `audit_log` (append-only via grants, monthly partitions, redacted details), `agent_releases` (global: version, sha256, signature).
 

@@ -12,8 +12,9 @@
 #
 # Configuration comes from the environment, optionally via an env file
 # (default: deploy/rmmagic.env — see deploy/rmmagic.env.example). Secrets
-# (RMM_MASTER_KEY, POSTGRES_PASSWORD, MINIO_ROOT_PASSWORD) belong in that
-# file, never in args. Set IMAGE_TAG to pin a specific release (default: latest).
+# (RMM_MASTER_KEY, POSTGRES_PASSWORD, MINIO_ROOT_PASSWORD, RMM_APP_DB_PASSWORD)
+# belong in that file, never in args. RMM_APP_DB_PASSWORD is generated and
+# stored there when missing. Set IMAGE_TAG to pin a specific release (default: latest).
 #
 # Following a release channel (nightly, beta or stable): --channel, or
 # RMM_CHANNEL in the env file, checks out the newest tag on that channel and
@@ -63,7 +64,7 @@ while [[ $# -gt 0 ]]; do
     --build)       DO_BUILD=1; shift ;;
     --no-sync)     DO_SYNC=0; shift ;;
     --no-restart)  DO_RESTART=0; shift ;;
-    -h|--help)     sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)     sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -149,6 +150,29 @@ if [[ "$DO_SYNC" == 1 ]]; then
   done
   git reset --hard "origin/$BRANCH"
   log "Now at $(git rev-parse --short HEAD) — $(git log -1 --pretty=%s)"
+fi
+
+# --- database app-role password ---------------------------------------------
+# The server logs in to Postgres as the restricted rmm_app role (row-level
+# security binds it), with a password the container entrypoint sets on each
+# start. Installs from before this existed get one generated and stored here,
+# so they switch over on this redeploy without manual steps. Without it the
+# server still starts, on the old owner connection + SET ROLE, and warns.
+if [[ -z "${RMM_APP_DB_PASSWORD:-}" ]] && ! grep -q '^RMM_APP_DB_PASSWORD=.' .env 2>/dev/null; then
+  RMM_APP_DB_PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  export RMM_APP_DB_PASSWORD
+  # Store it where this host keeps its secrets: the env file, else the .env
+  # that docker compose reads by itself (deploy.sh's).
+  pw_file=""
+  if [[ -f "$ENV_FILE" ]]; then pw_file="$ENV_FILE"; elif [[ -f .env ]]; then pw_file=".env"; fi
+  if [[ -n "$pw_file" ]]; then
+    [[ -s "$pw_file" && -n "$(tail -c1 "$pw_file")" ]] && echo >>"$pw_file"
+    printf "RMM_APP_DB_PASSWORD='%s'\n" "$RMM_APP_DB_PASSWORD" >>"$pw_file"
+    log "Generated the rmm_app database password (saved to $pw_file)"
+  else
+    warn "Generated an rmm_app database password for this run only: no env file to store it in."
+    warn "Add RMM_APP_DB_PASSWORD to $ENV_FILE to keep it stable."
+  fi
 fi
 
 # --- 2. pull or build images -----------------------------------------------
