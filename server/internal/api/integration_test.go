@@ -265,6 +265,8 @@ func TestAPIIntegration(t *testing.T) {
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	testTenantWideScoping(t, ts.URL, alpha, custID, other["id"].(string))
 }
 
 // testAlertScoping guards alert visibility for scoped principals: a

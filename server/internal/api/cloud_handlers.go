@@ -1583,6 +1583,9 @@ func (s *Server) handleGetCloudSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleUpdateCloudSettings(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req store.CloudSettings

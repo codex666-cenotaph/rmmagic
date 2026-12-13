@@ -212,6 +212,9 @@ func checkSTS(kind string, c cloud.DestConfig, sec cloud.DestSecrets) string {
 }
 
 func (s *Server) handleCreateBackupDestination(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req backupDestReq
@@ -255,6 +258,9 @@ func (s *Server) handleCreateBackupDestination(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -312,6 +318,9 @@ func (s *Server) handleUpdateBackupDestination(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleDeleteBackupDestination(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -348,6 +357,9 @@ func (s *Server) handleDeleteBackupDestination(w http.ResponseWriter, r *http.Re
 // handleBackupDestinationSecret reveals the restic repository password,
 // needed to read the backups outside the RMM (disaster recovery).
 func (s *Server) handleBackupDestinationSecret(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -511,10 +523,16 @@ func (s *Server) savePolicy(w http.ResponseWriter, r *http.Request, id *uuid.UUI
 }
 
 func (s *Server) handleCreateBackupPolicy(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	s.savePolicy(w, r, nil)
 }
 
 func (s *Server) handleUpdateBackupPolicy(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	id, ok := pathUUID(w, r, "id")
 	if !ok {
 		return
@@ -523,6 +541,9 @@ func (s *Server) handleUpdateBackupPolicy(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleDeleteBackupPolicy(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermCloudManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")

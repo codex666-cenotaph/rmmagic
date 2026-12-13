@@ -34,8 +34,8 @@ const STATE_ORDER: api.PackageDeployState[] = ["failed", "installing", "pending"
 // deploy it, and per-device deployment status with install errors.
 export function PackageDetailPage() {
   const { id = "" } = useParams();
-  const { can } = useAuth();
-  const canManage = can("apps.manage");
+  const { hasTenantWide } = useAuth();
+  const canManage = hasTenantWide("apps.manage");
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);

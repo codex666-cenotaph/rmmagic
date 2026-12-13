@@ -36,6 +36,9 @@ func (s *Server) handleGetLogRetention(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateLogRetention(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermTenantManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req struct {

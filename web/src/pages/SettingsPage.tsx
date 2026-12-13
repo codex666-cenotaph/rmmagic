@@ -20,12 +20,12 @@ const TAB_LABELS: Record<SettingsTab, string> = {
 };
 
 export function SettingsPage() {
-  const { me, can } = useAuth();
+  const { me, can, hasTenantWide } = useAuth();
   const [params, setParams] = useSearchParams();
 
   // Only offer the tabs this user can use.
   const tabs: SettingsTab[] = ["account"];
-  if (can("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts", "maintenance");
+  if (hasTenantWide("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts", "maintenance");
   if (can("devices.read")) tabs.push("codesign");
 
   // The open tab lives in the URL (?tab=) so a refresh or a shared link
