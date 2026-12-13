@@ -40,9 +40,39 @@ Which number to bump: **patch** (0.1.1 → 0.1.2) for fixes, **minor**
 (0.1 → 0.2) for new features, **major** for breaking changes to agents,
 the API or the deployment.
 
+## Branch names
+
+Branches are named `<type>/<version>/<topic>`. The version is the one the
+change will ship in, from `VERSION` on the branch it starts from.
+
+| Type | For | From → into | Example |
+|---|---|---|---|
+| `feature` | new functionality | `main` | `feature/0.1.1/customer-reports` |
+| `fix` | bug fixes | `main` | `fix/0.1.1/alert-scope` |
+| `chore` | build, CI, dependencies, refactoring | `main` | `chore/0.1.1/release-channels` |
+| `docs` | documentation only | `main` | `docs/0.1.1/api-version` |
+| `hotfix` | urgent fix to a released version | `release/X.Y` | `hotfix/0.1.2/login-crash` |
+| `release/X.Y` | created by Promote, never by hand | — | `release/0.1` |
+
+Topics are lower case, words joined by dashes. Create branches with:
+
+```sh
+scripts/new-branch.sh feature customer-reports     # or: make branch TYPE=feature NAME=customer-reports
+scripts/new-branch.sh hotfix login-crash           # from the newest release/X.Y, bumps VERSION
+```
+
+Every pull request runs **CI / branch-name**. It fails when a branch
+doesn't follow the pattern, or when a hotfix targets the wrong branch. It
+only warns when the version in the name no longer matches `VERSION` (for
+example after a version bump), because the name is a label and the build
+number comes from `VERSION`. Branches that Claude Code cloud sessions name
+themselves (`claude/…`) pass with a notice. To get a conventional name
+from a session, name the branch in your request, e.g. "work on branch
+`feature/0.1.1/customer-reports`".
+
 ## Day to day
 
-1. Work on a branch, open a pull request into `main`. CI runs every
+1. Work on a branch named as above, open a pull request into `main`. CI runs every
    test (`.github/workflows/tests.yml`); merge once it is green.
 2. Every night at 01:17 UTC, **Nightly** (`.github/workflows/nightly.yml`)
    checks whether `main` changed. If it did, it runs the tests on that
@@ -83,8 +113,9 @@ When the beta has been accepted:
 
 For a fix that must reach production without what is new on `main`:
 
-1. Branch from `release/0.1`, fix, and set `VERSION` to the next patch
-   (`0.1.2`). Open a PR into `release/0.1` and merge it.
+1. `scripts/new-branch.sh hotfix <topic>` branches from `release/0.1` as
+   `hotfix/0.1.2/<topic>` and sets `VERSION` to the next patch (`0.1.2`).
+   Fix, open a PR into `release/0.1` and merge it.
 2. Promote → `beta`, *What to promote*: `release/0.1` → `v0.1.2-beta.1`.
 3. Promote → `release`, `v0.1.2-beta.1` → `v0.1.2`. It only moves
    `stable`/`latest` if 0.1.2 is the newest release.

@@ -1,7 +1,13 @@
 SHELL := /bin/bash
 DATABASE_URL ?= postgres://rmm:rmm-dev-only@localhost:5432/rmm?sslmode=disable
 
-.PHONY: build build-web test test-integration lint vet proto migrate-up migrate-down dev-stack dev-stack-down dev e2e clean agent-binaries agent-packages collector-packages
+.PHONY: branch build build-web test test-integration lint vet proto migrate-up migrate-down dev-stack dev-stack-down dev e2e clean agent-binaries agent-packages collector-packages
+
+# Start a branch named after the version it ships in (docs/RELEASING.md):
+#   make branch TYPE=feature NAME=customer-reports   → feature/0.1.1/customer-reports
+branch:
+	@[ -n "$(TYPE)" ] && [ -n "$(NAME)" ] || { echo "usage: make branch TYPE=feature|fix|chore|docs|hotfix NAME=<topic> [FROM=release/X.Y]"; exit 2; }
+	scripts/new-branch.sh "$(TYPE)" "$(NAME)" $(FROM)
 
 build:
 	cd server && go build ./...
