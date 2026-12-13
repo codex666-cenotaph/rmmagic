@@ -7,8 +7,9 @@ import { ErrorText, PageHeader } from "../../components/ui";
 import { BackupDestinationsSection, BackupPoliciesSection } from "./BackupSettings";
 
 export function CloudSettingsPage() {
-  const { can } = useAuth();
-  const canManage = can("cloud.manage");
+  const { hasTenantWide } = useAuth();
+  // Cloud settings are tenant-wide: the server needs cloud.manage for the whole organization.
+  const canManage = hasTenantWide("cloud.manage");
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["cloud-settings"], queryFn: api.getCloudSettings });
   const policies = useQuery({ queryKey: ["cloud-backup-policies"], queryFn: api.listBackupPolicies });

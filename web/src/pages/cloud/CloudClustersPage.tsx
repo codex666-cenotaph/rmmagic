@@ -362,8 +362,9 @@ export function ClusterFormModal({
 }
 
 export function CloudClustersPage() {
-  const { can } = useAuth();
-  const canManage = can("cloud.manage");
+  const { hasTenantWide } = useAuth();
+  // Clusters are tenant-wide: the server needs cloud.manage for the whole organization.
+  const canManage = hasTenantWide("cloud.manage");
   const qc = useQueryClient();
   const [editing, setEditing] = useState<api.CloudCluster | "new" | null>(null);
   const clusters = useQuery({

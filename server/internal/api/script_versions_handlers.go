@@ -96,6 +96,9 @@ func (s *Server) handleListScriptVersions(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRestoreScriptVersion(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermScriptsManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	id, ok := pathUUID(w, r, "id")
@@ -174,6 +177,9 @@ func (s *Server) handleGetScriptVersionSettings(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleUpdateScriptVersionSettings(w http.ResponseWriter, r *http.Request) {
+	if !requireTenantWide(w, r, auth.PermTenantManage) {
+		return
+	}
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
 	var req struct {

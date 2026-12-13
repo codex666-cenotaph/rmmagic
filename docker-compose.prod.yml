@@ -59,6 +59,9 @@ services:
       RMM_APP_DB_PASSWORD: ${RMM_APP_DB_PASSWORD:-}
       RMM_MASTER_KEY: ${RMM_MASTER_KEY}
       RMM_COOKIE_SECURE: ${RMM_COOKIE_SECURE:-true}
+      # Dashboard URL(s) users open, for the CSRF origin check (optional;
+      # see deploy/rmmagic.env.example).
+      RMM_PUBLIC_URL: ${RMM_PUBLIC_URL:-}
       # Agent release binaries are served from the control plane (private
       # repo / artifact host stays private). Stored in MinIO so they persist
       # and are shared across server replicas; the bucket is auto-created.

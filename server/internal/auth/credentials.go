@@ -29,8 +29,13 @@ func VerifyPassword(password, hash string) bool {
 }
 
 const (
-	SessionCookieName = "rmm_session"
-	apiTokenPrefix    = "rmm_"
+	// SessionCookieName is the dashboard session cookie on plain-http
+	// (RMM_COOKIE_SECURE=false) deployments; SecureSessionCookieName the
+	// one used with secure cookies (the __Host- prefix pins it to the
+	// exact host: Secure, Path=/, no Domain).
+	SessionCookieName       = "rmm_session"
+	SecureSessionCookieName = "__Host-rmm_session"
+	apiTokenPrefix          = "rmm_"
 )
 
 // NewSessionToken returns (plaintext token, sha256 hash to store).

@@ -6,8 +6,10 @@ import { ErrorText, PageHeader, SectionHeader, IconActions, IconButton } from ".
 import { EditIcon, TrashIcon } from "../components/icons";
 
 export function PoliciesPage() {
-  const { can } = useAuth();
-  const canManage = can("policies.manage");
+  const { hasTenantWide } = useAuth();
+  // Policies and notification channels are shared by every customer:
+  // changing them needs policies.manage for the whole organization.
+  const canManage = hasTenantWide("policies.manage");
   const qc = useQueryClient();
   const [showNewPolicy, setShowNewPolicy] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<api.Policy | null>(null);

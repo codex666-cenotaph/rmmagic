@@ -190,6 +190,7 @@ func TestAPIIntegration(t *testing.T) {
 	bearer.post(t, "/api/v1/customers", obj{"name": "Nope"}, 403) // org.read only
 	alpha.req(t, "DELETE", "/api/v1/api-tokens/"+tok["id"].(string), nil, 204)
 	bearer.get(t, "/api/v1/customers", 401) // revoked
+	testCSRFOriginCheck(t, ts.URL, alpha)
 
 	// --- MFA: enroll, then full login flow ---
 	setup := alpha.post(t, "/api/v1/auth/mfa/setup", obj{}, 200)
@@ -265,6 +266,8 @@ func TestAPIIntegration(t *testing.T) {
 	srv.loginLimiter = newRateLimiter(10, time.Minute)
 	testCloudMigrationFlow(t, ts.URL, alpha, beta, siteID, appStore, gw, box)
 	testLogRetentionFlow(t, alpha, beta, appStore, priv)
+	srv.loginLimiter = newRateLimiter(10, time.Minute)
+	testTenantWideScoping(t, ts.URL, alpha, custID, other["id"].(string))
 }
 
 // testAlertScoping guards alert visibility for scoped principals: a
@@ -1367,7 +1370,22 @@ func newClient(t *testing.T, base string) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &client{base: base, http: &http.Client{Jar: jar}}
+	return &client{base: base, http: &http.Client{Jar: jar, Transport: browserOrigin{base: base}}}
+}
+
+// browserOrigin makes the test clients behave like the dashboard in a
+// browser, which sends Origin on every state-changing request: the server
+// refuses cookie-authenticated writes without it (csrf.go). Requests that
+// carry an Authorization header (API tokens) or already set Origin are
+// left alone, so tests can exercise those paths.
+type browserOrigin struct{ base string }
+
+func (b browserOrigin) RoundTrip(r *http.Request) (*http.Response, error) {
+	if isStateChanging(r.Method) && r.Header.Get("Origin") == "" && r.Header.Get("Authorization") == "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Origin", b.base)
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func (c *client) req(t *testing.T, method, path string, body any, wantStatus int) obj {

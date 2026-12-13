@@ -94,7 +94,7 @@ export function UpdatesPage() {
         title="Agent Updates"
         description="Releases are signed binaries agents verify (sha256 + Ed25519) before swapping. Agents built by your server are registered here automatically on deploy; roll one out to upgrade agents."
         actions={
-          canManage && (
+          isTenantWide && (
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               Register release
             </button>
