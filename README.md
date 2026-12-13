@@ -173,6 +173,21 @@ find a row before the tenant is known (the tables `FORCE` RLS, so a plain
 owner would be bound by it too). Only the entrypoint's migration step, the
 provisioning step and `bootstrap` use it.
 
+Row-level security selects the tenant from `app.tenant_id`, a setting any
+SQL in a session can change. So the server also sets `app.tenant_sig`, an
+HMAC-SHA256 of the tenant ID, and `current_tenant_id()` ignores a tenant
+without a valid signature. The pre-login `auth_lookup_*` functions, which
+return password hashes and session and token rows, answer only in a
+transaction carrying a signed system marker (`Store.System`). SQL injected
+into a query can then neither switch tenants nor read those secrets. The
+key is derived from the app role's password, so there is nothing new to
+configure: `provision-app-role` stores it in `db_context_key`, a table
+`rmm_app` cannot read, and the server checks at startup that it signs with
+the stored key. Until a key is provisioned nothing is checked, and the
+server warns. New row-level security policies must call the function as
+`(SELECT current_tenant_id())`, so the check runs once per query and not
+once per row; an integration test enforces this.
+
 ### Upgrading from Postgres 16
 
 Postgres now runs version 19 in a new `postgres` volume. Postgres can't open

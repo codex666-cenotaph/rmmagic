@@ -48,6 +48,13 @@ func Run(ctx context.Context, st *store.Store, in Input) (uuid.UUID, error) {
 		return uuid.Nil, err
 	}
 
+	// Sign the tenant scope below with the provisioned context key, if any
+	// (migration 0047): on a non-superuser owner, RLS applies and an
+	// unsigned app.tenant_id would select no tenant.
+	if err := st.LoadContextKey(ctx); err != nil {
+		return uuid.Nil, fmt.Errorf("read context key: %w", err)
+	}
+
 	var tenantID uuid.UUID
 	err = st.System(ctx, func(tx pgx.Tx) error {
 		tenantID, err = store.CreateTenant(ctx, tx, in.TenantName, strings.ToLower(in.Slug))
@@ -56,8 +63,7 @@ func Run(ctx context.Context, st *store.Store, in Input) (uuid.UUID, error) {
 		}
 		// Scope the rest of the transaction so RLS WITH CHECK passes on a
 		// non-bypassing connection.
-		if _, err := tx.Exec(ctx,
-			"SELECT set_config('app.tenant_id', $1, true)", tenantID.String()); err != nil {
+		if err := store.SetTenantContext(ctx, tx, st.ContextKey(), tenantID); err != nil {
 			return err
 		}
 

@@ -17,16 +17,28 @@ import (
 const testAppDBPassword = "rmm-app-test-password"
 
 // openAppStore opens the pool the integration tests run the API on the way
-// the server does in production: it lets rmm_app log in (on the owner
-// connection priv, as the container entrypoint does) and connects as
-// rmm_app directly, so no SET ROLE is involved.
+// the server does in production: it lets rmm_app log in and stores the
+// database context signing key (on the owner connection priv, as the
+// container entrypoint does), then connects as rmm_app directly, so no SET
+// ROLE is involved, and signs every transaction's context (migration 0047).
+// priv signs with the same key.
 func openAppStore(ctx context.Context, dsn string, priv *store.Store) (*store.Store, error) {
+	key := store.DeriveContextKey(testAppDBPassword)
 	if err := priv.System(ctx, func(tx pgx.Tx) error {
-		return store.ProvisionAppRole(ctx, tx, "rmm_app", testAppDBPassword)
+		if err := store.ProvisionAppRole(ctx, tx, "rmm_app", testAppDBPassword); err != nil {
+			return err
+		}
+		return store.ProvisionContextKey(ctx, tx, key)
 	}); err != nil {
 		return nil, err
 	}
-	return store.OpenAs(ctx, dsn, "rmm_app", testAppDBPassword)
+	priv.SetContextKey(key)
+	st, err := store.OpenAs(ctx, dsn, "rmm_app", testAppDBPassword)
+	if err != nil {
+		return nil, err
+	}
+	st.SetContextKey(key)
+	return st, nil
 }
 
 // The runtime connection must not be able to leave row-level security:

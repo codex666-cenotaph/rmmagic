@@ -19,6 +19,10 @@ import (
 
 type Store struct {
 	pool *pgxpool.Pool
+	// ctxKey signs the database context WithTenant and System set
+	// (context.go). nil: settings are sent unsigned, which the database
+	// accepts only while no key is provisioned.
+	ctxKey []byte
 }
 
 // Open connects the pool with the credentials in dsn. If appRole is
@@ -106,8 +110,7 @@ func (s *Store) Close() { s.pool.Close() }
 // session-level: connections are pooled and must not leak tenant state.
 func (s *Store) WithTenant(ctx context.Context, tenantID uuid.UUID, fn func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx,
-			"SELECT set_config('app.tenant_id', $1, true)", tenantID.String()); err != nil {
+		if err := SetTenantContext(ctx, tx, s.ctxKey, tenantID); err != nil {
 			return fmt.Errorf("set tenant: %w", err)
 		}
 		return fn(tx)
@@ -117,6 +120,18 @@ func (s *Store) WithTenant(ctx context.Context, tenantID uuid.UUID, fn func(pgx.
 // System runs fn without a tenant scope. Only the SECURITY DEFINER
 // auth_lookup_* functions return rows in this mode; everything else
 // fails closed under RLS.
+//
+// The transaction carries the signed system marker the auth_lookup_*
+// functions require (migration 0047), so they answer only here, never to
+// SQL running inside a tenant transaction.
 func (s *Store) System(ctx context.Context, fn func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.pool, fn)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if s.ctxKey != nil {
+			if _, err := tx.Exec(ctx, "SELECT set_config('app.system_sig', $1, true)",
+				SignContext(s.ctxKey, "system", "")); err != nil {
+				return fmt.Errorf("set system context: %w", err)
+			}
+		}
+		return fn(tx)
+	})
 }
