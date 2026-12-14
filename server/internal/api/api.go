@@ -161,6 +161,12 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/assistant/conversations", Perm: PermSelf, Handler: s.handleListAssistantConversations},
 		{Method: "GET", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleGetAssistantConversation},
 		{Method: "DELETE", Pattern: "/api/v1/assistant/conversations/{id}", Perm: PermSelf, Handler: s.handleDeleteAssistantConversation},
+		// One-time run proposals: the assistant proposes (scripts.execute,
+		// checked on the device), only the signed-in person decides.
+		{Method: "POST", Pattern: "/api/v1/assistant/proposals", Perm: auth.PermScriptsExecute, Handler: s.handleCreateRunProposal},
+		{Method: "GET", Pattern: "/api/v1/assistant/proposals/{id}", Perm: PermSelf, Handler: s.handleGetRunProposal},
+		{Method: "POST", Pattern: "/api/v1/assistant/proposals/{id}/approve", Perm: PermSelf, Handler: s.handleApproveRunProposal, HumanOnly: true},
+		{Method: "POST", Pattern: "/api/v1/assistant/proposals/{id}/reject", Perm: PermSelf, Handler: s.handleRejectRunProposal, HumanOnly: true},
 		{Method: "GET", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleGetAssistantSettings},
 		{Method: "PUT", Pattern: "/api/v1/assistant/settings", Perm: auth.PermTenantManage, Handler: s.handleUpdateAssistantSettings},
 
@@ -433,6 +439,9 @@ const (
 	// ctxVia marks requests replayed on a user's behalf by an in-process
 	// caller (e.g. "assistant"); it is recorded in audit entry details.
 	ctxVia
+	// ctxAssistantConversation is the stored conversation an assistant
+	// turn belongs to (a uuid.UUID), so a run proposal can be tied to it.
+	ctxAssistantConversation
 )
 
 func sessionFrom(ctx context.Context) (*sessionInfo, bool) {

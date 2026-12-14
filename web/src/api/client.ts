@@ -661,6 +661,8 @@ export const listJobs = (deviceId?: string) =>
     `/jobs${deviceId ? `?device_id=${deviceId}` : ""}`,
   );
 
+export const getJob = (id: string) => request<Job>("GET", `/jobs/${id}`);
+
 export const getJobOutput = (id: string) =>
   request<{ output: string; exit_code: number | null }>(
     "GET",
@@ -1197,7 +1199,45 @@ export interface AssistantMessage {
 export interface AssistantToolCall {
   name: string;
   input: unknown;
+  // Set on a propose_script_run call that created a run proposal.
+  proposal_id?: string;
 }
+
+// RunProposal is one run of a script the assistant proposed in the chat;
+// the user approves (runs it once, as themselves) or rejects it there.
+export interface RunProposal {
+  id: string;
+  conversation_id?: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "outdated";
+  script: {
+    id: string;
+    name: string;
+    language: string;
+    // Omitted once the script changed after the proposal.
+    body?: string;
+    version: number;
+    current_version: number;
+    ai_cleared: boolean;
+  };
+  device_id: string;
+  device_hostname: string;
+  parameters: Record<string, unknown>;
+  timeout_s: number;
+  reason: string;
+  job_id?: string;
+  created_at: string;
+  expires_at: string;
+  decided_at?: string;
+}
+
+export const getRunProposal = (id: string) =>
+  request<RunProposal>("GET", `/assistant/proposals/${id}`);
+
+export const approveRunProposal = (id: string) =>
+  request<RunProposal>("POST", `/assistant/proposals/${id}/approve`);
+
+export const rejectRunProposal = (id: string) =>
+  request<RunProposal>("POST", `/assistant/proposals/${id}/reject`);
 
 export interface AssistantReply {
   reply: string;

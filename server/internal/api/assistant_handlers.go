@@ -51,6 +51,9 @@ type assistantMessage struct {
 type assistantToolCall struct {
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+	// ProposalID is set on a propose_script_run call that created a run
+	// proposal, so the chat can show its approval card.
+	ProposalID *uuid.UUID `json:"proposal_id,omitempty"`
 }
 
 // resolveProvider determines the effective assistant configuration for the
@@ -140,6 +143,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		// Keep the turn running if the user refreshes or closes the page:
 		// its reply is saved and shown when they come back.
 		ctx = context.WithoutCancel(ctx)
+		ctx = context.WithValue(ctx, ctxAssistantConversation, convID)
 	}
 	hasContent := false
 	for _, m := range req.Messages {
@@ -156,6 +160,13 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	// polls counts, per job, how often this turn looked at a job that had
 	// not finished yet, so the model can be stopped from busy-polling.
 	polls := map[string]int{}
+
+	// proposals records, per tool run (in call order), the run proposal it
+	// created, so the proposal can be attached to its tool call.
+	var (
+		execN     int
+		proposals = map[int]uuid.UUID{}
+	)
 
 	// Tool set + executor bound to this user's principal.
 	tools := assistantTools()
@@ -188,11 +199,22 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		if status < 200 || status >= 300 {
 			return string(respBody), status >= 400
 		}
+		if name == "propose_script_run" {
+			var res struct {
+				Proposal struct {
+					ID uuid.UUID `json:"id"`
+				} `json:"proposal"`
+			}
+			if json.Unmarshal(respBody, &res) == nil && res.Proposal.ID != uuid.Nil {
+				proposals[execN-1] = res.Proposal.ID
+			}
+		}
 		return string(respBody), false
 	}
 	// Report each tool run to the progress stream (no-op when not streaming).
 	run := exec
 	exec = func(ctx context.Context, name string, input json.RawMessage) (string, bool) {
+		execN++
 		reportProgress(ctx, assistantEvent{Type: "tool_start", Name: name, Input: input})
 		out, isErr := run(ctx, name, input)
 		reportProgress(ctx, assistantEvent{Type: "tool_end", Name: name, IsError: boolPtr(isErr)})
@@ -241,6 +263,7 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 	turnCtx, cancel := context.WithTimeout(ctx, assistantTurnTimeout)
 	defer cancel()
 	reply, calls, err := prov.chat(turnCtx, systemPrompt, tools, req.Messages, exec)
+	calls = attachProposals(calls, proposals)
 	if err != nil && errors.Is(turnCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		// The turn ran out of time, but tools may already have had effects
 		// (e.g. a dispatched script). Report what happened instead of failing.
@@ -260,6 +283,19 @@ func (s *Server) handleAssistantChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	finish(reply, calls)
+}
+
+// attachProposals sets ProposalID on the propose_script_run calls that
+// created a proposal. Providers record each call just before running it,
+// so the i-th tool run is calls[i].
+func attachProposals(calls []assistantToolCall, proposals map[int]uuid.UUID) []assistantToolCall {
+	for i, id := range proposals {
+		if i >= 0 && i < len(calls) && calls[i].Name == "propose_script_run" {
+			id := id
+			calls[i].ProposalID = &id
+		}
+	}
+	return calls
 }
 
 // assistantIncompleteReply explains a turn that stopped early (time or

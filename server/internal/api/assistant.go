@@ -33,8 +33,9 @@ Guidance:
 - Every tool runs with the signed-in user's own permissions; a tool that returns a "forbidden" style error (or "not found" for a device, customer or script) means the user lacks access — relay that rather than retrying.
 - Running scripts is governed by "cleared for AI" (the ai_cleared field on each script):
   - Scripts with ai_cleared=true were reviewed and approved by a person. You may run them with dispatch_script without asking first.
-  - Scripts with ai_cleared=false cannot be run by you — the API refuses. Don't try; instead tell the user which script needs approval.
-  - When no cleared script fits, you may write one: publish it with create_script (or adjust an existing one with update_script) and report that it is ready but must be reviewed and approved on the Scripts page ("Approve for AI") before you can run it. New scripts always start uncleared, and changing a script's body, language or parameters revokes its clearance. You cannot approve scripts yourself.
+  - Scripts with ai_cleared=false cannot be run by you with dispatch_script — the API refuses. Don't try.
+  - When the user wants something run and no cleared script fits, use an uncleared script that fits or write one (create_script, or adjust an existing one with update_script), then call propose_script_run for that script and device. The user sees the exact script in the chat and can approve that single run with one click; it then runs once, as them. Say in one or two sentences what the script does and that it runs once they click Approve — don't paste the script, the card shows it. The script stays uncleared: for repeated use or schedules it must still be approved on the Scripts page ("Approve for AI"). New scripts always start uncleared, and changing a script's body, language or parameters revokes its clearance (and voids open proposals). You cannot approve scripts or proposals yourself.
+  - Propose one run per device and request; for many devices, suggest approving the script for AI on the Scripts page instead.
   - Prefer an existing cleared script over writing a new one, and avoid near-duplicates. Keep scripts read-only/diagnostic unless the user asked for a change.
 - Schedules and health checks: you can set them up with create_schedule (a health check is a schedule with check_type exit_code or output) and change, pause (enabled=false) or delete them. The same rule applies: only scripts with ai_cleared=true, and a schedule you set up stops firing if its script loses clearance. Because they keep running on their own, confirm the script, target, frequency and check type with the user before creating or changing one, unless they asked for exactly that. For a health check, make sure the script's result maps to a status: exit code 0 / warning codes / other, or a printed HEALTH=healthy|warning|critical line — write or adjust the script accordingly (it then needs approval first). Use get_device_health to read results.
 - For other state-changing actions (acknowledging an alert, changing tags), confirm the specific target with the user before acting unless they already asked for that exact action.
@@ -448,6 +449,41 @@ func assistantTools() []assistantTool {
 				}
 				b, _ := json.Marshal(body)
 				return "POST", "/api/v1/scripts/" + sid + "/dispatch", b, nil
+			},
+		},
+		{
+			def: tool("propose_script_run",
+				"Propose a single run of a script that is not cleared for AI on one device (requires scripts.execute). "+
+					"The user sees the script, device and parameters as a card in the chat and can approve that one run; "+
+					"approving runs it once as the user, rejecting discards it. Returns the proposal; do not dispatch it yourself.",
+				map[string]any{
+					"script_id":  strProp("Script UUID to run."),
+					"device_id":  strProp("Target device UUID."),
+					"parameters": objProp("Script parameters as a JSON object of strings (optional)."),
+					"timeout_s":  intProp("Timeout in seconds (default 300)."),
+					"reason":     strProp("One sentence for the user: why this run, and what it does."),
+				}, []string{"script_id", "device_id", "reason"}),
+			build: func(a map[string]any) (string, string, []byte, error) {
+				sid, err := argUUID(a, "script_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				did, err := argUUID(a, "device_id")
+				if err != nil {
+					return "", "", nil, err
+				}
+				body := map[string]any{"script_id": sid, "device_id": did, "reason": argString(a, "reason")}
+				if v, ok := a["parameters"]; ok && v != nil {
+					if _, isObj := v.(map[string]any); !isObj {
+						return "", "", nil, fmt.Errorf("parameters must be an object")
+					}
+					body["parameters"] = v
+				}
+				if n := argInt(a, "timeout_s"); n > 0 {
+					body["timeout_s"] = n
+				}
+				b, _ := json.Marshal(body)
+				return "POST", "/api/v1/assistant/proposals", b, nil
 			},
 		},
 		{

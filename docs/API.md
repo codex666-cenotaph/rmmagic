@@ -197,7 +197,8 @@ of the body, or of the request path for GETs).
 with `ai_cleared: true` (otherwise 403 "script is not cleared for AI"); the
 MCP server applies the same check before dispatching. The assistant can
 still create and edit scripts, but new scripts start uncleared and a person
-must approve them first.
+must approve them first — or approve a single run in the chat (see "One-time
+run proposals" under AI assistant).
 
 `POST /scripts/{id}/dispatch` body:
 `{target, parameters?: {name: value}, timeout_s? (default 300), expires_in_s? (default 86400, max 604800), confirm_token?}`
@@ -949,11 +950,24 @@ New tenants on a cluster's server get the cluster's backup policy
 | GET /assistant/conversations | any user | `{conversations: [{id, title, created_at, updated_at}]}` — the caller's own, most recent first (max 100) |
 | GET /assistant/conversations/{id} | any user | `{conversation, messages: [{id, role, content, tool_calls, is_error, created_at}], pending}`; `pending` is true while the last message is still being answered |
 | DELETE /assistant/conversations/{id} | any user | 204 |
+| POST /assistant/proposals | scripts.execute on the device | Assistant only (a person gets 400): `{script_id, device_id, parameters?, timeout_s?, reason?}` → 201 `{proposal, note}` |
+| GET /assistant/proposals/{id} | any user | The caller's own proposal: `{id, conversation_id, status, script: {id, name, language, body, parameters, version, current_version, ai_cleared}, device_id, device_hostname, parameters, timeout_s, reason, job_id, created_at, expires_at, decided_at}`. `status` is `pending`, `approved`, `rejected`, `expired` or `outdated` (the script was changed or archived since; `body` is then left out) |
+| POST /assistant/proposals/{id}/approve | any user + scripts.execute on the device | Runs the proposed script version once, as the caller → 200 proposal with `job_id`. 409 when it is no longer pending, expired or outdated. Dashboard sessions only: API tokens and the assistant get 403 |
+| POST /assistant/proposals/{id}/reject | any user | → 200 proposal. Dashboard sessions only |
 | GET /assistant/settings | tenant.manage | `{enabled, provider, model, key_set, custom_prompt, default_prompt}`; `default_prompt` is the built-in instructions (read-only) |
 | PUT /assistant/settings | tenant.manage | `{enabled, provider, model, api_key?, custom_prompt?}` → 204. Omitting `api_key` / `custom_prompt` keeps the stored value; `custom_prompt: ""` clears it (max 8000 characters) |
 
 Conversations are private to the user who had them. The model receives the
 last 40 stored messages as history.
+
+**One-time run proposals.** When no script cleared for AI fits, the assistant
+can call `propose_script_run` for one script on one device. The chat shows a
+card with the exact script version, device and parameters; the user's
+"Approve & run" runs it once, as them (audited as `job.dispatch` with the
+`proposal_id`), and the script stays uncleared. A proposal belongs to the
+user it was made for, can be decided once, expires after 24 hours, and is
+void once the script is edited or archived. The `propose_script_run` tool
+call in `tool_calls` carries the `proposal_id`.
 
 `custom_prompt` is the tenant's own way of working. It is appended after the
 built-in instructions, which win on conflict; permission checks and the

@@ -6,13 +6,17 @@ import {
   AssistantProgress,
   AssistantStoredMessage,
   AssistantToolCall,
+  RunProposal,
   chatAssistantStream,
   deleteAssistantConversation,
   getAssistantConversation,
+  getJob,
   listAssistantConversations,
 } from "../api/client";
 import { fmtTime } from "./ui";
 import { Markdown } from "./Markdown";
+import { LABEL_LANG } from "./assistantLang";
+import { RunProposalCard } from "./RunProposalCard";
 
 // LiveTool is a tool run shown while the assistant is still working.
 interface LiveTool {
@@ -46,6 +50,7 @@ const TOOL_LABELS: Record<"en" | "nl", Record<string, string>> = {
     create_script: "Publishing new script",
     update_script: "Updating script",
     dispatch_script: "Running script",
+    propose_script_run: "Proposing a script run",
     list_jobs: "Fetching jobs",
     get_job: "Checking job status",
     get_job_output: "Reading job output",
@@ -75,6 +80,7 @@ const TOOL_LABELS: Record<"en" | "nl", Record<string, string>> = {
     create_script: "Nieuw script publiceren",
     update_script: "Script aanpassen",
     dispatch_script: "Script uitvoeren",
+    propose_script_run: "Uitvoering voorstellen",
     list_jobs: "Jobs ophalen",
     get_job: "Status van job controleren",
     get_job_output: "Uitvoer van job ophalen",
@@ -89,12 +95,6 @@ const TOOL_LABELS: Record<"en" | "nl", Record<string, string>> = {
     ack_alert: "Alert bevestigen",
   },
 };
-
-const LABEL_LANG: "en" | "nl" =
-  typeof navigator !== "undefined" &&
-  (navigator.languages ?? [navigator.language]).some((l) => l?.toLowerCase().startsWith("nl"))
-    ? "nl"
-    : "en";
 
 function toolLabel(name: string): string {
   return TOOL_LABELS[LABEL_LANG][name] ?? TOOL_LABELS.en[name] ?? name.replace(/_/g, " ");
@@ -191,6 +191,21 @@ function turnsFrom(msgs: AssistantStoredMessage[], pending = false): Turn[] {
 // page refresh.
 const PENDING_POLL_MS = 3000;
 
+// After a proposed run is approved, wait (up to JOB_WAIT_MS) for its job to
+// finish before asking the assistant for the result, so it can read the
+// output instead of reporting "still running".
+const JOB_WAIT_MS = 60_000;
+const JOB_POLL_MS = 2000;
+const JOB_DONE = new Set(["succeeded", "failed", "timed_out", "expired"]);
+
+// approvedFollowUp is the message sent for the user once a proposed run
+// was approved, so the assistant picks up its result.
+function approvedFollowUp(p: RunProposal): string {
+  return LABEL_LANG === "nl"
+    ? `Akkoord gegeven: “${p.script.name}” is eenmalig uitgevoerd op ${p.device_hostname} (job ${p.job_id}). Wat is de uitkomst?`
+    : `Approved: “${p.script.name}” was run once on ${p.device_hostname} (job ${p.job_id}). What is the result?`;
+}
+
 // AssistantAsk is a question to ask in a new chat as soon as the panel is
 // free (e.g. "explain this failure" from a status tag). id makes each ask
 // distinct.
@@ -224,6 +239,27 @@ export function Assistant({
   const abortRef = useRef<AbortController | null>(null);
   const restoredRef = useRef(false);
   const askedRef = useRef<number | null>(null);
+  // A message to send for the user once the panel is free (after a
+  // proposed run was approved), for the conversation it belongs to.
+  const [followUp, setFollowUp] = useState<{ conv: string | null; text: string } | null>(null);
+  const conversationRef = useRef<string | null>(null);
+  conversationRef.current = conversationId;
+
+  // onProposalApproved waits for the approved run's job to finish, then
+  // asks the assistant for its result in the same conversation.
+  async function onProposalApproved(p: RunProposal) {
+    const conv = conversationRef.current;
+    const deadline = Date.now() + JOB_WAIT_MS;
+    while (p.job_id && Date.now() < deadline) {
+      try {
+        if (JOB_DONE.has((await getJob(p.job_id)).status)) break;
+      } catch {
+        break;
+      }
+      await new Promise((r) => window.setTimeout(r, JOB_POLL_MS));
+    }
+    if (conversationRef.current === conv) setFollowUp({ conv, text: approvedFollowUp(p) });
+  }
 
   function selectConversation(id: string | null) {
     setConversationId(id);
@@ -340,6 +376,15 @@ export function Assistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, ask, busy, pending]);
 
+  // Send a queued follow-up once the panel is free.
+  useEffect(() => {
+    if (!followUp || busy || pending) return;
+    setFollowUp(null);
+    if (followUp.conv !== conversationId || view !== "chat") return;
+    void send(followUp.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followUp, busy, pending]);
+
   // send sends the input box, or text in a new chat when fresh.
   async function send(textArg?: string, fresh = false) {
     const text = (textArg ?? input).trim();
@@ -350,7 +395,7 @@ export function Assistant({
       setTurns([greetingTurn(), { role: "user", content: text }]);
     } else {
       setTurns((prev) => [...prev, { role: "user", content: text }]);
-      setInput("");
+      if (textArg === undefined) setInput("");
     }
     setBusy(true);
 
@@ -523,6 +568,15 @@ export function Assistant({
               <div className={`assistant-bubble${t.role === "assistant" ? " assistant-md" : ""}`}>
                 {t.role === "assistant" ? <Markdown text={t.content} /> : t.content}
               </div>
+              {t.toolCalls
+                ?.filter((c) => c.name === "propose_script_run" && c.proposal_id)
+                .map((c) => (
+                  <RunProposalCard
+                    key={c.proposal_id}
+                    id={c.proposal_id!}
+                    onApproved={(p) => void onProposalApproved(p)}
+                  />
+                ))}
             </div>
           ))}
           {pending && !busy && (
