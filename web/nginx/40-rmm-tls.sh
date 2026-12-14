@@ -22,6 +22,18 @@ http2 on;
 ssl_certificate     $TLS_DIR/fullchain.pem;
 ssl_certificate_key $TLS_DIR/privkey.pem;
 ssl_protocols       TLSv1.2 TLSv1.3;
+# TLS 1.2: forward-secret ECDHE with AEAD ciphers only (Mozilla
+# "intermediate"); no RSA key exchange, CBC or SHA-1 MACs. TLS 1.3 suites
+# are all AEAD and need no list. Clients choose: they know their hardware
+# (AES-NI or ChaCha20).
+ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+ssl_prefer_server_ciphers off;
+# Session tickets reuse one ticket key for the container's lifetime, which
+# would undo forward secrecy; the session cache resumes sessions instead.
+ssl_session_tickets off;
+# Key exchange groups stay OpenSSL's default: from OpenSSL 3.5 that offers
+# the hybrid post-quantum X25519MLKEM768 first, then X25519. Naming groups
+# here would make nginx refuse to start on an OpenSSL that lacks one.
 ssl_session_cache   shared:rmm_tls:10m;
 ssl_session_timeout 1d;
 CONF
