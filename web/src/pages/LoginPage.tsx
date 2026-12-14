@@ -87,20 +87,33 @@ export function LoginPage() {
               : "Two-factor authentication is enabled on this account."}
           </p>
           {step === "credentials" ? (
-            <form onSubmit={onSubmitCredentials}>
-              <label>
+            <form id="login-form" method="post" action="/login" onSubmit={onSubmitCredentials}>
+              {/* name/id/method let password managers recognise a login form:
+                  Android autofill services (Keeper, ...) see only the fields'
+                  attributes, and several rely on name and id, not just
+                  autocomplete. type="text" + inputMode="email" keeps the email
+                  keyboard while matching managers that skip type="email". */}
+              <label htmlFor="username">
                 Email
                 <input
-                  type="email"
+                  id="username"
+                  name="username"
+                  type="text"
+                  inputMode="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   autoComplete="username"
                   required
                 />
               </label>
-              <label>
+              <label htmlFor="password">
                 Password
                 <input
+                  id="password"
+                  name="password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -114,10 +127,13 @@ export function LoginPage() {
               </button>
             </form>
           ) : (
-            <form onSubmit={onSubmitMfa}>
-              <label>
+            <form id="mfa-form" method="post" action="/login" onSubmit={onSubmitMfa}>
+              <label htmlFor="one-time-code">
                 6-digit code or recovery code
                 <input
+                  id="one-time-code"
+                  name="one-time-code"
+                  autoCapitalize="none"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
                   autoComplete="one-time-code"
