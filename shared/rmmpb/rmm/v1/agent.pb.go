@@ -723,8 +723,13 @@ type HelloAck struct {
 	ServerTime *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
 	// Heartbeat interval the agent must use, in seconds.
 	HeartbeatIntervalS uint32 `protobuf:"varint,2,opt,name=heartbeat_interval_s,json=heartbeatIntervalS,proto3" json:"heartbeat_interval_s,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Ed25519 public key the server signs CommandRequest and Decommission
+	// frames with (shared/cmdsig). The agent pins the first one it sees in
+	// its identity and from then on refuses unsigned or mis-signed frames.
+	// Empty when the server has no signing key (no RMM_MASTER_KEY).
+	CommandPubkey []byte `protobuf:"bytes,3,opt,name=command_pubkey,json=commandPubkey,proto3" json:"command_pubkey,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HelloAck) Reset() {
@@ -769,6 +774,13 @@ func (x *HelloAck) GetHeartbeatIntervalS() uint32 {
 		return x.HeartbeatIntervalS
 	}
 	return 0
+}
+
+func (x *HelloAck) GetCommandPubkey() []byte {
+	if x != nil {
+		return x.CommandPubkey
+	}
+	return nil
 }
 
 type Heartbeat struct {
@@ -863,8 +875,11 @@ type CommandRequest struct {
 	Spec []byte `protobuf:"bytes,3,opt,name=spec,proto3" json:"spec,omitempty"`
 	// After this time the agent must not start the command and reports
 	// status EXPIRED instead.
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	TimeoutS      uint32                 `protobuf:"varint,5,opt,name=timeout_s,json=timeoutS,proto3" json:"timeout_s,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	TimeoutS  uint32                 `protobuf:"varint,5,opt,name=timeout_s,json=timeoutS,proto3" json:"timeout_s,omitempty"`
+	// Ed25519 signature over cmdsig.CommandMessage: the device it is for,
+	// command_id, kind, sha256(spec), expires_at and timeout_s.
+	Signature     []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -932,6 +947,13 @@ func (x *CommandRequest) GetTimeoutS() uint32 {
 		return x.TimeoutS
 	}
 	return 0
+}
+
+func (x *CommandRequest) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
 }
 
 type CommandResult struct {
@@ -1381,8 +1403,12 @@ func (x *UpdateStatus) GetError() string {
 // Decommission tells the agent its identity has been revoked. The agent
 // stops reconnecting and, if uninstall is true, removes itself.
 type Decommission struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Uninstall     bool                   `protobuf:"varint,1,opt,name=uninstall,proto3" json:"uninstall,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Uninstall bool                   `protobuf:"varint,1,opt,name=uninstall,proto3" json:"uninstall,omitempty"`
+	// Ed25519 signature over cmdsig.DecommissionMessage (device, uninstall,
+	// issued_at), with the HelloAck command_pubkey key.
+	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	IssuedAt      *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1422,6 +1448,20 @@ func (x *Decommission) GetUninstall() bool {
 		return x.Uninstall
 	}
 	return false
+}
+
+func (x *Decommission) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *Decommission) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
 }
 
 var File_rmm_v1_agent_proto protoreflect.FileDescriptor
@@ -1465,14 +1505,15 @@ const file_rmm_v1_agent_proto_rawDesc = "" +
 	"\x02os\x18\x03 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\x04 \x01(\tR\x04arch\x12\x1a\n" +
 	"\bhostname\x18\x05 \x01(\tR\bhostname\x12,\n" +
-	"\x12pending_result_ids\x18\x06 \x03(\tR\x10pendingResultIds\"y\n" +
+	"\x12pending_result_ids\x18\x06 \x03(\tR\x10pendingResultIds\"\xa0\x01\n" +
 	"\bHelloAck\x12;\n" +
 	"\vserver_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"serverTime\x120\n" +
-	"\x14heartbeat_interval_s\x18\x02 \x01(\rR\x12heartbeatIntervalS\"@\n" +
+	"\x14heartbeat_interval_s\x18\x02 \x01(\rR\x12heartbeatIntervalS\x12%\n" +
+	"\x0ecommand_pubkey\x18\x03 \x01(\fR\rcommandPubkey\"@\n" +
 	"\tHeartbeat\x123\n" +
 	"\asent_at\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x06sentAt\"\x05\n" +
-	"\x03Ack\"\xc4\x01\n" +
+	"\x03Ack\"\xe2\x01\n" +
 	"\x0eCommandRequest\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12'\n" +
@@ -1480,7 +1521,8 @@ const file_rmm_v1_agent_proto_rawDesc = "" +
 	"\x04spec\x18\x03 \x01(\fR\x04spec\x129\n" +
 	"\n" +
 	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1b\n" +
-	"\ttimeout_s\x18\x05 \x01(\rR\btimeoutS\"\xa8\x02\n" +
+	"\ttimeout_s\x18\x05 \x01(\rR\btimeoutS\x12\x1c\n" +
+	"\tsignature\x18\x06 \x01(\fR\tsignature\"\xa8\x02\n" +
 	"\rCommandResult\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12-\n" +
@@ -1518,9 +1560,11 @@ const file_rmm_v1_agent_proto_rawDesc = "" +
 	"\fUpdateStatus\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12)\n" +
 	"\x05phase\x18\x02 \x01(\x0e2\x13.rmm.v1.UpdatePhaseR\x05phase\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\",\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\x83\x01\n" +
 	"\fDecommission\x12\x1c\n" +
-	"\tuninstall\x18\x01 \x01(\bR\tuninstall*\xcc\x01\n" +
+	"\tuninstall\x18\x01 \x01(\bR\tuninstall\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x127\n" +
+	"\tissued_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt*\xcc\x01\n" +
 	"\vCommandKind\x12\x1c\n" +
 	"\x18COMMAND_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13COMMAND_KIND_SCRIPT\x10\x01\x12 \n" +
@@ -1603,11 +1647,12 @@ var file_rmm_v1_agent_proto_depIdxs = []int32{
 	19, // 21: rmm.v1.CommandResult.started_at:type_name -> google.protobuf.Timestamp
 	19, // 22: rmm.v1.CommandResult.finished_at:type_name -> google.protobuf.Timestamp
 	2,  // 23: rmm.v1.UpdateStatus.phase:type_name -> rmm.v1.UpdatePhase
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	19, // 24: rmm.v1.Decommission.issued_at:type_name -> google.protobuf.Timestamp
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_rmm_v1_agent_proto_init() }

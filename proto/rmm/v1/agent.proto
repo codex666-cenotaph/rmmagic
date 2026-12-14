@@ -77,6 +77,11 @@ message HelloAck {
   google.protobuf.Timestamp server_time = 1;
   // Heartbeat interval the agent must use, in seconds.
   uint32 heartbeat_interval_s = 2;
+  // Ed25519 public key the server signs CommandRequest and Decommission
+  // frames with (shared/cmdsig). The agent pins the first one it sees in
+  // its identity and from then on refuses unsigned or mis-signed frames.
+  // Empty when the server has no signing key (no RMM_MASTER_KEY).
+  bytes command_pubkey = 3;
 }
 
 message Heartbeat {
@@ -100,6 +105,9 @@ message CommandRequest {
   // status EXPIRED instead.
   google.protobuf.Timestamp expires_at = 4;
   uint32 timeout_s = 5;
+  // Ed25519 signature over cmdsig.CommandMessage: the device it is for,
+  // command_id, kind, sha256(spec), expires_at and timeout_s.
+  bytes signature = 6;
 }
 
 enum CommandKind {
@@ -184,4 +192,8 @@ enum UpdatePhase {
 // stops reconnecting and, if uninstall is true, removes itself.
 message Decommission {
   bool uninstall = 1;
+  // Ed25519 signature over cmdsig.DecommissionMessage (device, uninstall,
+  // issued_at), with the HelloAck command_pubkey key.
+  bytes signature = 2;
+  google.protobuf.Timestamp issued_at = 3;
 }

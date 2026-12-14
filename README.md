@@ -111,6 +111,13 @@ Running without TLS has to be confirmed explicitly and prints a
 warning on every deploy. Local development (`make dev`,
 `docker-compose.yml`) stays on plain HTTP.
 
+nginx accepts TLS 1.3, and TLS 1.2 only with forward-secret ECDHE and
+AEAD ciphers (AES-GCM, ChaCha20-Poly1305): no RSA key exchange, CBC,
+SHA-1 or TLS 1.0/1.1. Session tickets are off. Key exchange uses OpenSSL's
+default groups, which from OpenSSL 3.5 put the hybrid post-quantum
+`X25519MLKEM768` first. If TLS ends at your own proxy, that proxy decides
+the ciphers.
+
 Dashboard responses carry a Content-Security-Policy, `X-Frame-Options:
 DENY` (and `frame-ancestors 'none'`), `Referrer-Policy`,
 `X-Content-Type-Options` and, over TLS, `Strict-Transport-Security`
@@ -119,9 +126,9 @@ DENY` (and `frame-ancestors 'none'`), `Referrer-Policy`,
 ### Agents enrolled against a plain-HTTP server
 
 From this version on, agents refuse an `http://` server URL unless the
-host is loopback, at enrollment and at every start. Command frames are
-not signed end to end, so over plain HTTP anyone on the network path
-could run commands as root on the device. An existing agent whose
+host is loopback, at enrollment and at every start. Over plain HTTP
+anyone on the network path could read everything and impersonate the
+server to an agent that has not pinned its command key yet (below). An existing agent whose
 `identity.json` (`/var/lib/rmmagent` or `%ProgramData%\rmmagent`) holds
 an `http://` `server_url` logs an error and stops. If it got there by
 auto-update, it rolls back to the previous binary so the device stays
@@ -139,6 +146,30 @@ reachable. To fix it:
 The installers (`install-agent.sh --allow-insecure`,
 `install-agent.ps1 -AllowInsecure`) apply the same rule before they
 download anything.
+
+### Signed agent commands
+
+TLS ends at nginx (or your own proxy), so on its own it can't prove to an
+agent that a command came from the rmmagic server. The server therefore
+signs every command frame (scripts, package installs, inventory refresh)
+and every decommission with an Ed25519 key derived from `RMM_MASTER_KEY`.
+The signature covers the device it is for, the command ID, kind, the
+script or package spec, the expiry and the timeout; a decommission is
+also valid for 10 minutes only. The agent learns the public key from the
+server when it connects and pins the first one it sees in `identity.json`
+(`command_key`). From then on it refuses anything unsigned or signed with
+another key: a refused command shows as a failed job with the reason, and
+a refused decommission is logged and ignored. Agents that have not pinned
+a key yet, and servers without a master key, keep working as before.
+
+`RMM_MASTER_KEY` must stay stable anyway (it also seals MFA secrets). If
+you do replace it, agents log that the server key differs and refuse
+commands until `command_key` is removed from their `identity.json`. The
+agent re-reads the file at every connection, so: push a script that
+removes the field (the agents still accept the old key), then replace the
+master key and restart the server right away. Each agent pins the new key
+when it reconnects. An agent that reconnects in between pins the old key
+again; for those, run the script again from the device or by hand.
 
 ### Database roles
 

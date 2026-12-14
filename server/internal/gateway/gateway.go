@@ -52,6 +52,9 @@ type Gateway struct {
 	// start its next task as soon as the result arrives; without it the
 	// worker advances migrations on its tick.
 	Box *secrets.Box
+
+	cmdKeyOnce sync.Once
+	cmdKey     ed25519.PrivateKey
 	// ClientIP resolves the agent's real address behind a trusted
 	// reverse proxy (for logging). Nil uses the direct peer.
 	ClientIP *clientip.Resolver
@@ -159,6 +162,7 @@ func (g *Gateway) serve(ctx context.Context, ac *agentConn, deviceID, tenantID u
 				Payload: &rmmpb.Envelope_HelloAck{HelloAck: &rmmpb.HelloAck{
 					ServerTime:         timestamppb.Now(),
 					HeartbeatIntervalS: uint32(heartbeatInterval / time.Second),
+					CommandPubkey:      g.CommandPublicKey(),
 				}},
 			})
 			// Drain any pending/unacknowledged jobs for this device.
@@ -208,13 +212,13 @@ func (g *Gateway) drainPendingJobs(ctx context.Context, ac *agentConn, tenantID,
 		}
 		if err := ac.Send(ctx, &rmmpb.Envelope{
 			MessageId: uuid.NewString(),
-			Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: &rmmpb.CommandRequest{
+			Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: g.signCommand(deviceID, &rmmpb.CommandRequest{
 				CommandId: pj.CommandID,
 				Kind:      kind,
 				Spec:      spec,
 				ExpiresAt: timestamppb.New(pj.ExpiresAt),
 				TimeoutS:  uint32(pj.TimeoutS),
-			}},
+			})},
 		}); err != nil {
 			return
 		}
@@ -399,13 +403,13 @@ func (g *Gateway) DispatchJob(ctx context.Context, tenantID, deviceID, jobID uui
 	}
 	return g.Registry.Send(ctx, deviceID, &rmmpb.Envelope{
 		MessageId: uuid.NewString(),
-		Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: &rmmpb.CommandRequest{
+		Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: g.signCommand(deviceID, &rmmpb.CommandRequest{
 			CommandId: commandID,
 			Kind:      kind,
 			Spec:      spec,
 			ExpiresAt: timestamppb.New(expiresAt),
 			TimeoutS:  uint32(timeoutS),
-		}},
+		})},
 	})
 }
 
@@ -583,12 +587,12 @@ func (g *Gateway) touch(ctx context.Context, tenantID, deviceID uuid.UUID, agent
 func (g *Gateway) RequestInventoryRefresh(ctx context.Context, deviceID uuid.UUID) bool {
 	return g.Registry.Send(ctx, deviceID, &rmmpb.Envelope{
 		MessageId: uuid.NewString(),
-		Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: &rmmpb.CommandRequest{
+		Payload: &rmmpb.Envelope_CommandRequest{CommandRequest: g.signCommand(deviceID, &rmmpb.CommandRequest{
 			CommandId: "invrefresh-" + uuid.NewString(),
 			Kind:      rmmpb.CommandKind_COMMAND_KIND_INVENTORY_REFRESH,
 			ExpiresAt: timestamppb.New(time.Now().Add(5 * time.Minute)),
 			TimeoutS:  120,
-		}},
+		})},
 	})
 }
 
@@ -596,7 +600,7 @@ func (g *Gateway) RequestInventoryRefresh(ctx context.Context, deviceID uuid.UUI
 func (g *Gateway) Decommission(ctx context.Context, deviceID uuid.UUID) {
 	g.Registry.Send(ctx, deviceID, &rmmpb.Envelope{
 		MessageId: uuid.NewString(),
-		Payload:   &rmmpb.Envelope_Decommission{Decommission: &rmmpb.Decommission{}},
+		Payload:   &rmmpb.Envelope_Decommission{Decommission: g.decommissionFrame(deviceID)},
 	})
 	g.Registry.Kick(deviceID, "decommissioned")
 }

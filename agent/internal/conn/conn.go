@@ -107,11 +107,14 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecur
 
 // Agent is the running connection manager.
 type Agent struct {
-	ID      *identity.Identity
-	Key     ed25519.PrivateKey
-	Log     *slog.Logger
-	HTTP    *http.Client
-	Journal *agentexec.Journal
+	// cmdKeyMu guards ID.CommandKey: re-read and pinned on each connection
+	// while commands from the previous one may still be verifying.
+	cmdKeyMu sync.Mutex
+	ID       *identity.Identity
+	Key      ed25519.PrivateKey
+	Log      *slog.Logger
+	HTTP     *http.Client
+	Journal  *agentexec.Journal
 	// Outbox keeps finished command results until the server has them,
 	// across reconnects and restarts. Nil sends results best-effort.
 	Outbox   *agentexec.Outbox
@@ -281,11 +284,15 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 	}
 	ack := env.GetHelloAck()
 	if ack == nil {
-		if env.GetDecommission() != nil {
+		if d := env.GetDecommission(); d != nil {
+			if err := a.verifyDecommission(d); err != nil {
+				return fmt.Errorf("decommission refused: %w", err)
+			}
 			return ErrDecommissioned
 		}
 		return errors.New("expected hello ack")
 	}
+	a.pinCommandKey(ack.CommandPubkey)
 	interval := time.Duration(ack.HeartbeatIntervalS) * time.Second
 	if interval <= 0 {
 		interval = 30 * time.Second
@@ -331,6 +338,10 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		}
 		switch p := env.Payload.(type) {
 		case *rmmpb.Envelope_Decommission:
+			if err := a.verifyDecommission(p.Decommission); err != nil {
+				a.Log.Error("ignoring decommission that is not signed by the pinned server key", "error", err)
+				continue
+			}
 			a.Log.Warn("decommissioned by server")
 			return ErrDecommissioned
 		case *rmmpb.Envelope_CommandRequest:
@@ -403,6 +414,19 @@ func (a *Agent) postStats(ctx context.Context, samples []collect.Sample, service
 // It is called in its own goroutine so the read loop keeps serving.
 func (a *Agent) executeCommand(ctx context.Context, req *rmmpb.CommandRequest) {
 	if req == nil || req.CommandId == "" {
+		return
+	}
+	// Run only what the server signed for this device (shared/cmdsig).
+	if err := a.verifyCommand(req); err != nil {
+		a.Log.Error("refusing command", "command_id", req.CommandId, "error", err)
+		a.finishCommand(ctx, &rmmpb.CommandResult{
+			CommandId:  req.CommandId,
+			Status:     rmmpb.CommandStatus_COMMAND_STATUS_FAILED,
+			ExitCode:   -1,
+			Output:     []byte("refused by the agent: " + err.Error()),
+			StartedAt:  timestamppb.Now(),
+			FinishedAt: timestamppb.Now(),
+		})
 		return
 	}
 	// Idempotency: skip if already completed. The server only redelivers a
