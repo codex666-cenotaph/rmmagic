@@ -1,0 +1,30 @@
+{
+  "format_version": 1,
+  "id": "core.cpu",
+  "name": "CPU",
+  "version": "1.0.0",
+  "kind": "hardware",
+  "parent": "device",
+  "description": "Processor load from the agent's stats. Replaces the policy rule cpu_pct.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "always"}]},
+  "monitors": [
+    {"id": "cpu", "name": "CPU usage", "source": "builtin", "builtin": "stats.cpu"}
+  ],
+  "rules": [
+    {
+      "id": "usage",
+      "name": "CPU usage",
+      "kind": "threshold",
+      "monitor": "cpu",
+      "value": "usage_pct",
+      "operator": ">=",
+      "warning": 90,
+      "critical": 98,
+      "min": 0,
+      "max": 100,
+      "message": "CPU usage on {hostname} is {value}% (threshold {threshold}%)",
+      "knowledge": "## High CPU usage\n\nThe CPU usage averaged over the last 10 minutes is at or above the threshold.\n\n**Check**\n1. Which processes use the CPU? Linux: `top -o %CPU` or `ps aux --sort=-%cpu | head`; Windows: Task Manager or `Get-Process | Sort-Object CPU -Descending | Select -First 10`.\n2. Is it expected (backup, antivirus scan, updates, batch job) and does it end by itself?\n3. Look at the Stats graph of the device: a sudden step points to a change, a slow climb to growth.\n\n**Fix**\n- Stop or reschedule the runaway job; restart a hung service.\n- If the load is legitimate and permanent, add CPU capacity or raise the threshold for this device (a device-scoped assignment)."
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "id": "core.kubernetes",
+  "name": "Kubernetes",
+  "version": "1.0.0",
+  "kind": "app",
+  "parent": "os",
+  "description": "The kubelet of the host and, on control-plane hosts, cluster nodes and failing pods. Applies where agent discovery found Kubernetes. Replaces the policy rule kubernetes.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "software", "name": "kubernetes"}]},
+  "monitors": [
+    {"id": "kubernetes", "name": "Kubernetes monitor", "source": "builtin", "builtin": "kubernetes"}
+  ],
+  "rules": [
+    {
+      "id": "health",
+      "name": "Kubernetes health",
+      "kind": "builtin",
+      "evaluator": "kubernetes",
+      "monitor": "kubernetes",
+      "params": {},
+      "knowledge": "## Kubernetes problem\n\nFires for an unhealthy kubelet, an unreachable API server, nodes that are NotReady or under pressure, and failing pods (CrashLoopBackOff, ImagePullBackOff, Failed/Evicted, Unschedulable). Params: `namespaces` / `ignore_namespaces` (globs for pod alerts), `restart_threshold` (also alert on pods restarted at least n times), `severity`.\n\nWorker nodes only see their own kubelet; cluster-wide alerts come from control-plane hosts (once per control-plane host).\n\n**Check**\n1. Kubelet: `systemctl status kubelet` (or k3s/rke2), `journalctl -u kubelet -n 100`.\n2. Nodes: `kubectl get nodes`, `kubectl describe node <name>` (Conditions: Ready, MemoryPressure, DiskPressure, PIDPressure).\n3. Pods: `kubectl -n <ns> describe pod <pod>`, `kubectl -n <ns> logs <pod> --previous`.\n\n**Fix**\n- CrashLoopBackOff: fix the application error in the logs or the configuration it reads.\n- ImagePullBackOff: image name/tag, registry credentials, registry reachability.\n- Pressure: free disk (images: `crictl rmi --prune`) or memory on the node."
+    }
+  ]
+}

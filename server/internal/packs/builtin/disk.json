@@ -1,0 +1,31 @@
+{
+  "format_version": 1,
+  "id": "core.disk",
+  "name": "Disks",
+  "version": "1.0.0",
+  "kind": "hardware",
+  "parent": "device",
+  "description": "Usage of each mounted volume from the agent's stats. Replaces the policy rule disk_pct.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "always"}]},
+  "monitors": [
+    {"id": "volumes", "name": "Volumes", "source": "builtin", "builtin": "stats.disk"}
+  ],
+  "rules": [
+    {
+      "id": "usage",
+      "name": "Disk usage",
+      "kind": "threshold",
+      "monitor": "volumes",
+      "value": "usage_pct",
+      "operator": ">=",
+      "warning": 85,
+      "critical": 95,
+      "min": 0,
+      "max": 100,
+      "params": {"instances": []},
+      "message": "Disk usage on {hostname} {instance} is {value}% (threshold {threshold}%)",
+      "knowledge": "## Disk filling up\n\nA mounted volume is used at or above the threshold. params.instances limits the rule to the listed mounts (exact names such as `/` or `C:\\`); empty watches every mount.\n\n**Check**\n1. What grew? Linux: `du -xh --max-depth=1 <mount> | sort -h | tail`; Windows: WinDirStat/TreeSize or `Get-ChildItem -Recurse | Sort Length`.\n2. Usual suspects: logs without rotation, old backups or dumps, Docker images and volumes (`docker system df`), Windows Update cache (`C:\\Windows\\SoftwareDistribution`), temp folders, deleted-but-open files (`lsof +L1`).\n\n**Fix**\n- Remove or archive what is not needed; set up log rotation or retention for what keeps growing.\n- `docker system prune` (after checking) on container hosts.\n- Extend the volume when the data is legitimate."
+    }
+  ]
+}

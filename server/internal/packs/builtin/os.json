@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "id": "core.os",
+  "name": "Operating system",
+  "version": "1.0.0",
+  "kind": "os",
+  "parent": "device",
+  "description": "The operating system and its services. Applications (Docker, Kubernetes, ...) are placed under it. Replaces the policy rule service_down.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "always"}]},
+  "monitors": [
+    {"id": "services", "name": "Services", "source": "builtin", "builtin": "services"}
+  ],
+  "rules": [
+    {
+      "id": "service_down",
+      "name": "Service not running",
+      "kind": "builtin",
+      "evaluator": "service_state",
+      "monitor": "services",
+      "params": {"services": [], "severity": "warning"},
+      "knowledge": "## Service not running\n\nA service listed in this rule is not in the running state, or the device does not report it at all (\"not found\"). The list is set per assignment (params.services); exact unit names (Linux, e.g. `nginx.service`) or service names (Windows).\n\n**Check**\n1. Linux: `systemctl status <unit>` and `journalctl -u <unit> -n 100`. Windows: `Get-Service <name>` and the System event log (Service Control Manager).\n2. \"not found\": the service was removed or renamed, or the name in the rule is wrong.\n3. Was it stopped on purpose (maintenance, migration)?\n\n**Fix**\n- Start the service and find out why it stopped (crash, dependency, disk full, expired certificate).\n- Fix the unit name in the assignment when it changed.\n\nService states arrive with every stats upload; when they are older than 5 minutes the rule is unknown and open alerts are held."
+    }
+  ]
+}

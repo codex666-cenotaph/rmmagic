@@ -1,0 +1,74 @@
+{
+  "format_version": 1,
+  "id": "example.sqlserver",
+  "name": "Microsoft SQL Server",
+  "version": "1.2.0",
+  "kind": "app",
+  "parent": "os",
+  "description": "SQL Server instances on Windows: service state, database state and transaction log usage.",
+  "vendor": "Example MSP",
+  "detection": {
+    "match": "any",
+    "probes": [
+      {"type": "service", "name": "MSSQLSERVER"},
+      {"type": "registry", "key": "HKLM\\SOFTWARE\\Microsoft\\Microsoft SQL Server", "value": "InstalledInstances"}
+    ]
+  },
+  "monitors": [
+    {"id": "services", "name": "Windows services", "source": "builtin", "builtin": "services"},
+    {
+      "id": "databases",
+      "name": "Databases",
+      "source": "script",
+      "scripts": [
+        {"os": "windows", "language": "powershell", "body": "$rows = Invoke-Sqlcmd -Query \"SELECT name, state_desc FROM sys.databases\"\n$out = @{ instances = @() }\nforeach ($r in $rows) { $out.instances += @{ name = $r.name; values = @{ state = $r.state_desc; log_used_pct = 0 } } }\n$out | ConvertTo-Json -Depth 5 -Compress"}
+      ],
+      "interval_s": 300,
+      "timeout_s": 60,
+      "instances": {"label": "Database"},
+      "values": [
+        {"name": "state", "type": "string"},
+        {"name": "log_used_pct", "type": "number", "unit": "%", "decimals": 0}
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "engine_service",
+      "name": "SQL Server service",
+      "kind": "builtin",
+      "evaluator": "service_state",
+      "monitor": "services",
+      "params": {"services": ["MSSQLSERVER", "SQLSERVERAGENT"], "severity": "critical"},
+      "knowledge": "## SQL Server service stopped\n\nCheck the SQL Server error log (`ERRORLOG`) and the Windows Application log, then start the service: `Start-Service MSSQLSERVER`."
+    },
+    {
+      "id": "database_online",
+      "name": "Database state",
+      "kind": "threshold",
+      "monitor": "databases",
+      "value": "state",
+      "operator": "!=",
+      "critical": "ONLINE",
+      "message": "Database {instance} on {hostname} is {value}",
+      "knowledge": "## Database not online\n\nA database is RECOVERING, SUSPECT, OFFLINE or EMERGENCY. Look at the error log before doing anything; SUSPECT usually means restoring from backup."
+    },
+    {
+      "id": "log_usage",
+      "name": "Transaction log usage",
+      "kind": "threshold",
+      "monitor": "databases",
+      "value": "log_used_pct",
+      "operator": ">=",
+      "warning": 80,
+      "critical": 95,
+      "min": 1,
+      "max": 100,
+      "params": {"instances": []},
+      "knowledge": "## Transaction log filling up\n\nCheck `log_reuse_wait_desc` in `sys.databases`. LOG_BACKUP: the log backup job is not running. ACTIVE_TRANSACTION: a long-running transaction."
+    }
+  ],
+  "reports": [
+    {"id": "database_inventory", "name": "Database inventory"}
+  ]
+}

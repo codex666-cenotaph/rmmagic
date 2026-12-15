@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "id": "core.docker",
+  "name": "Docker",
+  "version": "1.0.0",
+  "kind": "app",
+  "parent": "os",
+  "description": "The Docker daemon and its containers, on hosts where agent discovery found Docker. Replaces the policy rule docker.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "software", "name": "docker"}]},
+  "monitors": [
+    {"id": "docker", "name": "Docker monitor", "source": "builtin", "builtin": "docker"}
+  ],
+  "rules": [
+    {
+      "id": "health",
+      "name": "Docker health",
+      "kind": "builtin",
+      "evaluator": "docker",
+      "monitor": "docker",
+      "params": {},
+      "knowledge": "## Docker problem\n\nFires when the daemon is not reachable, and per container that is unhealthy, restarting, dead, or that crashed (non-zero exit or OOM kill) although its restart policy says it should run. Params: `containers` (name globs that must exist and run), `ignore` (name globs never alerted on), `severity`.\n\nWhile the daemon is down container alerts are held: they neither fire nor resolve until the daemon answers again.\n\n**Check**\n1. Daemon: `systemctl status docker`, `journalctl -u docker -n 100`; disk full under `/var/lib/docker` is a common cause.\n2. Container: `docker ps -a --filter name=<name>`, `docker logs --tail 200 <name>`, `docker inspect <name>` (State, Health.Log, OOMKilled).\n3. Restart loops: the exit code tells why (137 = killed, often OOM; 1 = application error).\n\n**Fix**\n- Fix the cause in the logs, then `docker start <name>` or `docker compose up -d`.\n- OOM: raise the container memory limit or the host memory.\n- A container that is supposed to be stopped: remove it, or add it to `ignore`."
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "format_version": 1,
+  "id": "core.agent",
+  "name": "Agent",
+  "version": "1.0.0",
+  "kind": "agent",
+  "parent": "device",
+  "description": "Connectivity of the rmmagic agent. Replaces the policy rule offline.",
+  "vendor": "rmmagic",
+  "detection": {"probes": [{"type": "always"}]},
+  "monitors": [
+    {"id": "heartbeat", "name": "Agent heartbeat", "source": "server", "builtin": "agent.heartbeat"}
+  ],
+  "rules": [
+    {
+      "id": "offline",
+      "name": "Device offline",
+      "kind": "threshold",
+      "monitor": "heartbeat",
+      "value": "offline_s",
+      "operator": ">=",
+      "warning": 300,
+      "critical": 1800,
+      "min": 90,
+      "max": 604800,
+      "message": "Device {hostname} is offline (last seen {value} ago)",
+      "knowledge": "## Device offline\n\nThe agent has not contacted the server for longer than the threshold (seconds since it was last seen). A device that never connected after enrollment does not alert.\n\n**Check**\n1. Is the machine powered on and on the network? Look at the hypervisor, the BMC (Hardware tab) or ask someone on site.\n2. Is the agent service running? Linux: `systemctl status rmmagent`; Windows: `Get-Service rmmagent`.\n3. Can the device reach the server URL (DNS, proxy, firewall, TLS inspection)? The agent log shows connection errors.\n\n**Fix**\n- Start or restart the agent service; reinstall it when the binary or identity is missing.\n- Laptops and desktops that are switched off at night should not get this rule: assign the Agent pack only to a tag such as `server`.\n\nWhile a device is offline its other monitors have no current data: they show as unknown and their alerts are neither fired nor resolved."
+    }
+  ]
+}
