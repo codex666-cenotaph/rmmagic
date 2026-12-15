@@ -26,6 +26,12 @@ type Identity struct {
 	// host. Set at enrollment by --allow-insecure; an administrator can
 	// also add it by hand. Unencrypted: for isolated test networks only.
 	AllowInsecure bool `json:"allow_insecure,omitempty"`
+	// CommandKey is the server's command-signing Ed25519 public key
+	// (base64), pinned from the first HelloAck that carries one. From then
+	// on the agent runs only CommandRequest and Decommission frames signed
+	// with it (shared/cmdsig). To accept a new server key on purpose (the
+	// server's master key was replaced), remove this field and restart.
+	CommandKey string `json:"command_key,omitempty"`
 }
 
 func (id *Identity) PrivateKey() (ed25519.PrivateKey, error) {

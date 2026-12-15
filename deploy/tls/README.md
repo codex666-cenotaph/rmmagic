@@ -12,6 +12,9 @@ challenges from `acme/`. Without them nginx serves plain HTTP on port 80.
 Agents refuse a plain-HTTP server unless they were enrolled with
 `--allow-insecure`.
 
+TLS 1.2 is limited to ECDHE with AES-GCM or ChaCha20-Poly1305, TLS 1.3
+is always on, and session tickets are off (`web/nginx/40-rmm-tls.sh`).
+
 Everything in this folder except this file is gitignored.
 
 ## Publishing 443
