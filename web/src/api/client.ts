@@ -695,11 +695,19 @@ export const updateSchedule = (id: string, body: ScheduleBody) =>
 export const deleteSchedule = (id: string) =>
   request<void>("DELETE", `/schedules/${id}`);
 
+export interface DeviceHealth {
+  /** Worst of the pack tree and the script health checks. */
+  health: HealthStatus;
+  health_reason: HealthReason;
+  checks: DeviceHealthCheck[];
+  /** The monitoring-pack health tree; null before the first evaluation. */
+  tree: HealthNode | null;
+  tree_state: PackState | null;
+  evaluated_at: string | null;
+}
+
 export const getDeviceHealth = (deviceId: string) =>
-  request<{ health: HealthStatus; health_reason: HealthReason; checks: DeviceHealthCheck[] }>(
-    "GET",
-    `/devices/${deviceId}/health`,
-  );
+  request<DeviceHealth>("GET", `/devices/${deviceId}/health`);
 
 // ---- Inventory ----
 
@@ -987,58 +995,152 @@ export const listSoftware = (name?: string) =>
     name ? `/software?name=${encodeURIComponent(name)}` : "/software",
   );
 
-// ---- Policies ----
+// ---- Monitoring packs (docs/PACKS.md) ----
+//
+// A pack describes one part of a device (agent, OS, CPU, memory, disks, BMC
+// hardware) or an application (Docker, Kubernetes, ...): detection, monitors,
+// rules and per-rule knowledge. Assignments enable a pack for a scope with
+// per-rule overrides and notification channels (the successor of policies).
 
-export type PolicyScopeType = "tenant" | "customer" | "site" | "device" | "tag";
+export type AssignmentScopeType = "tenant" | "customer" | "site" | "device" | "tag";
+export type PackKind = "agent" | "os" | "hardware" | "app";
+export type PackSource = "builtin" | "imported";
+export type PackApproval = "not_required" | "pending" | "approved" | "rejected";
+/** A rule's or tree node's state; "" only on a device root with no packs. */
+export type PackState = "healthy" | "warning" | "critical" | "unknown";
+export type Detection = "positive" | "negative" | "unknown";
+export type ThresholdValue = number | string;
 
-export interface Policy {
+export interface PackScript {
+  os: "linux" | "windows" | "darwin";
+  language: string;
+  body: string;
+}
+
+export interface PackProbe {
+  type: "always" | "os" | "software" | "bmc" | "service" | "file" | "registry" | "process" | "script";
+  os?: string[];
+  name?: string;
+  path?: string;
+  key?: string;
+  value?: string;
+  scripts?: PackScript[];
+}
+
+export interface PackDetection {
+  match?: "any" | "all";
+  probes: PackProbe[];
+}
+
+export interface PackValueSpec {
+  name: string;
+  type: "number" | "string";
+  unit?: string | null;
+  decimals?: number | null;
+  format?: string | null;
+}
+
+export interface PackMonitor {
   id: string;
   name: string;
-  scope_type: PolicyScopeType;
-  scope_id: string | null;
-  scope_tag: string | null;
+  source: "builtin" | "server" | "script";
+  builtin?: string | null;
+  /** Set when the monitor reports instances (mounts, containers, ...). */
+  instances_label?: string | null;
+  interval_s?: number | null;
+  values: PackValueSpec[] | null;
+}
+
+export interface PackRule {
+  id: string;
+  name: string;
+  kind: "threshold" | "builtin";
+  monitor: string;
   enabled: boolean;
-  rules: PolicyRules;
-  channel_ids: string[];
-  created_at: string;
-  updated_at: string;
+  // threshold rules
+  value?: string | null;
+  operator?: ">=" | ">" | "<=" | "<" | "==" | "!=" | null;
+  warning?: ThresholdValue | null;
+  critical?: ThresholdValue | null;
+  min?: number | null;
+  max?: number | null;
+  // builtin rules
+  evaluator?: "service_state" | "docker" | "kubernetes" | "hardware" | string | null;
+  params?: Record<string, unknown> | null;
+  has_knowledge: boolean;
 }
 
-export interface ThresholdRule {
-  threshold: number;
-  severity?: "warning" | "critical";
+export interface PackReport {
+  id: string;
+  name: string;
+  [key: string]: unknown;
 }
 
-export interface DiskRule {
-  threshold: number;
-  mounts?: string[];
-  severity?: "warning" | "critical";
+export interface Pack {
+  id: string;
+  name: string;
+  version: string;
+  kind: PackKind;
+  parent: "device" | "os";
+  description: string;
+  vendor: string;
+  source: PackSource;
+  digest: string;
+  has_scripts: boolean;
+  approval: PackApproval;
+  approved_by: string | null;
+  approved_at: string | null;
+  imported_at: string | null;
+  assignment_count: number;
+  detection: PackDetection;
+  monitors: PackMonitor[];
+  rules: PackRule[];
+  reports: PackReport[] | null;
 }
 
-export interface OfflineRule {
-  after_s: number;
-  severity?: "warning" | "critical";
+/** Built-in and imported packs, in tree order. */
+export const listPacks = () => request<{ packs: Pack[] }>("GET", "/packs");
+
+/** One pack plus its full manifest (script bodies included). */
+export const getPack = (packId: string) =>
+  request<{ pack: Pack; manifest: unknown }>("GET", `/packs/${encodeURIComponent(packId)}`);
+
+/** Download URL of a pack's manifest (Content-Disposition: attachment). */
+export const packExportUrl = (packId: string) => `${BASE}/packs/${encodeURIComponent(packId)}/export`;
+
+export interface PackKnowledge {
+  pack_id: string;
+  pack_name: string;
+  version: string;
+  rules: { rule_id: string; name: string; knowledge: string }[];
 }
 
-export interface ServiceRule {
-  services: string[];
-  severity?: "warning" | "critical";
+/** Knowledge of every rule of a pack (alerts.read). */
+export const getPackKnowledge = (packId: string) =>
+  request<PackKnowledge>("GET", `/packs/${encodeURIComponent(packId)}/knowledge`);
+
+// Params of the built-in evaluators (PACKS.md "builtin" rules).
+export type Severity = "warning" | "critical";
+
+export interface ServiceStateParams {
+  services?: string[];
+  severity?: Severity;
 }
 
-export interface DockerRule {
-  // Container name globs that must exist and be running.
+export interface DockerParams {
+  /** Container name globs that must exist and be running. */
   containers?: string[];
-  // Container name globs never alerted on.
+  /** Container name globs never alerted on. */
   ignore?: string[];
-  severity?: "warning" | "critical";
+  severity?: Severity;
 }
 
-export interface KubernetesRule {
+export interface KubernetesParams {
   namespaces?: string[];
   ignore_namespaces?: string[];
-  // 0/absent = off; otherwise alert on pods restarted at least N times.
+  /** 0 = off; otherwise alert on pods restarted at least n times. */
   restart_threshold?: number;
-  severity?: "warning" | "critical";
+  severity?: Severity;
 }
 
 export type HardwareKind =
@@ -1065,56 +1167,166 @@ export const HARDWARE_KINDS: { kind: HardwareKind; label: string }[] = [
 ];
 
 /** Out-of-band hardware health from the device's BMC (iLO). */
-export interface HardwareRule {
-  /** Lowest component health that alerts (default warning). */
-  min_health?: "warning" | "critical";
+export interface HardwareParams {
+  /** Lowest component health that alerts; "" = warning. */
+  min_health?: "" | Severity;
   /** Component kinds to watch; empty = all. */
   kinds?: HardwareKind[];
   /** Component name globs never alerted on. */
   ignore?: string[];
   /** Also alert on unrepaired IML entries. */
   iml?: boolean;
-  /** Alert when no data arrived for this long (default 1800). */
+  /** Alert when no data arrived for this long; 0 = 1800. */
   stale_after_s?: number;
-  /** Fixed severity; empty follows the component health. */
-  severity?: "warning" | "critical";
+  /** Fixed severity; "" follows the component health. */
+  severity?: "" | Severity;
 }
 
-export interface PolicyRules {
-  cpu_pct?: ThresholdRule;
-  mem_pct?: ThresholdRule;
-  disk_pct?: DiskRule;
-  offline?: OfflineRule;
-  service_down?: ServiceRule;
-  docker?: DockerRule;
-  kubernetes?: KubernetesRule;
-  hardware?: HardwareRule;
+/** params of a threshold rule on a monitor with instances. */
+export interface InstanceParams {
+  /** Exact instance names (mounts, ...); empty = all. */
+  instances?: string[];
 }
 
-export interface PolicyBody {
+export interface Thresholds {
+  warning?: ThresholdValue;
+  critical?: ThresholdValue;
+}
+
+/**
+ * Override of one rule in an assignment. Every field is optional: absent =
+ * the pack's default. `thresholds` replaces both levels as a unit (a level
+ * left out is off); `params` is shallow-merged over the pack's params.
+ * An entry that is present (even {}) claims the rule at its scope.
+ */
+export interface RuleOverride {
+  enabled?: boolean;
+  thresholds?: Thresholds;
+  params?: Record<string, unknown>;
+}
+
+export interface PackAssignment {
+  id: string;
   name: string;
-  scope_type: PolicyScopeType;
+  pack_id: string;
+  pack_name: string;
+  scope_type: AssignmentScopeType;
+  scope_id: string | null;
+  scope_tag: string | null;
+  enabled: boolean;
+  overrides: Record<string, RuleOverride>;
+  channel_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PackAssignmentBody {
+  name?: string;
+  pack_id: string;
+  scope_type: AssignmentScopeType;
   scope_id?: string;
   scope_tag?: string;
   enabled: boolean;
-  rules: PolicyRules;
-  channel_ids: string[];
+  overrides?: Record<string, RuleOverride>;
+  channel_ids?: string[];
 }
 
-export const listPolicies = () =>
-  request<{ policies: Policy[] }>("GET", "/policies");
+/** Assignments, oldest first; optionally of one pack. */
+export const listPackAssignments = (packId?: string) =>
+  request<{ assignments: PackAssignment[] }>(
+    "GET",
+    `/pack-assignments${packId ? `?pack_id=${encodeURIComponent(packId)}` : ""}`,
+  );
 
-export const getPolicy = (id: string) =>
-  request<Policy>("GET", `/policies/${id}`);
+export const getPackAssignment = (id: string) =>
+  request<PackAssignment>("GET", `/pack-assignments/${id}`);
 
-export const createPolicy = (body: PolicyBody) =>
-  request<{ id: string }>("POST", "/policies", body);
+export const createPackAssignment = (body: PackAssignmentBody) =>
+  request<{ id: string }>("POST", "/pack-assignments", body);
 
-export const updatePolicy = (id: string, body: PolicyBody) =>
-  request<void>("PUT", `/policies/${id}`, body);
+/** pack_id cannot change (400). */
+export const updatePackAssignment = (id: string, body: PackAssignmentBody) =>
+  request<void>("PUT", `/pack-assignments/${id}`, body);
 
-export const deletePolicy = (id: string) =>
-  request<void>("DELETE", `/policies/${id}`);
+export const deletePackAssignment = (id: string) =>
+  request<void>("DELETE", `/pack-assignments/${id}`);
+
+export interface EffectivePackRule {
+  rule_id: string;
+  name: string;
+  kind: "threshold" | "builtin";
+  thresholds: { warning?: ThresholdValue | null; critical?: ThresholdValue | null } | null;
+  params: Record<string, unknown> | null;
+  assignment_id: string | null;
+  assignment_name: string | null;
+  scope_type: AssignmentScopeType | null;
+  /** Set when an override no longer validates: the rule is held (unknown). */
+  error: string | null;
+}
+
+export interface EffectivePack {
+  pack_id: string;
+  pack_name: string;
+  assignment_id: string | null;
+  /** From the last stored tree; null when the device was not evaluated yet. */
+  detection: Detection | null;
+  rules: EffectivePackRule[];
+}
+
+/** The packs that apply to a device after merging its assignments. */
+export const getEffectivePacks = (deviceId: string) =>
+  request<{ packs: EffectivePack[] }>("GET", `/devices/${deviceId}/effective-packs`);
+
+/** One rule result in the health tree (instance absent = rule summary). */
+export interface RuleResult {
+  pack_id: string;
+  rule_id: string;
+  instance?: string;
+  state: PackState;
+  message: string;
+  value?: number | string | null;
+  details?: Record<string, unknown> | null;
+  assignment_id?: string | null;
+  evaluated: boolean;
+}
+
+/** A node of the device's health tree (docs/PACKS.md "Health tree"). */
+export interface HealthNode {
+  /** "device", the pack id, or "<pack id>:<instance>". */
+  id: string;
+  kind: "device" | "pack" | "instance";
+  pack_id?: string;
+  instance?: string;
+  name: string;
+  /** Instance nodes: what the instance is (Mount, Container, ...). */
+  label?: string;
+  state: PackState | "";
+  assignment_id?: string | null;
+  rules?: RuleResult[] | null;
+  children?: HealthNode[] | null;
+}
+
+export interface FleetRuleState {
+  device_id: string;
+  hostname: string;
+  pack_id: string;
+  rule_id: string;
+  instance: string;
+  state: PackState;
+  message: string;
+  value: number | string | null;
+  state_since: string;
+}
+
+/** Fleet view of rule states, worst first (at most 1000 rows). */
+export const listRuleStates = (params?: { pack_id?: string; rule_id?: string; state?: PackState }) => {
+  const q = new URLSearchParams();
+  if (params?.pack_id) q.set("pack_id", params.pack_id);
+  if (params?.rule_id) q.set("rule_id", params.rule_id);
+  if (params?.state) q.set("state", params.state);
+  const qs = q.toString();
+  return request<{ rules: FleetRuleState[] }>("GET", `/health/rules${qs ? `?${qs}` : ""}`);
+};
 
 // ---- Alerts ----
 
@@ -1126,8 +1338,16 @@ export interface Alert {
   hostname: string;
   site_id: string;
   customer_id: string;
-  policy_id: string | null;
-  rule_type: string;
+  /** "pack" for pack rules, "cloud_vip" for CloudManager system alerts. */
+  rule_type: "pack" | "cloud_vip" | string;
+  // Pack attribution; null for cloud_vip alerts.
+  pack_id: string | null;
+  rule_id: string | null;
+  /** Mount, container, component, ... ("" for the rule as a whole). */
+  instance: string;
+  pack_name: string | null;
+  rule_name: string | null;
+  assignment_id: string | null;
   dedup_key: string;
   severity: "warning" | "critical";
   message: string;
@@ -1153,7 +1373,22 @@ export const listAlerts = (params?: {
   return request<{ alerts: Alert[] }>("GET", `/alerts${qs ? `?${qs}` : ""}`);
 };
 
-export const getAlert = (id: string) => request<Alert>("GET", `/alerts/${id}`);
+/** One alert, with the knowledge of its rule ("" when none). */
+export const getAlert = (id: string) => request<Alert & { knowledge: string }>("GET", `/alerts/${id}`);
+
+export interface AlertKnowledge {
+  alert_id: string;
+  pack_id: string | null;
+  pack_name: string | null;
+  pack_version: string | null;
+  rule_id: string | null;
+  rule_name: string | null;
+  knowledge: string;
+}
+
+/** What the alert means and what to do (cloud_vip: a short built-in text). */
+export const getAlertKnowledge = (id: string) =>
+  request<AlertKnowledge>("GET", `/alerts/${id}/knowledge`);
 
 export const ackAlert = (id: string) =>
   request<void>("POST", `/alerts/${id}/ack`);
@@ -2025,7 +2260,10 @@ export interface ReportAlert {
   id: string;
   device_id: string;
   hostname: string;
-  rule_type: string;
+  rule_type: "pack" | "cloud_vip" | string;
+  pack_id?: string | null;
+  rule_id?: string | null;
+  instance?: string;
   severity: "warning" | "critical";
   message: string;
   status: AlertStatus;

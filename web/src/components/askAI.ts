@@ -1,3 +1,5 @@
+import { createContext, useContext } from "react";
+
 // Red (failure) and yellow (warning) status tags: clicking one opens a
 // popup (components/IssuePopover) with what the tag means and, for update
 // tags, a button that installs the update; from there the assistant can be
@@ -251,3 +253,10 @@ export function markIssueTags(root: ParentNode) {
     }
   }
 }
+
+// AskAIContext opens the assistant with a prompt (provided by AppShell), for
+// places that offer "Ask AI" outside a status tag, such as alert knowledge.
+// null where no assistant is mounted.
+export const AskAIContext = createContext<((prompt: string) => void) | null>(null);
+
+export const useAskAI = () => useContext(AskAIContext);
