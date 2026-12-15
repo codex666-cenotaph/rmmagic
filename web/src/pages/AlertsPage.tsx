@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { ErrorText, PageHeader, fmtRelative, IconActions, IconButton } from "../components/ui";
-import { CheckIcon } from "../components/icons";
+import { ErrorText, PageHeader, fmtRelative, IconActions, IconButton, Modal } from "../components/ui";
+import { BookIcon, CheckIcon } from "../components/icons";
+import { AlertKnowledge, AlertRuleCell, alertAIContext } from "../components/packs";
 
 export function AlertsPage() {
   const { can } = useAuth();
@@ -27,7 +28,10 @@ export function AlertsPage() {
 
   return (
     <div>
-      <PageHeader title="Alerts" description="Threshold, offline and service alerts raised by your monitoring policies." />
+      <PageHeader
+        title="Alerts"
+        description="Alerts raised by the rules of your monitoring packs. Each rule comes with knowledge: what the alert means and what to do."
+      />
 
       <div className="toolbar">
         <div className="tabs segmented">
@@ -68,44 +72,28 @@ export function AlertsPage() {
             </thead>
             <tbody>
               {rows.map((a) => (
-                <tr
-                  key={a.id}
-                  data-ai-context={`alert ${a.rule_type} (alert id ${a.id}) on device ${a.hostname} (device id ${a.device_id})`}
-                >
+                <tr key={a.id} data-alert-id={a.id} data-ai-context={alertAIContext(a)}>
                   <td>
                     <Link to={`/devices/${a.device_id}`}>{a.hostname}</Link>
                   </td>
-                  <td className="muted">{a.rule_type}</td>
                   <td>
-                    <span
-                      className={
-                        a.severity === "critical"
-                          ? "badge badge-error"
-                          : "badge badge-warn"
-                      }
-                    >
+                    <AlertRuleCell alert={a} />
+                  </td>
+                  <td>
+                    <span className={a.severity === "critical" ? "badge badge-error" : "badge badge-warn"}>
                       {a.severity}
                     </span>
                   </td>
                   <td>{a.message}</td>
                   <td>
-                    <span
-                      className={
-                        a.status === "firing"
-                          ? "badge badge-error"
-                          : "badge badge-ok"
-                      }
-                    >
-                      {a.status}
-                    </span>
+                    <span className={a.status === "firing" ? "badge badge-error" : "badge badge-ok"}>{a.status}</span>
                   </td>
                   <td className="muted">{fmtRelative(a.fired_at)}</td>
-                  <td className="muted">
-                    {a.resolved_at ? fmtRelative(a.resolved_at) : "—"}
-                  </td>
+                  <td className="muted">{a.resolved_at ? fmtRelative(a.resolved_at) : "—"}</td>
                   <td>
-                    {canManage && a.status === "firing" && !a.acked_at && (
-                      <IconActions>
+                    <IconActions>
+                      <AlertKnowledgeButton alert={a} />
+                      {canManage && a.status === "firing" && !a.acked_at && (
                         <IconButton
                           label="Acknowledge"
                           name={a.hostname}
@@ -114,13 +102,13 @@ export function AlertsPage() {
                           disabled={ackMut.isPending}
                           onClick={() => ackMut.mutate(a.id)}
                         />
-                      </IconActions>
-                    )}
-                    {a.acked_at && (
-                      <span className="muted" title={`Acked ${fmtRelative(a.acked_at)}`}>
-                        Acked
-                      </span>
-                    )}
+                      )}
+                      {a.acked_at && (
+                        <span className="muted" title={`Acked ${fmtRelative(a.acked_at)}`}>
+                          Acked
+                        </span>
+                      )}
+                    </IconActions>
                   </td>
                 </tr>
               ))}
@@ -129,5 +117,28 @@ export function AlertsPage() {
         </div>
       )}
     </div>
+  );
+}
+
+/** Row action: the knowledge of the alert's rule in a dialog, with Ask AI. */
+export function AlertKnowledgeButton({ alert }: { alert: api.Alert }) {
+  const [open, setOpen] = useState(false);
+  const title = alert.pack_id ? `${alert.rule_name ?? alert.rule_id} — ${alert.hostname}` : `Alert on ${alert.hostname}`;
+  return (
+    <>
+      <IconButton label="What to do" name={alert.hostname} icon={<BookIcon />} onClick={() => setOpen(true)} />
+      {open && (
+        <Modal title={title} onClose={() => setOpen(false)}>
+          <div className="knowledge-dialog" data-ai="off">
+            <p>
+              <span className={alert.severity === "critical" ? "badge badge-crit" : "badge badge-warn"}>{alert.severity}</span>{" "}
+              {alert.message}
+              {alert.instance && <span className="muted"> · {alert.instance}</span>}
+            </p>
+            <AlertKnowledge alert={alert} onAsked={() => setOpen(false)} />
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

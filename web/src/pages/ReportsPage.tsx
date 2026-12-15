@@ -498,7 +498,7 @@ function ReportPreview({ r, s, t }: { r: api.ServiceReport; s: ReportSummary; t:
         <PreviewTable table={t.patch} />
       </Section>
 
-      <Section title="Monitoring and alerts" desc="Alerts raised by monitoring policies in the period, and what they were about.">
+      <Section title="Monitoring and alerts" desc="Alerts raised by monitoring packs in the period, and what they were about.">
         <div className="report-two">
           <ChartCard title="Alerts by type">
             <BarRows items={s.alertsByType} emptyText="No alerts in the period." />

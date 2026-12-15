@@ -10,7 +10,6 @@ import {
   ErrorText,
   fmtBytes,
   fmtRelative,
-  fmtTime,
   HealthBadge,
 } from "../components/ui";
 import { StatCard } from "../components/charts";
@@ -18,6 +17,9 @@ import { RemoteControlButton } from "../components/RemoteControl";
 import { SoftwareTab } from "./DeviceSoftwareTab";
 import { DeviceLogTab } from "./DeviceLogTab";
 import { DeviceOSUpdatesTab } from "./DeviceOSUpdatesTab";
+import { DeviceHealthTab } from "./DeviceHealthTab";
+import { AlertKnowledgeButton } from "./AlertsPage";
+import { AlertRuleCell, alertAIContext } from "../components/packs";
 import { HardwareView } from "../components/HardwareView";
 import { RebootButton, UpdateOSButton } from "../components/OSUpdate";
 import { TrashIcon, CheckIcon } from "../components/icons";
@@ -58,12 +60,6 @@ export function DeviceDetailPage() {
     queryKey: ["device-hardware", id],
     queryFn: () => api.getDeviceHardware(id),
     refetchInterval: tab === "hardware" ? 30_000 : false,
-  });
-  const health = useQuery({
-    queryKey: ["device-health", id],
-    queryFn: () => api.getDeviceHealth(id),
-    refetchInterval: 30_000,
-    enabled: tab === "health",
   });
 
   // Pending restart / in-flight state for the hero's Restart button
@@ -224,13 +220,7 @@ export function DeviceDetailPage() {
 
       {tab === "os-updates" && <DeviceOSUpdatesTab device={d} />}
 
-      {tab === "health" && (
-        <HealthTab
-          checks={health.data?.checks ?? []}
-          isLoading={health.isLoading}
-          error={health.error}
-        />
-      )}
+      {tab === "health" && <DeviceHealthTab device={d} />}
 
       {tab === "alerts" && (
         <AlertsTab
@@ -241,52 +231,6 @@ export function DeviceDetailPage() {
       )}
 
       {tab === "log" && <DeviceLogTab deviceId={d.id} />}
-    </div>
-  );
-}
-
-function HealthTab({
-  checks,
-  isLoading,
-  error,
-}: {
-  checks: api.DeviceHealthCheck[];
-  isLoading: boolean;
-  error: unknown;
-}) {
-  if (isLoading) return <p>Loading health checks…</p>;
-  if (error) return <ErrorText error={error} />;
-  if (checks.length === 0)
-    return (
-      <p className="muted">
-        No health checks have reported for this device yet. Create a schedule
-        with a check type to start monitoring health.
-      </p>
-    );
-  return (
-    <div className="card table-card">
-      <table className="data">
-        <thead>
-          <tr>
-            <th>Check</th>
-            <th>Status</th>
-            <th>Detail</th>
-            <th>Last checked</th>
-          </tr>
-        </thead>
-        <tbody>
-          {checks.map((c) => (
-            <tr key={c.schedule_id} data-ai-context={`health check "${c.name}" (schedule id ${c.schedule_id})`}>
-              <td>{c.name}</td>
-              <td>
-                <HealthBadge status={c.status} />
-              </td>
-              <td className="muted">{c.message || "—"}</td>
-              <td className="muted">{fmtTime(c.checked_at)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   );
 }
@@ -332,7 +276,7 @@ function TagsEditor({
             type="button"
             className="btn-sm"
             disabled={mut.isPending}
-            title="Servers run 24/7; tag them so an offline policy can alert when they drop off."
+            title="Servers run 24/7; tag them so the Agent pack assigned to the server tag alerts when they drop off."
             onClick={() =>
               save(
                 isServer
@@ -387,9 +331,8 @@ function TagsEditor({
         <ErrorText error={mut.error} />
         {isServer && (
           <p className="muted">
-            Tagged <code>server</code>. A monitoring policy scoped to the{" "}
-            <code>server</code> tag with an “Offline after” rule will alert
-            when this device goes offline.
+            Tagged <code>server</code>. With the Agent pack assigned to the{" "}
+            <code>server</code> tag, this device alerts when it goes offline.
           </p>
         )}
       </div>
@@ -678,8 +621,10 @@ function AlertsTab({
         </thead>
         <tbody>
           {alerts.map((a) => (
-            <tr key={a.id} data-ai-context={`alert ${a.rule_type} (alert id ${a.id})`}>
-              <td className="muted">{a.rule_type}</td>
+            <tr key={a.id} data-alert-id={a.id} data-ai-context={alertAIContext(a)}>
+              <td>
+                <AlertRuleCell alert={a} />
+              </td>
               <td>
                 <span
                   className={
@@ -705,8 +650,9 @@ function AlertsTab({
               </td>
               <td className="muted">{fmtRelative(a.fired_at)}</td>
               <td>
-                {a.status === "firing" && !a.acked_at && (
-                  <IconActions>
+                <IconActions>
+                  <AlertKnowledgeButton alert={a} />
+                  {a.status === "firing" && !a.acked_at && (
                     <IconButton
                       label="Acknowledge"
                       icon={<CheckIcon />}
@@ -714,8 +660,8 @@ function AlertsTab({
                       disabled={ackMut.isPending}
                       onClick={() => ackMut.mutate(a.id)}
                     />
-                  </IconActions>
-                )}
+                  )}
+                </IconActions>
               </td>
             </tr>
           ))}

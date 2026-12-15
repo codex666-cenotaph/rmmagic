@@ -7894,3 +7894,525 @@ button.dataset-card.active {
 .run-proposal-state code {
   font-family: var(--mono);
 }
+
+/* ============================================================
+   Monitoring packs (pages/Packs*, DeviceHealthTab, components/packs)
+   ============================================================ */
+
+.cell-sub {
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 2px;
+}
+
+.badge-stack {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pack-name {
+  display: grid;
+  gap: 1px;
+}
+
+.pack-name.under-os {
+  padding-left: 16px;
+  position: relative;
+}
+
+.pack-name.under-os::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 2px;
+  width: 8px;
+  height: 9px;
+  border-left: 1.5px solid var(--border-strong);
+  border-bottom: 1.5px solid var(--border-strong);
+  border-bottom-left-radius: 3px;
+}
+
+/* Pack and rule of an alert: rule name over the pack and instance. */
+.alert-rule {
+  display: grid;
+  gap: 1px;
+  font-weight: 500;
+}
+
+.alert-rule > .muted {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.assignment-group .card-header {
+  margin-bottom: 4px;
+}
+
+.assignment-group-add {
+  margin-left: auto;
+}
+
+.assignment-group .rule-list li {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.assignment-group .rule-list li strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.assignment-group .rule-list li.rule-off::before {
+  background: var(--text-faint);
+}
+
+.assignment-group td:first-child {
+  min-width: 160px;
+}
+
+/* Knowledge: rendered Markdown in an inset box. */
+.knowledge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  justify-items: start;
+}
+
+.knowledge > * {
+  justify-self: stretch;
+}
+
+.knowledge > .row-actions {
+  justify-self: start;
+}
+
+.knowledge-box {
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.knowledge-box .md .md-heading {
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.knowledge-box .md pre,
+.knowledge-box .md code {
+  background: var(--surface);
+}
+
+.knowledge-src {
+  font-size: 12px;
+}
+
+.knowledge-empty {
+  font-size: 12.5px;
+  margin: 0;
+}
+
+.knowledge-inline {
+  flex-basis: 100%;
+  margin-top: 6px;
+}
+
+.knowledge-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.knowledge-dialog > p {
+  margin: 0;
+}
+
+button.link-btn.knowledge-toggle {
+  min-height: 0;
+  padding: 0;
+  font-size: 12px;
+}
+
+/* Pack detail */
+.pack-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.pack-detail-grid > .card h2,
+.health-tree-card h2 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+
+.pack-rule-card .meta-grid {
+  margin-bottom: 12px;
+}
+
+.pack-rule-card .card-header > .mono {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.pack-rule-knowledge {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.pack-rule-knowledge .knowledge-box {
+  justify-self: stretch;
+}
+
+/* Assignment editor */
+.form.assignment-form {
+  max-width: 820px;
+}
+
+.assignment-form .form-card {
+  margin: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.assignment-form fieldset.form-card {
+  padding: 16px 20px 18px;
+}
+
+.assignment-form fieldset.form-card > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.field-hint {
+  font-size: 12px;
+  font-weight: 400;
+  margin: 0;
+}
+
+.pack-rule-edit {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-soft);
+  justify-items: start;
+}
+
+.pack-rule-edit > * {
+  justify-self: stretch;
+}
+
+.pack-rule-edit > .knowledge-toggle {
+  justify-self: start;
+}
+
+.pack-rule-edit-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pack-rule-edit-head strong {
+  font-size: 14px;
+}
+
+.pack-rule-edit.mode-off .pack-rule-edit-head strong {
+  color: var(--text-dim);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-faint);
+}
+
+.assignment-form .rule-options {
+  margin: 2px 0 0 0;
+}
+
+.threshold-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.threshold-field {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn-bg) 40%, transparent);
+}
+
+.threshold-field.level-critical {
+  border-left-color: var(--error);
+  background: color-mix(in srgb, var(--error-bg) 40%, transparent);
+}
+
+.threshold-level {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.threshold-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.threshold-input input {
+  width: 9em;
+}
+
+.threshold-input .mono {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Device health tree */
+.health-tree,
+.ht-children,
+.ht-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.health-tree > .ht-node + .ht-node {
+  border-top: 1px solid var(--border-soft);
+}
+
+.ht-children {
+  margin-left: 22px !important;
+  padding-left: 12px !important;
+  border-left: 1px solid var(--border);
+}
+
+.ht-row {
+  display: grid;
+  grid-template-columns: 22px 86px minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 8px;
+  padding: 9px 0;
+}
+
+.ht-children .ht-row {
+  padding: 6px 0;
+}
+
+.ht-toggle {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-dim);
+  border-radius: var(--radius-sm);
+}
+
+button.ht-toggle:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.ht-toggle svg {
+  transition: transform 0.12s var(--ease);
+}
+
+.ht-state {
+  padding-top: 1px;
+}
+
+.ht-main {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.ht-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 22px;
+  padding-top: 2px;
+}
+
+.ht-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.ht-instance .ht-name {
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.ht-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.ht-count {
+  font-size: 12px;
+}
+
+.ht-rules {
+  display: grid;
+  gap: 2px;
+}
+
+.ht-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.ht-rule .badge {
+  align-self: center;
+}
+
+.ht-rule-name {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.ht-instance .ht-rule-name {
+  display: none;
+}
+
+.ht-rule-msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.table-card-header {
+  padding: 14px 20px 4px;
+  margin-bottom: 6px;
+}
+
+.table-card-empty {
+  padding: 4px 20px 16px;
+  margin: 0;
+}
+
+.table-card > .error {
+  padding: 0 20px;
+}
+
+.card-header-link {
+  margin-left: auto;
+}
+
+.applied-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.issue-popover {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.issue-popover-knowledge {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.issue-popover-knowledge .knowledge-box {
+  justify-self: stretch;
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+@media (max-width: 900px) {
+  .pack-detail-grid,
+  .threshold-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ht-row {
+    grid-template-columns: 22px auto minmax(0, 1fr);
+  }
+}
+
+.assignment-table {
+  table-layout: fixed;
+}
+
+.assignment-table col.col-pack {
+  width: 22%;
+}
+
+.assignment-table col.col-notify {
+  width: 17%;
+}
+
+.assignment-table col.col-status {
+  width: 110px;
+}
+
+.assignment-table col.col-actions {
+  width: 84px;
+}
+
+.assignment-table td {
+  overflow-wrap: anywhere;
+}
+
+.assignment-group .rule-list li {
+  display: block;
+  line-height: 1.5;
+}
+
+.assignment-group .rule-list li::before {
+  display: inline-block;
+  margin-right: 7px;
+  vertical-align: middle;
+}
+
+.assignment-group .rule-list li strong {
+  margin-right: 6px;
+}
+
+.assignments-hint {
+  margin: 10px 0 16px;
+}
+
+.assignment-form .form-pair > label {
+  align-content: start;
+}
+
+.knowledge-box .md ul {
+  list-style: disc;
+}

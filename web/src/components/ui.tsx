@@ -340,11 +340,12 @@ const HEALTH_LABEL: Record<string, string> = {
   healthy: "healthy",
   warning: "warning",
   critical: "critical",
-  unknown: "no checks",
+  unknown: "unknown",
 };
 
-// HealthBadge renders a device's overall health (worst of its checks).
-// "unknown" means no health check has reported for the device yet. A
+// HealthBadge renders a device's overall health: the worst of its
+// monitoring-pack health tree and its script health checks. "unknown"
+// means nothing has reported current data for the device yet. A
 // warning whose only cause is a pending reboot reads "pending reboot".
 export function HealthBadge({ status, reason }: { status: string; reason?: string }) {
   const cls =

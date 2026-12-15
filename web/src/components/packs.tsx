@@ -5,6 +5,9 @@ import { useAuth } from "../auth";
 import { useAskAI } from "./askAI";
 import { Markdown } from "./Markdown";
 import { ErrorText } from "./ui";
+import { alertTypeLabel } from "./packLabels";
+
+export { alertTypeLabel, humanizeId } from "./packLabels";
 
 // Shared pieces of the monitoring packs UI (docs/PACKS.md): state badges,
 // human text for detection, thresholds and overrides, scope names, and the
@@ -237,43 +240,6 @@ export function mergeParams(base: Record<string, unknown> | null | undefined, ov
   return out;
 }
 
-/** "Disk usage" for a rule id of a known pack, else a readable id. */
-export function humanizeId(id: string): string {
-  const s = id.replace(/[_-]+/g, " ").trim();
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-// Short labels of the built-in rules for reports ("Alerts by type"); the
-// rule types the policies used, mapped to their packs.
-const CORE_RULE_LABEL: Record<string, string> = {
-  "core.cpu/usage": "High CPU",
-  "core.memory/usage": "High memory",
-  "core.disk/usage": "Disk space",
-  "core.agent/offline": "Device offline",
-  "core.os/service_down": "Service down",
-  "core.docker/health": "Docker",
-  "core.kubernetes/health": "Kubernetes",
-  "core.hardware/health": "Hardware",
-};
-
-/** A short type label for an alert: built-in rule, pack/rule names or ids. */
-export function alertTypeLabel(a: {
-  rule_type: string;
-  pack_id?: string | null;
-  rule_id?: string | null;
-  pack_name?: string | null;
-  rule_name?: string | null;
-}): string {
-  if (a.rule_type === "cloud_vip") return "Cloud VIP";
-  if (a.pack_id && a.rule_id) {
-    const core = CORE_RULE_LABEL[`${a.pack_id}/${a.rule_id}`];
-    if (core) return core;
-    if (a.pack_name || a.rule_name) return [a.pack_name, a.rule_name].filter(Boolean).join(" / ");
-    return `${a.pack_id} / ${a.rule_id}`;
-  }
-  return humanizeId(a.rule_type);
-}
-
 /** Pack and rule of an alert, for tables: "Disks", "Disk usage", "/var". */
 export function AlertRuleCell({ alert }: { alert: api.Alert }) {
   if (alert.rule_type === "cloud_vip" || !alert.pack_id) {
@@ -309,7 +275,14 @@ export function KnowledgeBox({ markdown }: { markdown: string }) {
 }
 
 /** Knowledge of the rule behind an alert, with "Ask AI" when available. */
-export function AlertKnowledge({ alert }: { alert: Pick<api.Alert, "id" | "hostname" | "device_id" | "message" | "severity"> }) {
+export function AlertKnowledge({
+  alert,
+  onAsked,
+}: {
+  alert: Pick<api.Alert, "id" | "hostname" | "device_id" | "message" | "severity">;
+  /** Called after the question went to the assistant (close a dialog). */
+  onAsked?: () => void;
+}) {
   const ask = useAskAI();
   const q = useQuery({
     queryKey: ["alert-knowledge", alert.id],
@@ -330,7 +303,14 @@ export function AlertKnowledge({ alert }: { alert: Pick<api.Alert, "id" | "hostn
       <KnowledgeBox markdown={k.knowledge} />
       {ask && (
         <div className="row-actions">
-          <button type="button" onClick={() => ask(alertPrompt(alert))}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              ask(alertPrompt(alert));
+              onAsked?.();
+            }}
+          >
             ✦ Ask AI
           </button>
         </div>
@@ -393,7 +373,7 @@ export function KnowledgeToggle({ packId, ruleId, label = "What to do" }: { pack
 export function useScopeNames(scopes: { scope_type: api.AssignmentScopeType; scope_id: string | null }[]) {
   const needCustomers = scopes.some((s) => s.scope_type === "customer" || s.scope_type === "site");
   const needSites = scopes.some((s) => s.scope_type === "site");
-  const needDevices = scopes.some((s) => s.scope_type === "device" || s.scope_type === "site");
+  const needDevices = scopes.some((s) => s.scope_type === "device");
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.listCustomers, enabled: needCustomers });
   const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices, enabled: needDevices });
   const siteLists = useQueries({

@@ -2,7 +2,8 @@
 // shared by the on-screen preview and the PDF, Excel and CSV exports so
 // every format tells the same story.
 
-import type { ServiceReport, ReportDevice, OSUpdateState } from "../api/client";
+import type { ServiceReport, ReportAlert, ReportDevice, OSUpdateState } from "../api/client";
+import { alertTypeLabel } from "../components/packLabels";
 import {
   downloadCSVZip,
   downloadXLSX,
@@ -16,19 +17,8 @@ import {
   type ExportTable,
 } from "./export";
 
-export const RULE_LABELS: Record<string, string> = {
-  cpu_pct: "High CPU",
-  mem_pct: "High memory",
-  disk_pct: "Disk space",
-  offline: "Device offline",
-  service_down: "Service down",
-  docker: "Container",
-  kubernetes: "Kubernetes",
-  hardware: "Hardware",
-  cloud_vip: "Cloud VIP",
-};
-
-export const ruleLabel = (r: string) => RULE_LABELS[r] ?? r.replace(/_/g, " ");
+/** Short alert type for reports: built-in pack rules, else pack / rule. */
+export const ruleLabel = (a: ReportAlert) => alertTypeLabel(a);
 
 export const PATCH_LABELS: Record<OSUpdateState, string> = {
   up_to_date: "Up to date",
@@ -166,7 +156,7 @@ export function summarize(r: ServiceReport): ReportSummary {
   const alertsByType = new Map<string, number>();
   const noisy = new Map<string, number>();
   for (const a of r.alerts) {
-    alertsByType.set(ruleLabel(a.rule_type), (alertsByType.get(ruleLabel(a.rule_type)) ?? 0) + 1);
+    alertsByType.set(ruleLabel(a), (alertsByType.get(ruleLabel(a)) ?? 0) + 1);
     noisy.set(a.hostname, (noisy.get(a.hostname) ?? 0) + 1);
   }
 
@@ -453,7 +443,7 @@ export function reportTables(r: ServiceReport, s: ReportSummary): Record<string,
       d(a.fired_at),
       d(a.resolved_at),
       a.hostname,
-      ruleLabel(a.rule_type),
+      ruleLabel(a),
       a.severity === "critical" ? "Critical" : "Warning",
       a.message,
       a.status === "firing" ? "Open" : "Resolved",

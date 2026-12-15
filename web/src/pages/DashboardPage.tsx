@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import * as api from "../api/client";
+import { alertTypeLabel } from "../components/packLabels";
 import type { Alert, Device, FleetMetric, FleetRange, Job } from "../api/client";
 import { useAuth } from "../auth";
 import { compareVersions, fmtRelative, Pagination, usePageSize } from "../components/ui";
@@ -1757,7 +1758,7 @@ export function DashboardPage() {
               <span className="ud-att-body">
                 <span style={{ display: "block" }}>{a.message}</span>
                 <span className="ud-att-sub" style={{ display: "block" }}>
-                  {a.hostname} · {fmtRelative(a.fired_at)}
+                  {a.hostname} · {alertTypeLabel(a)} · {fmtRelative(a.fired_at)}
                 </span>
               </span>
             </Link>

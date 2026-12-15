@@ -89,11 +89,12 @@ export function AlertsIcon(p: IconProps) {
   );
 }
 
-export function PoliciesIcon(p: IconProps) {
+/** A management pack: a box. */
+export function PacksIcon(p: IconProps) {
   return (
     <Svg {...p}>
-      <path d="M12 3l8 3v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3z" />
-      <path d="M9 12l2 2 4-4" />
+      <path d="M21 8 12 3 3 8v8l9 5 9-5V8z" />
+      <path d="M3 8l9 5 9-5M12 13v8" />
     </Svg>
   );
 }
@@ -625,6 +626,16 @@ export function PatchIcon(p: IconProps) {
     <Svg {...p}>
       <path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" />
       <path d="M12 8v7M9 12l3 3 3-3" />
+    </Svg>
+  );
+}
+
+/** Knowledge: what to do about an alert. */
+export function BookIcon(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 19.5V5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2.5z" />
+      <path d="M6 21h14M9 7h7M9 11h5" />
     </Svg>
   );
 }

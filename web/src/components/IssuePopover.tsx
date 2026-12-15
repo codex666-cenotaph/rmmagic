@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { describeIssue, IssueAction, issueAction } from "./askAI";
 import { ErrorText, Modal } from "./ui";
 import { OSUpdateDialog, RebootDialog } from "./OSUpdate";
+import { KnowledgeBox, RuleKnowledge } from "./packs";
 import { UpgradeDialog } from "../pages/UpdatesPage";
 
 const WIDTH = 380;
@@ -54,20 +55,48 @@ export function IssuePopover({
   const ref = useRef<HTMLDivElement>(null);
   const [info] = useState(() => describeIssue(el));
   const [action] = useState(() => issueAction(el));
+  // Pack alerts and health-tree rules carry knowledge: what to do.
+  const [knowledgeOf] = useState(() => {
+    const alertId = el.closest<HTMLElement>("[data-alert-id]")?.dataset.alertId;
+    if (alertId) return { alertId };
+    const rule = el.closest<HTMLElement>("[data-pack-rule]")?.dataset.packRule;
+    if (rule && rule.includes("/")) {
+      const i = rule.lastIndexOf("/");
+      return { packId: rule.slice(0, i), ruleId: rule.slice(i + 1) };
+    }
+    return null;
+  });
+  const [showKnowledge, setShowKnowledge] = useState(false);
   const [dialog, setDialog] = useState<IssueAction | null>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: -9999, top: 0 });
 
   // Below the tag, or above it when there is no room; inside the window.
+  // Recomputed when the popover's height changes (knowledge opened/loaded);
+  // the height is capped to the room on the chosen side, scrolling inside.
+  const [maxH, setMaxH] = useState<number | undefined>(undefined);
   useLayoutEffect(() => {
-    const r = el.getBoundingClientRect();
-    const h = ref.current?.offsetHeight ?? 240;
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - WIDTH - 8));
-    if (r.bottom + 6 + h > window.innerHeight - 8 && r.top - 6 - h > 8) {
-      setPos({ left, bottom: window.innerHeight - r.top + 6 });
-    } else {
-      setPos({ left, top: Math.min(r.bottom + 6, window.innerHeight - h - 8) });
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      const h = ref.current?.scrollHeight ?? 240;
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - WIDTH - 8));
+      const below = window.innerHeight - 8 - (r.bottom + 6);
+      const above = r.top - 6 - 8;
+      if (h > below && above > below) {
+        setPos((p) => (p.left === left && p.bottom === window.innerHeight - r.top + 6 ? p : { left, bottom: window.innerHeight - r.top + 6 }));
+        setMaxH(above);
+      } else {
+        const top = Math.max(8, Math.min(r.bottom + 6, window.innerHeight - h - 8));
+        setPos((p) => (p.left === left && p.top === top ? p : { left, top }));
+        setMaxH(window.innerHeight - 8 - top);
+      }
+    };
+    place();
+    const ro = new ResizeObserver(() => place());
+    if (ref.current?.firstElementChild) {
+      for (const c of Array.from(ref.current.children)) ro.observe(c);
     }
-  }, [el]);
+    return () => ro.disconnect();
+  }, [el, showKnowledge]);
 
   useEffect(() => {
     if (dialog) return;
@@ -107,7 +136,7 @@ export function IssuePopover({
       role="dialog"
       aria-label={`${kind}: ${info.label}`}
       data-ai="off"
-      style={{ width: WIDTH, left: pos.left, top: pos.top, bottom: pos.bottom }}
+      style={{ width: WIDTH, left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: maxH }}
     >
       <div className="issue-popover-head">
         <span className="issue-popover-kind">{kind}</span>
@@ -120,6 +149,19 @@ export function IssuePopover({
             <li key={i}>{f}</li>
           ))}
         </ul>
+      )}
+      {knowledgeOf && can("alerts.read") && (
+        <div className="issue-popover-knowledge">
+          <button type="button" className="link-btn" aria-expanded={showKnowledge} onClick={() => setShowKnowledge((s) => !s)}>
+            {showKnowledge ? "Hide what to do" : "What to do"}
+          </button>
+          {showKnowledge &&
+            ("alertId" in knowledgeOf ? (
+              <PopoverAlertKnowledge alertId={knowledgeOf.alertId!} />
+            ) : (
+              <RuleKnowledge packId={knowledgeOf.packId!} ruleId={knowledgeOf.ruleId!} />
+            ))}
+        </div>
       )}
       {info.where && <div className="issue-popover-where">{info.where}</div>}
       {action && !canAct && (
@@ -148,6 +190,17 @@ export function IssuePopover({
     </div>,
     document.body,
   );
+}
+
+function PopoverAlertKnowledge({ alertId }: { alertId: string }) {
+  const q = useQuery({
+    queryKey: ["alert-knowledge", alertId],
+    queryFn: () => api.getAlertKnowledge(alertId),
+    staleTime: 5 * 60_000,
+  });
+  if (q.isLoading) return <p className="muted">Loading…</p>;
+  if (q.error) return <ErrorText error={q.error} />;
+  return <KnowledgeBox markdown={q.data!.knowledge} />;
 }
 
 function IssueActionDialog({ action, onClose }: { action: IssueAction; onClose: () => void }) {

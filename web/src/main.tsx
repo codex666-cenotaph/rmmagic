@@ -32,7 +32,9 @@ import { TokensPage } from "./pages/TokensPage";
 import { AuditPage } from "./pages/AuditPage";
 import { ReportsPage } from "./pages/ReportsPage";
 import { AlertsPage } from "./pages/AlertsPage";
-import { PoliciesPage } from "./pages/PoliciesPage";
+import { PacksPage } from "./pages/PacksPage";
+import { PackDetailPage } from "./pages/PackDetailPage";
+import { PackAssignmentEditPage } from "./pages/PackAssignmentEditPage";
 import { HardwarePage } from "./pages/HardwarePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { VersionPage } from "./pages/VersionPage";
@@ -103,7 +105,12 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/audit" element={<AuditPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/alerts" element={<AlertsPage />} />
-              <Route path="/policies" element={<PoliciesPage />} />
+              <Route path="/packs" element={<PacksPage />} />
+              <Route path="/packs/assignments/new" element={<PackAssignmentEditPage />} />
+              <Route path="/packs/assignments/:id" element={<PackAssignmentEditPage />} />
+              <Route path="/packs/:packId" element={<PackDetailPage />} />
+              {/* Monitoring policies became pack assignments (docs/PACKS.md). */}
+              <Route path="/policies" element={<Navigate to="/packs" replace />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/version" element={<VersionPage />} />
               {/* CloudManager app (top-bar tab) */}

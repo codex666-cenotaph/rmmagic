@@ -5,7 +5,7 @@ import { getVersion, logout } from "./api/client";
 import { useAuth } from "./auth";
 import { useTheme } from "./theme";
 import { Assistant, AssistantAsk } from "./components/Assistant";
-import { buildIssuePrompt, isIssueTag, ISSUE_SELECTOR, markIssueTags } from "./components/askAI";
+import { AskAIContext, buildIssuePrompt, isIssueTag, ISSUE_SELECTOR, markIssueTags } from "./components/askAI";
 import { IssuePopover } from "./components/IssuePopover";
 import { watchTableLabels } from "./components/responsiveTables";
 import {
@@ -26,7 +26,7 @@ import {
   HealthIcon,
   JobsIcon,
   PatchIcon,
-  PoliciesIcon,
+  PacksIcon,
   ReportIcon,
   RmmIcon,
   RocketIcon,
@@ -121,7 +121,7 @@ const NAV: NavGroup[] = [
     items: [
       { to: "/alerts", label: "Alerts", icon: AlertsIcon, perm: "alerts.read" },
       { to: "/health-checks", label: "Health Checks", icon: HealthIcon, perm: "scripts.read" },
-      { to: "/policies", label: "Policies", icon: PoliciesIcon, perm: "policies.read" },
+      { to: "/packs", label: "Monitoring Packs", icon: PacksIcon, perm: "policies.read" },
     ],
   },
   {
@@ -356,9 +356,12 @@ export function AppShell() {
   // IssuePopover). Capture phase, so a tag inside a link or a clickable
   // row opens the popup instead of navigating.
   const [issueEl, setIssueEl] = useState<HTMLElement | null>(null);
-  const askAboutIssue = (el: HTMLElement) => {
-    setAssistantAsk({ id: Date.now(), prompt: buildIssuePrompt(el) });
+  const askAssistant = (prompt: string) => {
+    setAssistantAsk({ id: Date.now(), prompt });
     setAssistantOpen(true);
+  };
+  const askAboutIssue = (el: HTMLElement) => {
+    askAssistant(buildIssuePrompt(el));
   };
   useEffect(() => {
     const ask = (el: HTMLElement) => setIssueEl((cur) => (cur === el ? null : el));
@@ -578,10 +581,16 @@ export function AppShell() {
         <div className="shell-main">
           <main className={`content${isDashboard ? " content-wide" : ""}`}>
             {current && <SectionTabs section={current.section} home={activeApp.home} />}
-            <Outlet />
+            <AskAIContext.Provider value={askAssistant}>
+              <Outlet />
+            </AskAIContext.Provider>
           </main>
         </div>
-        {issueEl && <IssuePopover el={issueEl} onClose={() => setIssueEl(null)} onAsk={askAboutIssue} />}
+        {issueEl && (
+          <AskAIContext.Provider value={askAssistant}>
+            <IssuePopover el={issueEl} onClose={() => setIssueEl(null)} onAsk={askAboutIssue} />
+          </AskAIContext.Provider>
+        )}
         {/* Docked to the right: the page makes room instead of being covered. */}
         <Assistant open={assistantOpen} onClose={() => setAssistantOpen(false)} ask={assistantAsk} />
       </div>

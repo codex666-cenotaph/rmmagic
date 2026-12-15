@@ -214,7 +214,7 @@ export async function buildServiceReportPDF(r: ServiceReport, s: ReportSummary, 
   });
 
   // ---- alerts ----
-  y = pdfSection(doc, y, "Monitoring and alerts", "Alerts raised by monitoring policies in the period, and what they were about.");
+  y = pdfSection(doc, y, "Monitoring and alerts", "Alerts raised by monitoring packs in the period, and what they were about.");
   y = ensureSpace(doc, y, 180);
   const typesEnd = pdfBarRows(doc, h.left, y, h.w, "Alerts by type", s.alertsByType, (v) => nf.format(v));
   const noisyEnd = pdfBarRows(doc, h.right, y, h.w, "Devices with the most alerts", s.noisyDevices.map((d) => ({ ...d, color: C.brand })), (v) => nf.format(v));
