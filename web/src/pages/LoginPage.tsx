@@ -61,16 +61,6 @@ export function LoginPage() {
           </span>
           rmmagic
         </div>
-        <div className="login-pitch">
-          <h2>Every endpoint, one calm console.</h2>
-          <p>Monitor, patch and automate your customers' fleets — with alerts that only fire when they matter.</p>
-          <ul className="login-points">
-            <li>Live health across every customer and site</li>
-            <li>Scripts, schedules and app deployment</li>
-            <li>Signed agent updates with staged rollouts</li>
-          </ul>
-        </div>
-        <div className="login-foot">Remote monitoring &amp; management</div>
       </aside>
       <section className="login-panel">
         <div className="login-wrap">

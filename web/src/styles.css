@@ -4101,56 +4101,6 @@ button.tab.active::after {
   font-weight: 600;
 }
 
-.login-pitch {
-  max-width: 440px;
-}
-
-.login-pitch h2 {
-  margin: 0 0 14px;
-  font-size: 34px;
-  line-height: 1.12;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-}
-
-.login-pitch p {
-  margin: 0 0 24px;
-  font-size: 15px;
-  color: #a3acba;
-}
-
-.login-points {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 10px;
-}
-
-.login-points li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  color: #cfd5de;
-}
-
-.login-points li::before {
-  content: "";
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  border-radius: 6px;
-  background: rgba(249, 115, 22, 0.16)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23fb9352' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
-    center no-repeat;
-}
-
-.login-foot {
-  font-size: 12px;
-  color: #6b7686;
-}
-
 .login-panel {
   display: flex;
   align-items: center;
