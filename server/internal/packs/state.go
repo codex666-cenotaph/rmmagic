@@ -9,10 +9,10 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/shared/hardware"
 )
 
-// DeviceState is everything Evaluate needs about one device. It is the
-// alerts.DeviceState the worker builds today plus what packs add (OS,
-// agent-side detection results, script monitor results), so the worker's
-// evalState ports over unchanged.
+// DeviceState is everything Evaluate needs about one device: what the
+// policy evaluator used (the former alerts.DeviceState) plus what packs
+// add (OS, agent-side detection results, script monitor results). The
+// worker's evalState builds it.
 //
 // Freshness is decided by the worker, as before: stats fields only count
 // when HasRecentStats is true, Services only when ServicesFresh is true,

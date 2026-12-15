@@ -294,10 +294,10 @@ func TestHardwareIntegration(t *testing.T) {
 		t.Fatalf("foreign collector accepted: %v", got)
 	}
 
-	alpha.post(t, "/api/v1/policies", obj{"name": "bad", "scope_type": "tenant", "enabled": true,
-		"rules": obj{"hardware": obj{"kinds": []string{"gpu"}}}, "channel_ids": []string{}}, 400)
-	alpha.post(t, "/api/v1/policies", obj{"name": "Hardware", "scope_type": "tenant", "enabled": true,
-		"rules": obj{"hardware": obj{}}, "channel_ids": []string{}}, 201)
+	alpha.post(t, "/api/v1/pack-assignments", obj{"name": "bad", "pack_id": "core.hardware", "scope_type": "tenant",
+		"overrides": obj{"health": obj{"params": obj{"kinds": []string{"gpu"}}}}}, 400)
+	alpha.post(t, "/api/v1/pack-assignments", obj{"name": "Hardware", "pack_id": "core.hardware", "scope_type": "tenant",
+		"enabled": true, "channel_ids": []string{}}, 201)
 	wk := worker.New(appStore, quiet, nil)
 	firing := func() []string {
 		t.Helper()
@@ -306,7 +306,7 @@ func TestHardwareIntegration(t *testing.T) {
 		list, _ := alpha.get(t, "/api/v1/alerts?status=firing&device_id="+dl380, 200)["alerts"].([]any)
 		for _, a := range list {
 			am := a.(obj)
-			if am["rule_type"] != "hardware" {
+			if am["rule_type"] != "pack" || am["pack_id"] != "core.hardware" {
 				t.Fatalf("unexpected alert %v", am)
 			}
 			msgs = append(msgs, am["severity"].(string)+": "+am["message"].(string))

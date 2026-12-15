@@ -197,7 +197,7 @@ func vipDedupKey(clusterID uuid.UUID, kind string) string {
 }
 
 // openVIPAlert opens a monitor alert unless it is already firing, and
-// sends it to every notification channel (it has no policy to pick them).
+// sends it to every notification channel (no pack assignment picks them).
 func openVIPAlert(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, key, severity, msg string,
 	details map[string]any) error {
 	chans, err := store.ListChannels(ctx, tx)
@@ -209,7 +209,9 @@ func openVIPAlert(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, 
 		ids = append(ids, c.ID)
 	}
 	raw, _ := json.Marshal(details)
-	id, inserted, err := store.OpenAlert(ctx, tx, tenantID, deviceID, nil, RuleCloudVIP, key, severity, msg, raw, ids)
+	id, inserted, err := store.OpenAlert(ctx, tx, tenantID, deviceID, store.NewAlert{
+		RuleType: RuleCloudVIP, DedupKey: key, Severity: severity, Message: msg, Details: raw, ChannelIDs: ids,
+	})
 	if err != nil || !inserted {
 		return err
 	}

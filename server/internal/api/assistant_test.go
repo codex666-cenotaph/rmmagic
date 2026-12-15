@@ -33,6 +33,15 @@ func TestAssistantToolBuildsPaths(t *testing.T) {
 		{"ack_alert", map[string]any{"alert_id": "33333333-3333-3333-3333-333333333333"},
 			"POST", "/api/v1/alerts/33333333-3333-3333-3333-333333333333/ack"},
 		{"list_alerts", map[string]any{"status": "firing"}, "GET", "/api/v1/alerts?status=firing"},
+		{"list_packs", nil, "GET", "/api/v1/packs"},
+		{"list_pack_assignments", map[string]any{"pack_id": "core.disk"}, "GET", "/api/v1/pack-assignments?pack_id=core.disk"},
+		{"get_effective_packs", map[string]any{"device_id": "11111111-1111-1111-1111-111111111111"},
+			"GET", "/api/v1/devices/11111111-1111-1111-1111-111111111111/effective-packs"},
+		{"get_alert_knowledge", map[string]any{"alert_id": "33333333-3333-3333-3333-333333333333"},
+			"GET", "/api/v1/alerts/33333333-3333-3333-3333-333333333333/knowledge"},
+		{"create_pack_assignment", map[string]any{"pack_id": "core.disk", "scope_type": "tenant"}, "POST", "/api/v1/pack-assignments"},
+		{"update_pack_assignment", map[string]any{"assignment_id": "44444444-4444-4444-4444-444444444444", "scope_type": "tenant"},
+			"PUT", "/api/v1/pack-assignments/44444444-4444-4444-4444-444444444444"},
 	}
 	for _, c := range cases {
 		tl := findTool(t, c.tool)
@@ -187,5 +196,32 @@ func TestAuditIPRejectsNonAddresses(t *testing.T) {
 		if got := auditIP(ctx); got != want {
 			t.Errorf("auditIP(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestAssistantPackAssignmentBody(t *testing.T) {
+	tl := findTool(t, "create_pack_assignment")
+	_, _, body, err := tl.build(map[string]any{
+		"pack_id": "core.disk", "scope_type": "tag", "scope_tag": "server", "unexpected": "dropped",
+		"overrides": map[string]any{"usage": map[string]any{"thresholds": map[string]any{"critical": 90}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["pack_id"] != "core.disk" || got["scope_tag"] != "server" || got["overrides"] == nil {
+		t.Fatalf("body %s", body)
+	}
+	if _, ok := got["unexpected"]; ok {
+		t.Fatalf("unknown argument passed through: %s", body)
+	}
+	if _, _, _, err := tl.build(map[string]any{"scope_type": "tenant"}); err == nil {
+		t.Fatal("missing pack_id must be an error")
+	}
+	if _, _, _, err := tl.build(map[string]any{"pack_id": "core.disk", "scope_type": "site", "scope_id": "x"}); err == nil {
+		t.Fatal("bad scope_id must be an error")
 	}
 }

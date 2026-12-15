@@ -20,6 +20,9 @@ type ReportAlert struct {
 	DeviceID   uuid.UUID
 	Hostname   string
 	RuleType   string
+	PackID     string // "" outside packs (cloud_vip)
+	RuleID     string
+	Instance   string
 	Severity   string
 	Message    string
 	Status     string
@@ -33,7 +36,8 @@ type ReportAlert struct {
 // fired before to and not resolved before from. Newest first, capped.
 func ReportAlerts(ctx context.Context, tx pgx.Tx, deviceIDs []uuid.UUID, from, to time.Time, limit int) ([]ReportAlert, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT a.id, a.device_id, d.hostname, a.rule_type, a.severity, a.message, a.status,
+		SELECT a.id, a.device_id, d.hostname, a.rule_type, coalesce(a.pack_id, ''), coalesce(a.rule_id, ''),
+		       a.instance, a.severity, a.message, a.status,
 		       a.fired_at, a.resolved_at, a.acked_at, COALESCE(u.email, '')
 		FROM alerts a
 		JOIN devices d ON d.id = a.device_id
@@ -49,7 +53,7 @@ func ReportAlerts(ctx context.Context, tx pgx.Tx, deviceIDs []uuid.UUID, from, t
 	out := []ReportAlert{}
 	for rows.Next() {
 		var a ReportAlert
-		if err := rows.Scan(&a.ID, &a.DeviceID, &a.Hostname, &a.RuleType, &a.Severity, &a.Message,
+		if err := rows.Scan(&a.ID, &a.DeviceID, &a.Hostname, &a.RuleType, &a.PackID, &a.RuleID, &a.Instance, &a.Severity, &a.Message,
 			&a.Status, &a.FiredAt, &a.ResolvedAt, &a.AckedAt, &a.AckedBy); err != nil {
 			return nil, err
 		}

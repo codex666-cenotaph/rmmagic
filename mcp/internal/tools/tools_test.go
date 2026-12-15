@@ -33,10 +33,79 @@ func TestRegisterAdvertisesToolsOverProtocol(t *testing.T) {
 		"rmm_list_devices", "rmm_dispatch_script", "rmm_get_job_output",
 		"rmm_list_alerts", "rmm_ack_alert", "rmm_set_device_tags",
 		"rmm_create_script", "rmm_update_script",
+		"rmm_list_packs", "rmm_get_pack", "rmm_get_pack_knowledge", "rmm_list_pack_assignments",
+		"rmm_get_pack_assignment", "rmm_create_pack_assignment", "rmm_update_pack_assignment",
+		"rmm_delete_pack_assignment", "rmm_get_effective_packs", "rmm_get_device_health", "rmm_get_alert_knowledge",
 	} {
 		if !strings.Contains(out.String(), `"`+want+`"`) {
 			t.Errorf("tools/list missing %s", want)
 		}
+	}
+}
+
+func TestPolicyToolsRemoved(t *testing.T) {
+	s := mcp.NewServer("rmmagic", "test")
+	Register(s, fixedClient("http://example.invalid"))
+	var out strings.Builder
+	if err := s.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"rmm_list_policies", "rmm_get_effective_policy"} {
+		if strings.Contains(out.String(), `"`+gone+`"`) {
+			t.Errorf("%s should be gone", gone)
+		}
+	}
+}
+
+func TestPackToolsCallEndpoints(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(b))
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	s := mcp.NewServer("rmmagic", "test")
+	Register(s, fixedClient(srv.URL))
+	call := func(name, args string) string {
+		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+		var out strings.Builder
+		if err := s.Serve(context.Background(), strings.NewReader(req+"\n"), &out); err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		return out.String()
+	}
+	const a = "11111111-1111-1111-1111-111111111111"
+	call("rmm_get_pack", `{"pack_id":"core.disk"}`)
+	call("rmm_get_pack_knowledge", `{"pack_id":"example.sqlserver"}`)
+	call("rmm_list_pack_assignments", `{"pack_id":"core.cpu"}`)
+	call("rmm_get_effective_packs", `{"device_id":"`+a+`"}`)
+	call("rmm_get_alert_knowledge", `{"alert_id":"`+a+`"}`)
+	call("rmm_create_pack_assignment", `{"pack_id":"core.disk","scope_type":"tag","scope_tag":"server","overrides":{"usage":{"thresholds":{"critical":90}}}}`)
+	call("rmm_delete_pack_assignment", `{"assignment_id":"`+a+`"}`)
+	want := []string{
+		"GET /api/v1/packs/core.disk ",
+		"GET /api/v1/packs/example.sqlserver/knowledge ",
+		"GET /api/v1/pack-assignments?pack_id=core.cpu ",
+		"GET /api/v1/devices/" + a + "/effective-packs ",
+		"GET /api/v1/alerts/" + a + "/knowledge ",
+		`POST /api/v1/pack-assignments {"overrides":{"usage":{"thresholds":{"critical":90}}},"pack_id":"core.disk","scope_tag":"server","scope_type":"tag"}`,
+		"DELETE /api/v1/pack-assignments/" + a + " ",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("calls %q", got)
+	}
+	for i := range want {
+		if strings.TrimSpace(got[i]) != strings.TrimSpace(want[i]) {
+			t.Errorf("call %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+	// A pack id that would change the path is refused before any request.
+	if out := call("rmm_get_pack", `{"pack_id":"../users"}`); !strings.Contains(out, "not a valid pack id") {
+		t.Errorf("bad pack id: %s", out)
+	}
+	if len(got) != len(want) {
+		t.Errorf("bad pack id reached the API: %q", got[len(want):])
 	}
 }
 

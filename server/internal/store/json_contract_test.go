@@ -27,14 +27,20 @@ func assertJSONKeys(t *testing.T, v any, keys ...string) {
 	}
 }
 
-func TestPolicyJSONContract(t *testing.T) {
-	assertJSONKeys(t, Policy{}, "id", "name", "scope_type", "scope_id",
-		"enabled", "rules", "channel_ids", "created_at", "updated_at")
+func TestPackAssignmentJSONContract(t *testing.T) {
+	assertJSONKeys(t, PackAssignment{}, "id", "name", "pack_id", "scope_type", "scope_id", "scope_tag",
+		"enabled", "overrides", "channel_ids", "created_at", "updated_at")
+}
+
+func TestFleetRuleStateJSONContract(t *testing.T) {
+	assertJSONKeys(t, FleetRuleState{}, "device_id", "hostname", "pack_id", "rule_id", "instance",
+		"state", "message", "value", "state_since")
 }
 
 func TestAlertJSONContract(t *testing.T) {
 	assertJSONKeys(t, Alert{}, "id", "device_id", "hostname", "site_id",
-		"customer_id", "policy_id", "rule_type", "dedup_key", "severity",
+		"customer_id", "assignment_id", "rule_type", "pack_id", "rule_id", "instance",
+		"pack_name", "rule_name", "dedup_key", "severity",
 		"message", "details", "channel_ids", "status", "fired_at",
 		"resolved_at", "acked_by", "acked_at")
 }

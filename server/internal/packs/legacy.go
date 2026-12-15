@@ -9,11 +9,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// Conversion of monitoring policies (alerts.Rules) to pack assignments.
-// It is the reference for the data migration in docs/PACKS.md (which does
-// the same in SQL) and is proven equivalent to the alerts package by
-// legacy_test.go: same conditions fire with the same severity, the same
-// alerts resolve, the same alerts close as "rule removed".
+// Conversion of monitoring policies (the former alerts.Rules) to pack
+// assignments. It is the reference for the data migration
+// (migrations/0049_monitoring_packs.up.sql, which does the same in SQL;
+// api/packs_migration_integration_test.go compares the two). Before the
+// alerts package was removed, a randomized test proved it equivalent to
+// the policy evaluator: same conditions fire with the same severity, the
+// same alerts resolve, the same alerts close as "rule removed". Remove
+// it together with the policies_legacy table.
 
 // LegacyRule is where a policy rule type went.
 type LegacyRule struct {

@@ -288,9 +288,28 @@ func ListDeviceHealth(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) ([]Dev
 	return out, nil
 }
 
-// DeviceHealthMap returns each device's overall health (the worst of its
-// checks, and why when one cause explains it). Devices with no checks are
-// absent from the map; callers treat absence as "unknown".
+// CombineHealth folds a device's pack health tree state (tree; "" when no
+// pack applies or the device was never evaluated) into the summary of
+// its script health checks: the worse of the two (docs/PACKS.md). The
+// pending-reboot reason survives only while the checks alone explain the
+// result, i.e. the tree is strictly better than the checks.
+func CombineHealth(checks HealthSummary, tree string) HealthSummary {
+	if tree == "" {
+		return checks
+	}
+	if checks.Status == "" || healthRank(tree) > healthRank(checks.Status) {
+		return HealthSummary{Status: tree}
+	}
+	if healthRank(tree) == healthRank(checks.Status) {
+		return HealthSummary{Status: checks.Status}
+	}
+	return checks
+}
+
+// DeviceHealthMap returns each device's overall health: the worst of its
+// script health checks and its pack health tree, and why when one cause
+// explains it. Devices with neither are absent from the map; callers
+// treat absence as "unknown".
 func DeviceHealthMap(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]HealthSummary, error) {
 	rows, err := tx.Query(ctx, `SELECT device_id, status, message FROM device_health`)
 	if err != nil {
@@ -309,9 +328,24 @@ func DeviceHealthMap(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]HealthSummar
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
 	out := make(map[uuid.UUID]HealthSummary, len(checks))
 	for id, cs := range checks {
 		out[id] = SummarizeHealth(cs)
 	}
-	return out, nil
+
+	trows, err := tx.Query(ctx, `SELECT device_id, state FROM device_pack_health WHERE state IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer trows.Close()
+	for trows.Next() {
+		var id uuid.UUID
+		var state string
+		if err := trows.Scan(&id, &state); err != nil {
+			return nil, err
+		}
+		out[id] = CombineHealth(out[id], state)
+	}
+	return out, trows.Err()
 }

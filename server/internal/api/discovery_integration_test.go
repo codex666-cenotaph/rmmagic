@@ -171,11 +171,11 @@ func TestDiscoveryIntegration(t *testing.T) {
 		t.Fatalf("beta sees %d software rows", n)
 	}
 
-	// --- alerts: a tenant-wide docker rule applies to discovered hosts ---
-	alpha.post(t, "/api/v1/policies", obj{"name": "bad", "scope_type": "tenant", "enabled": true,
-		"rules": obj{"docker": obj{"containers": []string{"["}}}, "channel_ids": []string{}}, 400)
-	alpha.post(t, "/api/v1/policies", obj{"name": "Containers", "scope_type": "tenant", "enabled": true,
-		"rules": obj{"docker": obj{"severity": "critical"}}, "channel_ids": []string{}}, 201)
+	// --- alerts: a tenant-wide Docker pack assignment applies to discovered hosts ---
+	alpha.post(t, "/api/v1/pack-assignments", obj{"name": "bad", "pack_id": "core.docker", "scope_type": "tenant",
+		"overrides": obj{"health": obj{"params": obj{"containers": []string{"["}}}}}, 400)
+	alpha.post(t, "/api/v1/pack-assignments", obj{"name": "Containers", "pack_id": "core.docker", "scope_type": "tenant",
+		"overrides": obj{"health": obj{"params": obj{"severity": "critical"}}}, "channel_ids": []string{}}, 201)
 
 	wk := worker.New(appStore, quiet, nil)
 	firing := func() []string {
@@ -185,7 +185,8 @@ func TestDiscoveryIntegration(t *testing.T) {
 		alertList, _ := alpha.get(t, "/api/v1/alerts?status=firing&device_id="+deviceID, 200)["alerts"].([]any)
 		for _, a := range alertList {
 			am := a.(obj)
-			if am["rule_type"] != "docker" || am["severity"] != "critical" {
+			if am["rule_type"] != "pack" || am["pack_id"] != "core.docker" || am["rule_id"] != "health" ||
+				am["pack_name"] != "Docker" || am["severity"] != "critical" {
 				t.Fatalf("unexpected alert %v", am)
 			}
 			msg := am["message"].(string)
@@ -249,9 +250,21 @@ func TestDiscoveryIntegration(t *testing.T) {
 	}
 	beta.post(t, "/api/v1/devices/"+deviceID+"/software/refresh", nil, 404)
 
-	// Effective policy view includes the new rule type.
-	eff := alpha.get(t, "/api/v1/devices/"+deviceID+"/effective-policy", 200)["rules"].(obj)
-	if _, ok := eff["docker"]; !ok {
-		t.Fatalf("effective policy: %v", eff)
+	// The effective view shows the Docker pack with its merged params and
+	// the last detection outcome (docker is installed again).
+	wk.Tick(ctx)
+	var dockerPack obj
+	for _, p := range alpha.get(t, "/api/v1/devices/"+deviceID+"/effective-packs", 200)["packs"].([]any) {
+		if p.(obj)["pack_id"] == "core.docker" {
+			dockerPack = p.(obj)
+		}
 	}
+	if dockerPack == nil || dockerPack["detection"] != "positive" {
+		t.Fatalf("effective packs: %v", dockerPack)
+	}
+	rule := dockerPack["rules"].([]any)[0].(obj)
+	if rule["rule_id"] != "health" || rule["params"].(obj)["severity"] != "critical" || rule["assignment_name"] != "Containers" {
+		t.Fatalf("effective docker rule: %v", rule)
+	}
+	beta.get(t, "/api/v1/devices/"+deviceID+"/effective-packs", 404)
 }

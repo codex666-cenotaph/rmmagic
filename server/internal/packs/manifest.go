@@ -262,6 +262,13 @@ func (m *Monitor) values() []ValueSpec {
 	return nil
 }
 
+// ValueSpecs returns the values the monitor produces (from the catalogue
+// for builtin/server monitors).
+func (m *Monitor) ValueSpecs() []ValueSpec { return m.values() }
+
+// InstanceLabel names the monitor's instances; "" when it reports none.
+func (m *Monitor) InstanceLabel() string { return m.instanceLabel() }
+
 // instanceLabel is non-empty when the monitor reports instances.
 func (m *Monitor) instanceLabel() string {
 	if m.Source == SourceScript {

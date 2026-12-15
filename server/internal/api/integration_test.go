@@ -292,8 +292,8 @@ func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tena
 				return "", err
 			}
 			deviceIDs = append(deviceIDs, devID)
-			err := tx.QueryRow(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, dedup_key, message, fired_at)
-				VALUES ($1, $2::uuid, 'offline', $2::uuid::text || ':offline', $3, $4) RETURNING id::text`,
+			err := tx.QueryRow(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, pack_id, rule_id, dedup_key, message, fired_at)
+				VALUES ($1, $2::uuid, 'pack', 'core.agent', 'offline', $2::uuid::text || ':core.agent/offline', $3, $4) RETURNING id::text`,
 				tenantID, devID, hostname+" is offline", time.Now().Add(-age)).Scan(&alertID)
 			return alertID, err
 		}
@@ -341,8 +341,16 @@ func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tena
 		t.Fatalf("scoped tech limit=1 should return its own alert, got %v", got)
 	}
 
-	tech.get(t, "/api/v1/alerts/"+ownAlert, 200)
+	if a := tech.get(t, "/api/v1/alerts/"+ownAlert, 200); a["pack_name"] != "Agent" || a["rule_name"] != "Device offline" ||
+		!strings.Contains(a["knowledge"].(string), "Device offline") {
+		t.Fatalf("alert names/knowledge: %v", a)
+	}
 	tech.get(t, "/api/v1/alerts/"+otherAlert, 404)
+	if k := tech.get(t, "/api/v1/alerts/"+ownAlert+"/knowledge", 200); k["pack_id"] != "core.agent" ||
+		k["rule_name"] != "Device offline" || k["pack_version"] != "1.0.0" || k["knowledge"] == "" {
+		t.Fatalf("alert knowledge: %v", k)
+	}
+	tech.get(t, "/api/v1/alerts/"+otherAlert+"/knowledge", 404)
 	tech.post(t, "/api/v1/alerts/"+otherAlert+"/ack", nil, 404)
 	if a := alpha.get(t, "/api/v1/alerts/"+otherAlert, 200); a["acked_at"] != nil {
 		t.Fatalf("out-of-scope ack must not mutate the alert: %v", a)
@@ -350,34 +358,91 @@ func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tena
 	tech.post(t, "/api/v1/alerts/"+ownAlert+"/ack", nil, 204)
 }
 
-// testPolicyJSONShape guards the wire contract of the policy endpoints: the
-// dashboard reads snake_case fields (policy.channel_ids/rules), and a
-// missing-JSON-tags regression on store.Policy crashes the Policies page.
+// testPolicyJSONShape guards the wire contract of the pack and pack
+// assignment endpoints (the dashboard reads snake_case fields; a
+// missing-JSON-tags regression is a white screen) and of channels.
 func testPolicyJSONShape(t *testing.T, alpha *client) {
-	created := alpha.post(t, "/api/v1/policies", obj{
-		"name": "CPU watch", "scope_type": "tenant", "enabled": true,
-		"rules": obj{"cpu_pct": obj{"threshold": 90}}, "channel_ids": []any{},
+	created := alpha.post(t, "/api/v1/pack-assignments", obj{
+		"name": "CPU watch", "pack_id": "core.cpu", "scope_type": "tenant", "enabled": true,
+		"overrides": obj{"usage": obj{"thresholds": obj{"critical": 95}}}, "channel_ids": []any{},
 	}, 201)
 	id := created["id"].(string)
 
 	var found map[string]any
-	for _, p := range alpha.get(t, "/api/v1/policies", 200)["policies"].([]any) {
+	for _, p := range alpha.get(t, "/api/v1/pack-assignments", 200)["assignments"].([]any) {
 		m := p.(map[string]any)
 		if m["id"] == id {
 			found = m
 		}
 	}
 	if found == nil {
-		t.Fatal("created policy not returned by list")
+		t.Fatal("created assignment not returned by list")
 	}
-	// snake_case keys must be present (PascalCase regression = white screen).
-	for _, key := range []string{"scope_type", "enabled", "rules", "channel_ids", "created_at"} {
+	for _, key := range []string{"id", "name", "pack_id", "pack_name", "scope_type", "scope_id", "scope_tag",
+		"enabled", "overrides", "channel_ids", "created_at", "updated_at"} {
 		if _, ok := found[key]; !ok {
-			t.Fatalf("policy JSON missing %q key (got keys %v)", key, keysOf(found))
+			t.Fatalf("assignment JSON missing %q key (got keys %v)", key, keysOf(found))
 		}
 	}
 	if _, ok := found["channel_ids"].([]any); !ok {
 		t.Fatalf("channel_ids must serialize as an array, got %T", found["channel_ids"])
+	}
+	if found["pack_name"] != "CPU" {
+		t.Fatalf("pack_name: %v", found["pack_name"])
+	}
+	alpha.req(t, "DELETE", "/api/v1/pack-assignments/"+id, nil, 204)
+
+	packList := alpha.get(t, "/api/v1/packs", 200)["packs"].([]any)
+	if len(packList) != 8 || packList[0].(map[string]any)["id"] != "core.agent" {
+		t.Fatalf("built-in packs in tree order expected, got %d", len(packList))
+	}
+	disk := alpha.get(t, "/api/v1/packs/core.disk", 200)
+	pk := disk["pack"].(map[string]any)
+	for _, key := range []string{"id", "name", "version", "kind", "parent", "description", "vendor", "source",
+		"digest", "has_scripts", "approval", "approved_by", "approved_at", "imported_at", "assignment_count",
+		"detection", "monitors", "rules", "reports"} {
+		if _, ok := pk[key]; !ok {
+			t.Fatalf("pack JSON missing %q key (got keys %v)", key, keysOf(pk))
+		}
+	}
+	if pk["source"] != "builtin" || pk["approval"] != "not_required" || disk["manifest"].(map[string]any)["id"] != "core.disk" {
+		t.Fatalf("pack: %v", pk)
+	}
+	mon := pk["monitors"].([]any)[0].(map[string]any)
+	if mon["instances_label"] != "Mount" || len(mon["values"].([]any)) != 3 {
+		t.Fatalf("disk monitor: %v", mon)
+	}
+	rule := pk["rules"].([]any)[0].(map[string]any)
+	for _, key := range []string{"id", "name", "kind", "monitor", "enabled", "value", "operator", "warning",
+		"critical", "min", "max", "params", "has_knowledge"} {
+		if _, ok := rule[key]; !ok {
+			t.Fatalf("pack rule JSON missing %q key (got keys %v)", key, keysOf(rule))
+		}
+	}
+	know := alpha.get(t, "/api/v1/packs/core.disk/knowledge", 200)
+	if know["pack_name"] != "Disks" || len(know["rules"].([]any)) != 1 {
+		t.Fatalf("knowledge: %v", know)
+	}
+	if n := len(alpha.get(t, "/api/v1/packs/core.disk/reports", 200)["reports"].([]any)); n != 0 {
+		t.Fatalf("reports: %d", n)
+	}
+	alpha.get(t, "/api/v1/packs/core.nope", 404)
+	alpha.get(t, "/api/v1/policies", 404)
+
+	// Export: the manifest as a download, valid for import.
+	req, _ := http.NewRequest("GET", alpha.base+"/api/v1/packs/core.disk/export", nil)
+	resp, err := alpha.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Disposition") != `attachment; filename="core.disk-1.0.0.json"` {
+		t.Fatalf("export: %d %v", resp.StatusCode, resp.Header)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(body, &manifest); err != nil || manifest["format_version"] != float64(1) {
+		t.Fatalf("export body: %s", body)
 	}
 
 	// Notification channels: same snake_case contract; the sealed secret

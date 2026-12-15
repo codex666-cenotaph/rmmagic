@@ -52,6 +52,22 @@ func (a args) uuid(key string) (string, error) {
 	return s, nil
 }
 
+// packIDPattern is the pack id syntax (docs/PACKS.md); checked so an id
+// cannot change the request path.
+var packIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$`)
+
+// packID returns the value at key validated as a pack id (core.disk).
+func (a args) packID(key string) (string, error) {
+	s, ok := a[key].(string)
+	if !ok || s == "" {
+		return "", fmt.Errorf("%s is required", key)
+	}
+	if len(s) > 64 || !packIDPattern.MatchString(s) {
+		return "", fmt.Errorf("%s is not a valid pack id: %q", key, s)
+	}
+	return s, nil
+}
+
 // stringSlice returns the value at key as a []string, accepting a JSON
 // array of strings.
 func (a args) stringSlice(key string) ([]string, error) {

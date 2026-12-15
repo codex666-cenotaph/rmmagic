@@ -112,6 +112,9 @@ type reportAlertJSON struct {
 	DeviceID   uuid.UUID  `json:"device_id"`
 	Hostname   string     `json:"hostname"`
 	RuleType   string     `json:"rule_type"`
+	PackID     *string    `json:"pack_id"` // null outside packs (cloud_vip)
+	RuleID     *string    `json:"rule_id"`
+	Instance   string     `json:"instance"`
 	Severity   string     `json:"severity"`
 	Message    string     `json:"message"`
 	Status     string     `json:"status"`
@@ -444,6 +447,7 @@ func (s *Server) handleServiceReport(w http.ResponseWriter, r *http.Request) {
 			}
 			out.Alerts = append(out.Alerts, reportAlertJSON{
 				ID: a.ID, DeviceID: a.DeviceID, Hostname: a.Hostname, RuleType: a.RuleType,
+				PackID: optStr(a.PackID), RuleID: optStr(a.RuleID), Instance: a.Instance,
 				Severity: a.Severity, Message: a.Message, Status: a.Status, FiredAt: a.FiredAt,
 				ResolvedAt: a.ResolvedAt, AckedAt: a.AckedAt, AckedBy: a.AckedBy, DurationS: dur,
 			})
@@ -656,4 +660,12 @@ func specPackages(spec json.RawMessage) string {
 		return s.Winget.ID
 	}
 	return strings.Join(names, ", ")
+}
+
+// optStr is nil for "".
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

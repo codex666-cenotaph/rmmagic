@@ -51,7 +51,17 @@ type Result struct {
 	Evaluated []string
 	Rules     []RuleResult
 	Tree      Node
+	// Detections holds the detection outcome of every effective pack:
+	// DetectPositive, DetectNegative or DetectUnknown.
+	Detections map[string]string
 }
+
+// Detection outcomes as stored and served (Result.Detections).
+const (
+	DetectPositive = "positive"
+	DetectNegative = "negative"
+	DetectUnknown  = "unknown"
+)
 
 // DedupKey identifies one alert condition:
 // <device>:<pack id>/<rule id>[:<condition>]. The condition is the
@@ -93,19 +103,22 @@ const (
 // tree (no evidence it is there). Positive -> its rules run; a rule
 // without current data is unknown and not evaluated.
 func Evaluate(now time.Time, eff Effective, st DeviceState) Result {
-	var res Result
+	res := Result{Detections: map[string]string{}}
 	var nodes []*Node
 	for i := range eff.Packs {
 		ep := &eff.Packs[i]
 		switch detect(ep.Pack, st) {
 		case detectNegative:
+			res.Detections[ep.Pack.ID] = DetectNegative
 			for _, er := range ep.Rules {
 				res.Evaluated = append(res.Evaluated, RuleKey(ep.Pack.ID, er.Rule.ID))
 			}
 			continue
 		case detectUnknown:
+			res.Detections[ep.Pack.ID] = DetectUnknown
 			continue
 		}
+		res.Detections[ep.Pack.ID] = DetectPositive
 		node := &Node{ID: ep.Pack.ID, Kind: NodePack, PackID: ep.Pack.ID, Name: ep.Pack.Name, AssignmentID: &ep.AssignmentID}
 		instances := map[string]*Node{}
 		instanceNode := func(name, label string) *Node {

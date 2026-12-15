@@ -13,15 +13,16 @@ import (
 )
 
 // tenantWidePrefixes are the API paths of resources that belong to the
-// whole tenant rather than to a customer or site: scripts, alert policies
-// and notification channels, the app catalog and its rules, settings,
+// whole tenant rather than to a customer or site: scripts, monitoring
+// packs and their assignments, notification channels, the app catalog and its rules, settings,
 // the agent release catalog and rollouts, OS update policies, and the
 // tenant-wide CloudManager configuration. A change to one of them reaches
 // every customer's devices, so a role held only at a customer or site must
 // not be enough to make it.
 var tenantWidePrefixes = []string{
 	"/api/v1/scripts",
-	"/api/v1/policies",
+	"/api/v1/packs",
+	"/api/v1/pack-assignments",
 	"/api/v1/channels",
 	"/api/v1/app-packages",
 	"/api/v1/deployment-rules",

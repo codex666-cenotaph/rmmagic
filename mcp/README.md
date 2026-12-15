@@ -100,7 +100,8 @@ permissions; the rest require the matching management permission.
 | `rmm_get_device_inventory` | `GET /devices/{id}/inventory` | `devices.read` |
 | `rmm_get_device_software` | `GET /devices/{id}/software` | `devices.read` |
 | `rmm_list_software` | `GET /software` | `devices.read` |
-| `rmm_get_effective_policy` | `GET /devices/{id}/effective-policy` | `policies.read` |
+| `rmm_get_effective_packs` | `GET /devices/{id}/effective-packs` | `policies.read` |
+| `rmm_get_device_health` | `GET /devices/{id}/health` | `devices.read` |
 | `rmm_set_device_tags` | `PUT /devices/{id}/tags` | `devices.manage` |
 | `rmm_list_scripts` | `GET /scripts` | `scripts.read` |
 | `rmm_get_script` | `GET /scripts/{id}` | `scripts.read` |
@@ -111,9 +112,17 @@ permissions; the rest require the matching management permission.
 | `rmm_get_job` | `GET /jobs/{id}` | `scripts.read` |
 | `rmm_get_job_output` | `GET /jobs/{id}/output` | `scripts.read` |
 | `rmm_list_schedules` | `GET /schedules` | `scripts.read` |
-| `rmm_list_policies` | `GET /policies` | `policies.read` |
+| `rmm_list_packs` | `GET /packs` | `policies.read` |
+| `rmm_get_pack` | `GET /packs/{pack_id}` | `policies.read` |
+| `rmm_get_pack_knowledge` | `GET /packs/{pack_id}/knowledge` | `alerts.read` |
+| `rmm_list_pack_assignments` | `GET /pack-assignments` | `policies.read` |
+| `rmm_get_pack_assignment` | `GET /pack-assignments/{id}` | `policies.read` |
+| `rmm_create_pack_assignment` | `POST /pack-assignments` | `policies.manage` (tenant-wide) |
+| `rmm_update_pack_assignment` | `PUT /pack-assignments/{id}` | `policies.manage` (tenant-wide) |
+| `rmm_delete_pack_assignment` | `DELETE /pack-assignments/{id}` | `policies.manage` (tenant-wide) |
 | `rmm_list_alerts` | `GET /alerts` | `alerts.read` |
 | `rmm_get_alert` | `GET /alerts/{id}` | `alerts.read` |
+| `rmm_get_alert_knowledge` | `GET /alerts/{id}/knowledge` | `alerts.read` |
 | `rmm_ack_alert` | `POST /alerts/{id}/ack` | `alerts.manage` |
 | `rmm_list_audit` | `GET /audit` | `audit.read` |
 

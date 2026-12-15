@@ -10,8 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/codex666-cenotaph/rmmagic/server/internal/alerts"
-	"github.com/codex666-cenotaph/rmmagic/server/internal/cloud"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/packs"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -29,10 +28,11 @@ const (
 	deliveryBatch = 50
 )
 
-// evaluateAlerts runs one policy-evaluation pass for a tenant: resolve
-// inheritance per device, fire/resolve alerts, and enqueue
-// notifications — all in one transaction so alert state and its outbox
-// entries commit together.
+// evaluateAlerts runs one monitoring-pack pass for a tenant
+// (docs/PACKS.md, "Worker algorithm"): per device, merge the assignments
+// that apply, evaluate the effective packs, fire / escalate / resolve
+// alerts, and store the health tree and rule states — all in one
+// transaction so alert state and its outbox entries commit together.
 func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 	now := time.Now()
 	return w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
@@ -41,8 +41,18 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 		} else if n > 0 {
 			w.Log.Info("resolved alerts on decommissioned devices", "tenant_id", tenantID, "count", n)
 		}
+		if err := store.DeletePackStateForInactive(ctx, tx); err != nil {
+			return err
+		}
 
-		policies, err := store.ListPolicies(ctx, tx)
+		set, err := store.LoadPackSet(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for id, msg := range set.Invalid {
+			w.Log.Error("imported pack does not parse; skipping", "tenant_id", tenantID, "pack_id", id, "error", msg)
+		}
+		assignments, err := store.ListPackAssignments(ctx, tx, "")
 		if err != nil {
 			return err
 		}
@@ -50,132 +60,181 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		firingByDevice, err := store.ListFiringAlerts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		ruleStates, err := store.ListRuleStates(ctx, tx)
+		if err != nil {
+			return err
+		}
 
 		for _, dev := range devices {
-			eff := effectiveFor(w.Log, policies, dev)
-			state := evalState(now, dev)
-			findings, evaluated := alerts.Evaluate(now, eff, state)
-
-			firing, err := store.ListFiringAlertsForDevice(ctx, tx, dev.DeviceID)
-			if err != nil {
+			eff := packs.Merge(set.Usable, scopedAssignments(w.Log, assignments, dev))
+			res := packs.Evaluate(now, eff, evalState(now, dev))
+			if err := w.applyFindings(ctx, tx, tenantID, dev, eff, res, firingByDevice[dev.DeviceID]); err != nil {
 				return err
 			}
-			if len(findings) == 0 && len(firing) == 0 {
-				continue
-			}
-
-			firingKeys := map[string]bool{}
-			for _, a := range firing {
-				firingKeys[a.DedupKey] = true
-			}
-			openKeys := map[string]bool{}
-			for _, f := range findings {
-				openKeys[f.DedupKey] = true
-				if firingKeys[f.DedupKey] {
-					continue
-				}
-				details, _ := json.Marshal(f.Details)
-				policyID := f.PolicyID
-				alertID, inserted, err := store.OpenAlert(ctx, tx, tenantID, dev.DeviceID, &policyID,
-					f.RuleType, f.DedupKey, string(f.Severity), f.Message, details, f.ChannelIDs)
-				if err != nil {
-					return err
-				}
-				if inserted {
-					if err := store.EnqueueDeliveries(ctx, tx, tenantID, alertID, f.ChannelIDs, "fired"); err != nil {
-						return err
-					}
-					w.Log.Info("alert fired", "tenant_id", tenantID, "device_id", dev.DeviceID,
-						"rule", f.RuleType, "message", f.Message)
-				}
-			}
-
-			for _, a := range firing {
-				if openKeys[a.DedupKey] {
-					continue
-				}
-				// System monitors (the cluster floating IP) open and resolve
-				// their own alerts; no policy configures them.
-				if a.RuleType == cloud.RuleCloudVIP {
-					continue
-				}
-				switch {
-				case !ruleConfigured(eff, a.RuleType):
-					// The rule was removed; the condition can no longer be
-					// tracked, so close the alert without claiming it cleared.
-					if err := store.ResolveAlert(ctx, tx, a.ID); err != nil {
-						return err
-					}
-					w.Log.Info("alert resolved (rule removed)", "tenant_id", tenantID, "alert_id", a.ID)
-				case alerts.Resolvable(evaluated, a.RuleType, a.DedupKey):
-					if err := store.ResolveAlert(ctx, tx, a.ID); err != nil {
-						return err
-					}
-					if err := store.EnqueueDeliveries(ctx, tx, tenantID, a.ID, a.ChannelIDs, "resolved"); err != nil {
-						return err
-					}
-					w.Log.Info("alert resolved", "tenant_id", tenantID, "alert_id", a.ID, "rule", a.RuleType)
-				}
-				// Rule configured but not evaluated (stale data): leave open.
+			if err := storeDeviceHealth(ctx, tx, tenantID, dev.DeviceID, now, res, ruleStates[dev.DeviceID]); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
 }
 
-// effectiveFor filters the tenant's policies down to the device and
-// merges them. Policies with unparseable rules are skipped (they were
-// validated at write time; this guards old rows).
-func effectiveFor(log interface{ Error(string, ...any) }, policies []store.Policy, dev store.EvalDevice) alerts.Effective {
-	scope := store.PolicyDeviceScope{DeviceID: dev.DeviceID, SiteID: dev.SiteID, CustomerID: dev.CustomerID, Tags: dev.Tags}
-	var scoped []alerts.ScopedPolicy
-	for _, p := range policies {
-		if !p.Enabled || !p.AppliesTo(scope) {
-			continue
-		}
-		var rules alerts.Rules
-		if err := json.Unmarshal(p.Rules, &rules); err != nil {
-			log.Error("policy has invalid rules; skipping", "policy_id", p.ID, "error", err)
-			continue
-		}
-		scoped = append(scoped, alerts.ScopedPolicy{
-			ID:         p.ID,
-			ScopeRank:  alerts.ScopeRank(p.ScopeType),
-			Rules:      rules,
-			ChannelIDs: p.ChannelIDs,
-		})
+// applyFindings opens alerts for new findings, updates the severity of
+// open ones that changed level, and resolves open alerts whose condition
+// was assessed and no longer holds.
+func (w *Worker) applyFindings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, dev store.EvalDevice,
+	eff packs.Effective, res packs.Result, firing []store.FiringAlert) error {
+	firingByKey := map[string]store.FiringAlert{}
+	for _, a := range firing {
+		firingByKey[a.DedupKey] = a
 	}
-	return alerts.Merge(scoped)
+	open := map[string]bool{}
+	for _, f := range res.Findings {
+		if open[f.DedupKey] {
+			continue // one alert per condition
+		}
+		open[f.DedupKey] = true
+		details, _ := json.Marshal(f.Details)
+		if a, ok := firingByKey[f.DedupKey]; ok {
+			if a.Severity == string(f.Severity) {
+				continue
+			}
+			// A threshold rule moved between warning and critical: the
+			// alert stays the same condition, so it is updated in place
+			// and its channels hear about the change.
+			if err := store.UpdateAlertSeverity(ctx, tx, a.ID, string(f.Severity), f.Message, details); err != nil {
+				return err
+			}
+			if err := store.EnqueueDeliveries(ctx, tx, tenantID, a.ID, a.ChannelIDs, eventSeverityChanged); err != nil {
+				return err
+			}
+			w.Log.Info("alert severity changed", "tenant_id", tenantID, "alert_id", a.ID,
+				"from", a.Severity, "to", f.Severity, "message", f.Message)
+			continue
+		}
+		assignmentID := f.AssignmentID
+		alertID, inserted, err := store.OpenAlert(ctx, tx, tenantID, dev.DeviceID, store.NewAlert{
+			RuleType: store.RuleTypePack, PackID: f.PackID, RuleID: f.RuleID, Instance: f.Instance,
+			AssignmentID: &assignmentID, DedupKey: f.DedupKey, Severity: string(f.Severity),
+			Message: f.Message, Details: details, ChannelIDs: f.ChannelIDs,
+		})
+		if err != nil {
+			return err
+		}
+		if inserted {
+			if err := store.EnqueueDeliveries(ctx, tx, tenantID, alertID, f.ChannelIDs, eventFired); err != nil {
+				return err
+			}
+			w.Log.Info("alert fired", "tenant_id", tenantID, "device_id", dev.DeviceID,
+				"rule", packs.RuleKey(f.PackID, f.RuleID), "message", f.Message)
+		}
+	}
+
+	for _, a := range firing {
+		if open[a.DedupKey] {
+			continue
+		}
+		// System monitors (the cluster floating IP) open and resolve
+		// their own alerts; no pack configures them.
+		if a.RuleType != store.RuleTypePack {
+			continue
+		}
+		switch {
+		case !eff.Configured(a.PackID, a.RuleID):
+			// The pack was unassigned, the rule disabled or the pack
+			// deleted: the condition can no longer be tracked, so close
+			// the alert without claiming it cleared.
+			if err := store.ResolveAlert(ctx, tx, a.ID); err != nil {
+				return err
+			}
+			w.Log.Info("alert resolved (rule removed)", "tenant_id", tenantID, "alert_id", a.ID)
+		case packs.Resolvable(res.Evaluated, a.PackID, a.RuleID, a.DedupKey):
+			if err := store.ResolveAlert(ctx, tx, a.ID); err != nil {
+				return err
+			}
+			if err := store.EnqueueDeliveries(ctx, tx, tenantID, a.ID, a.ChannelIDs, eventResolved); err != nil {
+				return err
+			}
+			w.Log.Info("alert resolved", "tenant_id", tenantID, "alert_id", a.ID,
+				"rule", packs.RuleKey(a.PackID, a.RuleID))
+		}
+		// Rule configured but not assessed (stale data): leave open.
+	}
+	return nil
 }
 
-func ruleConfigured(eff alerts.Effective, ruleType string) bool {
-	switch ruleType {
-	case alerts.RuleCPUPct:
-		return eff.CPUPct != nil
-	case alerts.RuleMemPct:
-		return eff.MemPct != nil
-	case alerts.RuleDiskPct:
-		return eff.DiskPct != nil
-	case alerts.RuleOffline:
-		return eff.Offline != nil
-	case alerts.RuleServiceDown:
-		return eff.ServiceDown != nil
-	case alerts.RuleDocker:
-		return eff.Docker != nil
-	case alerts.RuleKubernetes:
-		return eff.Kubernetes != nil
-	case alerts.RuleHardware:
-		return eff.Hardware != nil
+// storeDeviceHealth writes the device's health tree (every pass, so
+// evaluated_at is current) and syncs its rule states.
+func storeDeviceHealth(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, now time.Time,
+	res packs.Result, existing map[store.RuleStateKey]store.RuleState) error {
+	tree, err := json.Marshal(res.Tree)
+	if err != nil {
+		return err
 	}
-	return false
+	detections, _ := json.Marshal(res.Detections)
+	if err := store.UpsertDevicePackHealth(ctx, tx, tenantID, deviceID, string(res.Tree.State), tree, detections, now); err != nil {
+		return err
+	}
+	rows := make([]store.RuleState, 0, len(res.Rules))
+	for _, r := range res.Rules {
+		row := store.RuleState{PackID: r.PackID, RuleID: r.RuleID, Instance: r.Instance, State: string(r.State),
+			Message: r.Message, Evaluated: r.Evaluated}
+		if r.Value != nil {
+			row.Value, _ = json.Marshal(r.Value)
+		}
+		if r.AssignmentID != uuid.Nil {
+			id := r.AssignmentID
+			row.AssignmentID = &id
+		}
+		rows = append(rows, row)
+	}
+	return store.SyncDeviceRuleStates(ctx, tx, tenantID, deviceID, existing, rows)
 }
+
+// scopedAssignments keeps the enabled assignments whose scope covers the
+// device and decodes their overrides. Assignments whose overrides do not
+// decode are skipped (they were validated at write time; this guards old
+// rows).
+func scopedAssignments(log interface{ Error(string, ...any) }, all []store.PackAssignment, dev store.EvalDevice) []packs.ScopedAssignment {
+	scope := store.DeviceScope{DeviceID: dev.DeviceID, SiteID: dev.SiteID, CustomerID: dev.CustomerID, Tags: dev.Tags}
+	var out []packs.ScopedAssignment
+	for _, a := range all {
+		if !a.Enabled || !a.AppliesTo(scope) {
+			continue
+		}
+		var ov map[string]packs.Override
+		if len(a.Overrides) > 0 {
+			if err := json.Unmarshal(a.Overrides, &ov); err != nil {
+				log.Error("pack assignment has invalid overrides; skipping", "assignment_id", a.ID, "error", err)
+				continue
+			}
+		}
+		out = append(out, packs.ScopedAssignment{
+			ID: a.ID, PackID: a.PackID, ScopeRank: packs.ScopeRank(a.ScopeType),
+			Overrides: ov, ChannelIDs: a.ChannelIDs,
+		})
+	}
+	return out
+}
+
+// Notification delivery events.
+const (
+	eventFired           = "fired"
+	eventResolved        = "resolved"
+	eventSeverityChanged = "severity_changed"
+)
 
 // evalState converts the store row into the evaluator's input,
 // decoding the jsonb blobs.
-func evalState(now time.Time, dev store.EvalDevice) alerts.DeviceState {
-	st := alerts.DeviceState{
+func evalState(now time.Time, dev store.EvalDevice) packs.DeviceState {
+	st := packs.DeviceState{
 		DeviceID:       dev.DeviceID,
 		Hostname:       dev.Hostname,
+		OS:             dev.OS,
 		LastSeenAt:     dev.LastSeenAt,
 		HasRecentStats: dev.HasRecentStats,
 		AvgCPUPct:      dev.AvgCPUPct,
@@ -189,7 +248,7 @@ func evalState(now time.Time, dev store.EvalDevice) alerts.DeviceState {
 		}
 		if err := json.Unmarshal(dev.Disks, &disks); err == nil {
 			for _, d := range disks {
-				st.Disks = append(st.Disks, alerts.DiskUsage{Mount: d.Mount, Used: d.Used, Total: d.Total})
+				st.Disks = append(st.Disks, packs.DiskUsage{Mount: d.Mount, Used: d.Used, Total: d.Total})
 			}
 		}
 	}
@@ -211,12 +270,12 @@ func evalState(now time.Time, dev store.EvalDevice) alerts.DeviceState {
 // hardwareState decodes the device's BMC snapshot. Staleness is judged
 // by the evaluator (the rule sets the limit), so the age is passed on.
 // An undecodable document is treated as no component data.
-func hardwareState(dev store.EvalDevice) *alerts.HardwareState {
+func hardwareState(dev store.EvalDevice) *packs.HardwareState {
 	h := dev.Hardware
 	if h == nil {
 		return nil
 	}
-	st := &alerts.HardwareState{TargetName: h.TargetName, Error: h.Error, CollectedAt: h.CollectedAt}
+	st := &packs.HardwareState{TargetName: h.TargetName, Error: h.Error, CollectedAt: h.CollectedAt}
 	if h.Status == "error" && st.Error == "" {
 		st.Error = "poll failed"
 	}
@@ -229,8 +288,8 @@ func hardwareState(dev store.EvalDevice) *alerts.HardwareState {
 // softwareState converts discovery results and fresh monitor snapshots
 // into the evaluator's input. Undecodable or stale snapshots are left
 // nil, i.e. "not evaluated".
-func softwareState(now time.Time, dev store.EvalDevice) alerts.SoftwareState {
-	var sw alerts.SoftwareState
+func softwareState(now time.Time, dev store.EvalDevice) packs.SoftwareState {
+	var sw packs.SoftwareState
 	if dev.DiscoveryRanAt != nil {
 		sw.Evaluated, sw.Installed = map[string]bool{}, map[string]bool{}
 		for _, r := range dev.DiscoveryRules {
@@ -252,16 +311,16 @@ func softwareState(now time.Time, dev store.EvalDevice) alerts.SoftwareState {
 		}
 		return m, true
 	}
-	if m, ok := fresh(alerts.RuleDocker); ok {
-		var d alerts.DockerData
+	if m, ok := fresh("docker"); ok {
+		var d packs.DockerData
 		if len(m.Data) == 0 || json.Unmarshal(m.Data, &d) == nil {
-			sw.Docker = &alerts.MonitorState[alerts.DockerData]{Error: m.Error, Data: d}
+			sw.Docker = &packs.MonitorState[packs.DockerData]{Error: m.Error, Data: d}
 		}
 	}
-	if m, ok := fresh(alerts.RuleKubernetes); ok {
-		var d alerts.KubeData
+	if m, ok := fresh("kubernetes"); ok {
+		var d packs.KubeData
 		if len(m.Data) == 0 || json.Unmarshal(m.Data, &d) == nil {
-			sw.Kubernetes = &alerts.MonitorState[alerts.KubeData]{Error: m.Error, Data: d}
+			sw.Kubernetes = &packs.MonitorState[packs.KubeData]{Error: m.Error, Data: d}
 		}
 	}
 	return sw
@@ -287,11 +346,20 @@ func (w *Worker) deliverNotifications(ctx context.Context, tenantID uuid.UUID) e
 		if err != nil {
 			return err
 		}
+		var reg *packs.Registry
+		if len(claimed) > 0 {
+			set, err := store.LoadPackSet(ctx, tx)
+			if err != nil {
+				return err
+			}
+			reg = set.All
+		}
 		for _, d := range claimed {
 			a, err := store.GetAlert(ctx, tx, d.AlertID)
 			if err != nil {
 				return fmt.Errorf("load alert %s: %w", d.AlertID, err)
 			}
+			store.NameAlert(reg, &a)
 			ch, err := store.GetChannelWithSecret(ctx, tx, d.ChannelID)
 			if err != nil {
 				return fmt.Errorf("load channel %s: %w", d.ChannelID, err)
@@ -358,10 +426,34 @@ func (w *Worker) sendNotification(ctx context.Context, a store.Alert, ch store.N
 	return fmt.Errorf("unknown channel type %q", ch.Type)
 }
 
+// ruleLabel is the "Rule:" line of an email: "<pack name> / <rule name>",
+// falling back to ids, or the rule type outside packs.
+func ruleLabel(a store.Alert) string {
+	if a.PackID == nil {
+		return a.RuleType
+	}
+	pack, rule := *a.PackID, ""
+	if a.RuleID != nil {
+		rule = *a.RuleID
+	}
+	if a.PackName != nil {
+		pack = *a.PackName
+	}
+	if a.RuleName != nil {
+		rule = *a.RuleName
+	}
+	return pack + " / " + rule
+}
+
 func emailContent(a store.Alert, event string) (subject, body string) {
 	verb := "ALERT"
-	if event == "resolved" {
+	switch {
+	case event == eventResolved:
 		verb = "RESOLVED"
+	case event == eventSeverityChanged && a.Severity == "critical":
+		verb = "ESCALATED"
+	case event == eventSeverityChanged:
+		verb = "DE-ESCALATED"
 	}
 	subject = fmt.Sprintf("[rmmagic] %s: %s", verb, a.Message)
 
@@ -370,7 +462,10 @@ func emailContent(a store.Alert, event string) (subject, body string) {
 	fmt.Fprintf(&b, "Status:    %s\n", event)
 	fmt.Fprintf(&b, "Severity:  %s\n", a.Severity)
 	fmt.Fprintf(&b, "Device:    %s\n", a.Hostname)
-	fmt.Fprintf(&b, "Rule:      %s\n", a.RuleType)
+	fmt.Fprintf(&b, "Rule:      %s\n", ruleLabel(a))
+	if a.Instance != "" {
+		fmt.Fprintf(&b, "Instance:  %s\n", a.Instance)
+	}
 	fmt.Fprintf(&b, "Fired at:  %s\n", a.FiredAt.UTC().Format(time.RFC3339))
 	if a.ResolvedAt != nil {
 		fmt.Fprintf(&b, "Resolved:  %s\n", a.ResolvedAt.UTC().Format(time.RFC3339))
@@ -383,17 +478,22 @@ func webhookPayload(a store.Alert, event string) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"event": "alert." + event,
 		"alert": map[string]any{
-			"id":          a.ID,
-			"device_id":   a.DeviceID,
-			"hostname":    a.Hostname,
-			"policy_id":   a.PolicyID,
-			"rule_type":   a.RuleType,
-			"severity":    a.Severity,
-			"message":     a.Message,
-			"details":     a.Details,
-			"status":      a.Status,
-			"fired_at":    a.FiredAt,
-			"resolved_at": a.ResolvedAt,
+			"id":            a.ID,
+			"device_id":     a.DeviceID,
+			"hostname":      a.Hostname,
+			"assignment_id": a.AssignmentID,
+			"rule_type":     a.RuleType,
+			"pack_id":       a.PackID,
+			"rule_id":       a.RuleID,
+			"instance":      a.Instance,
+			"pack_name":     a.PackName,
+			"rule_name":     a.RuleName,
+			"severity":      a.Severity,
+			"message":       a.Message,
+			"details":       a.Details,
+			"status":        a.Status,
+			"fired_at":      a.FiredAt,
+			"resolved_at":   a.ResolvedAt,
 		},
 		"sent_at": time.Now().UTC(),
 	})

@@ -268,16 +268,26 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/software/packages", Perm: auth.PermDevicesRead, Handler: s.handleListPackages},
 		{Method: "GET", Pattern: "/api/v1/software/packages/devices", Perm: auth.PermDevicesRead, Handler: s.handleListPackageDevices},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/software/refresh", Perm: auth.PermDevicesManage, Handler: s.handleRefreshSoftware},
-		{Method: "GET", Pattern: "/api/v1/devices/{id}/effective-policy", Perm: auth.PermPoliciesRead, Handler: s.handleEffectivePolicy},
 
-		{Method: "GET", Pattern: "/api/v1/policies", Perm: auth.PermPoliciesRead, Handler: s.handleListPolicies},
-		{Method: "POST", Pattern: "/api/v1/policies", Perm: auth.PermPoliciesManage, Handler: s.handleCreatePolicy},
-		{Method: "GET", Pattern: "/api/v1/policies/{id}", Perm: auth.PermPoliciesRead, Handler: s.handleGetPolicy},
-		{Method: "PUT", Pattern: "/api/v1/policies/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdatePolicy},
-		{Method: "DELETE", Pattern: "/api/v1/policies/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeletePolicy},
+		// Monitoring packs (docs/PACKS.md): the catalogue (built-in and
+		// imported), assignments (the successor of policies), the per-device
+		// effective view and health tree, and the fleet's rule states.
+		{Method: "GET", Pattern: "/api/v1/packs", Perm: auth.PermPoliciesRead, Handler: s.handleListPacks},
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}", Perm: auth.PermPoliciesRead, Handler: s.handleGetPack},
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/export", Perm: auth.PermPoliciesRead, Handler: s.handleExportPack},
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/knowledge", Perm: auth.PermAlertsRead, Handler: s.handlePackKnowledge},
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports", Perm: auth.PermPoliciesRead, Handler: s.handlePackReports},
+		{Method: "GET", Pattern: "/api/v1/pack-assignments", Perm: auth.PermPoliciesRead, Handler: s.handleListPackAssignments},
+		{Method: "POST", Pattern: "/api/v1/pack-assignments", Perm: auth.PermPoliciesManage, Handler: s.handleCreatePackAssignment},
+		{Method: "GET", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesRead, Handler: s.handleGetPackAssignment},
+		{Method: "PUT", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdatePackAssignment},
+		{Method: "DELETE", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeletePackAssignment},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/effective-packs", Perm: auth.PermPoliciesRead, Handler: s.handleEffectivePacks},
+		{Method: "GET", Pattern: "/api/v1/health/rules", Perm: auth.PermDevicesRead, Handler: s.handleFleetRuleStates},
 
 		{Method: "GET", Pattern: "/api/v1/alerts", Perm: auth.PermAlertsRead, Handler: s.handleListAlerts},
 		{Method: "GET", Pattern: "/api/v1/alerts/{id}", Perm: auth.PermAlertsRead, Handler: s.handleGetAlert},
+		{Method: "GET", Pattern: "/api/v1/alerts/{id}/knowledge", Perm: auth.PermAlertsRead, Handler: s.handleAlertKnowledge},
 		{Method: "POST", Pattern: "/api/v1/alerts/{id}/ack", Perm: auth.PermAlertsManage, Handler: s.handleAckAlert},
 
 		{Method: "GET", Pattern: "/api/v1/channels", Perm: auth.PermPoliciesRead, Handler: s.handleListChannels},

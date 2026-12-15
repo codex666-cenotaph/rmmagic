@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"sort"
@@ -33,8 +34,9 @@ type deviceJSON struct {
 	Tags          []string  `json:"tags"`
 	UpdateChannel string    `json:"update_channel"`
 	Online        bool      `json:"online"`
-	// Health is the worst of the device's health checks: healthy /
-	// warning / critical, or "unknown" when no check has reported.
+	// Health is the worst of the device's script health checks and its
+	// monitoring pack tree: healthy / warning / critical, or "unknown"
+	// when neither has reported.
 	Health string `json:"health"`
 	// HealthReason, when set, is the one cause behind the health state:
 	// "pending_reboot" when the only warnings are pending reboots.
@@ -148,6 +150,7 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	var d store.Device
 	var checks []store.DeviceHealthCheck
+	var tree *store.DevicePackHealth
 	var sc string
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		var err error
@@ -158,6 +161,9 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		if checks, err = store.ListDeviceHealth(ctx, tx, id); err != nil {
 			return err
 		}
+		if tree, err = devicePackHealth(ctx, tx, id); err != nil {
+			return err
+		}
 		sc, err = store.ScreenConnectState(ctx, tx, id)
 		return err
 	})
@@ -165,13 +171,36 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	out := toDeviceJSON(d, store.SummarizeHealth(checks))
+	out := toDeviceJSON(d, store.CombineHealth(store.SummarizeHealth(checks), treeState(tree)))
 	out.ScreenConnect = sc
 	writeJSON(w, http.StatusOK, out)
 }
 
+// devicePackHealth returns the device's stored pack health, nil before
+// its first evaluation.
+func devicePackHealth(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) (*store.DevicePackHealth, error) {
+	h, err := store.GetDevicePackHealth(ctx, tx, deviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &h, nil
+}
+
+// treeState is the state of a stored tree, "" when there is none or no
+// pack applies.
+func treeState(h *store.DevicePackHealth) string {
+	if h == nil || h.State == nil {
+		return ""
+	}
+	return *h.State
+}
+
 // handleDeviceHealth returns the latest result of every health check that
-// has run on the device.
+// has run on the device and its monitoring pack health tree; health is
+// the worst of both (docs/PACKS.md).
 func (s *Server) handleDeviceHealth(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p, _ := auth.PrincipalFrom(ctx)
@@ -180,6 +209,7 @@ func (s *Server) handleDeviceHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	checks := []store.DeviceHealthCheck{}
+	var tree *store.DevicePackHealth
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
 		if _, err := getAuthorizedDevice(r, tx, auth.PermDevicesRead, id); err != nil {
 			return err
@@ -191,21 +221,31 @@ func (s *Server) handleDeviceHealth(w http.ResponseWriter, r *http.Request) {
 		if c != nil {
 			checks = c
 		}
-		return nil
+		tree, err = devicePackHealth(ctx, tx, id)
+		return err
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	h := store.SummarizeHealth(checks)
+	h := store.CombineHealth(store.SummarizeHealth(checks), treeState(tree))
 	if h.Status == "" {
 		h.Status = store.HealthUnknown
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"health":        h.Status,
 		"health_reason": h.Reason,
 		"checks":        checks,
-	})
+		"tree":          nil,
+		"tree_state":    nil,
+		"evaluated_at":  nil,
+	}
+	if tree != nil {
+		out["tree"] = tree.Tree
+		out["tree_state"] = tree.State
+		out["evaluated_at"] = tree.EvaluatedAt
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleDeviceStats(w http.ResponseWriter, r *http.Request) {

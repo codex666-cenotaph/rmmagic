@@ -15,29 +15,38 @@ import (
 // snake_case shape the dashboard expects (docs/API.md). Without them the
 // default PascalCase field names ship and the Alerts page reads undefined
 // fields — the same class of crash the Policies page hit.
+//
+// RuleType is "pack" for monitoring pack rules (PackID/RuleID set) or
+// "cloud_vip" for the cluster floating IP monitor. PackName and RuleName
+// are not stored: the API fills them from the tenant's pack registry.
 type Alert struct {
-	ID         uuid.UUID       `json:"id"`
-	DeviceID   uuid.UUID       `json:"device_id"`
-	Hostname   string          `json:"hostname"`
-	SiteID     uuid.UUID       `json:"site_id"`
-	CustomerID uuid.UUID       `json:"customer_id"`
-	PolicyID   *uuid.UUID      `json:"policy_id"`
-	RuleType   string          `json:"rule_type"`
-	DedupKey   string          `json:"dedup_key"`
-	Severity   string          `json:"severity"`
-	Message    string          `json:"message"`
-	Details    json.RawMessage `json:"details"`
-	ChannelIDs []uuid.UUID     `json:"channel_ids"`
-	Status     string          `json:"status"`
-	FiredAt    time.Time       `json:"fired_at"`
-	ResolvedAt *time.Time      `json:"resolved_at"`
-	AckedBy    *uuid.UUID      `json:"acked_by"`
-	AckedAt    *time.Time      `json:"acked_at"`
+	ID           uuid.UUID       `json:"id"`
+	DeviceID     uuid.UUID       `json:"device_id"`
+	Hostname     string          `json:"hostname"`
+	SiteID       uuid.UUID       `json:"site_id"`
+	CustomerID   uuid.UUID       `json:"customer_id"`
+	AssignmentID *uuid.UUID      `json:"assignment_id"`
+	RuleType     string          `json:"rule_type"`
+	PackID       *string         `json:"pack_id"`
+	RuleID       *string         `json:"rule_id"`
+	Instance     string          `json:"instance"`
+	PackName     *string         `json:"pack_name"`
+	RuleName     *string         `json:"rule_name"`
+	DedupKey     string          `json:"dedup_key"`
+	Severity     string          `json:"severity"`
+	Message      string          `json:"message"`
+	Details      json.RawMessage `json:"details"`
+	ChannelIDs   []uuid.UUID     `json:"channel_ids"`
+	Status       string          `json:"status"`
+	FiredAt      time.Time       `json:"fired_at"`
+	ResolvedAt   *time.Time      `json:"resolved_at"`
+	AckedBy      *uuid.UUID      `json:"acked_by"`
+	AckedAt      *time.Time      `json:"acked_at"`
 }
 
 const alertSelect = `
 	SELECT a.id, a.device_id, d.hostname, d.site_id, s.customer_id,
-	       a.policy_id, a.rule_type, a.dedup_key, a.severity, a.message, a.details,
+	       a.assignment_id, a.rule_type, a.pack_id, a.rule_id, a.instance, a.dedup_key, a.severity, a.message, a.details,
 	       a.channel_ids, a.status, a.fired_at, a.resolved_at, a.acked_by, a.acked_at
 	FROM alerts a
 	JOIN devices d ON d.id = a.device_id
@@ -46,7 +55,7 @@ const alertSelect = `
 func scanAlert(row pgx.Row) (Alert, error) {
 	var a Alert
 	err := row.Scan(&a.ID, &a.DeviceID, &a.Hostname, &a.SiteID, &a.CustomerID,
-		&a.PolicyID, &a.RuleType, &a.DedupKey, &a.Severity, &a.Message, &a.Details,
+		&a.AssignmentID, &a.RuleType, &a.PackID, &a.RuleID, &a.Instance, &a.DedupKey, &a.Severity, &a.Message, &a.Details,
 		&a.ChannelIDs, &a.Status, &a.FiredAt, &a.ResolvedAt, &a.AckedBy, &a.AckedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
@@ -119,26 +128,35 @@ func GetAlert(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Alert, error) {
 	return scanAlert(tx.QueryRow(ctx, alertSelect+" WHERE a.id = $1", id))
 }
 
+// Alert rule types: monitoring pack rules, and the cluster floating IP
+// monitor (a system alert outside packs).
+const (
+	RuleTypePack     = "pack"
+	RuleTypeCloudVIP = "cloud_vip"
+)
+
 // FiringAlert is the minimal view the evaluator needs of an open alert.
+// PackID and RuleID are empty for alerts outside packs (cloud_vip).
 type FiringAlert struct {
 	ID         uuid.UUID
 	RuleType   string
+	PackID     string
+	RuleID     string
 	DedupKey   string
+	Severity   string
 	ChannelIDs []uuid.UUID
 }
 
-func ListFiringAlertsForDevice(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) ([]FiringAlert, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT id, rule_type, dedup_key, channel_ids
-		FROM alerts WHERE device_id = $1 AND status = 'firing'`, deviceID)
-	if err != nil {
-		return nil, err
-	}
+const firingSelect = `
+	SELECT id, rule_type, coalesce(pack_id, ''), coalesce(rule_id, ''), dedup_key, severity, channel_ids
+	FROM alerts`
+
+func scanFiring(rows pgx.Rows) ([]FiringAlert, error) {
 	defer rows.Close()
 	var out []FiringAlert
 	for rows.Next() {
 		var a FiringAlert
-		if err := rows.Scan(&a.ID, &a.RuleType, &a.DedupKey, &a.ChannelIDs); err != nil {
+		if err := rows.Scan(&a.ID, &a.RuleType, &a.PackID, &a.RuleID, &a.DedupKey, &a.Severity, &a.ChannelIDs); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -146,30 +164,106 @@ func ListFiringAlertsForDevice(ctx context.Context, tx pgx.Tx, deviceID uuid.UUI
 	return out, rows.Err()
 }
 
+func ListFiringAlertsForDevice(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) ([]FiringAlert, error) {
+	rows, err := tx.Query(ctx, firingSelect+` WHERE device_id = $1 AND status = 'firing'`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return scanFiring(rows)
+}
+
+// ListFiringAlerts returns every firing alert of the tenant by device, for
+// one evaluation pass.
+func ListFiringAlerts(ctx context.Context, tx pgx.Tx) (map[uuid.UUID][]FiringAlert, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT device_id, id, rule_type, coalesce(pack_id, ''), coalesce(rule_id, ''), dedup_key, severity, channel_ids
+		FROM alerts WHERE status = 'firing'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uuid.UUID][]FiringAlert{}
+	for rows.Next() {
+		var dev uuid.UUID
+		var a FiringAlert
+		if err := rows.Scan(&dev, &a.ID, &a.RuleType, &a.PackID, &a.RuleID, &a.DedupKey, &a.Severity, &a.ChannelIDs); err != nil {
+			return nil, err
+		}
+		out[dev] = append(out[dev], a)
+	}
+	return out, rows.Err()
+}
+
+// NewAlert is an alert to open. Pack rule alerts set RuleType
+// RuleTypePack with PackID/RuleID (Instance is the health tree instance,
+// "" for pack-level conditions) and the attributed assignment; system
+// alerts (cloud_vip) leave those empty.
+type NewAlert struct {
+	RuleType     string
+	PackID       string
+	RuleID       string
+	Instance     string
+	AssignmentID *uuid.UUID
+	DedupKey     string
+	Severity     string
+	Message      string
+	Details      json.RawMessage
+	ChannelIDs   []uuid.UUID
+}
+
+func nullStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 // OpenAlert inserts a firing alert unless one is already open for the
 // dedup key (the partial unique index makes this race-safe across
 // workers). Returns the new alert ID and true when a row was inserted.
-func OpenAlert(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, policyID *uuid.UUID,
-	ruleType, dedupKey, severity, message string, details json.RawMessage, channelIDs []uuid.UUID) (uuid.UUID, bool, error) {
+func OpenAlert(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, a NewAlert) (uuid.UUID, bool, error) {
+	details := a.Details
 	if details == nil {
 		details = json.RawMessage(`{}`)
 	}
+	channelIDs := a.ChannelIDs
 	if channelIDs == nil {
 		channelIDs = []uuid.UUID{}
 	}
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
-		INSERT INTO alerts (tenant_id, device_id, policy_id, rule_type, dedup_key,
-		                    severity, message, details, channel_ids)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO alerts (tenant_id, device_id, rule_type, pack_id, rule_id, instance, assignment_id,
+		                    dedup_key, severity, message, details, channel_ids)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (tenant_id, dedup_key) WHERE status = 'firing' DO NOTHING
 		RETURNING id`,
-		tenantID, deviceID, policyID, ruleType, dedupKey, severity, message, details, channelIDs).
+		tenantID, deviceID, a.RuleType, nullStr(a.PackID), nullStr(a.RuleID), a.Instance, a.AssignmentID,
+		a.DedupKey, a.Severity, a.Message, details, channelIDs).
 		Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, false, nil // already firing
 	}
 	return id, err == nil, err
+}
+
+// UpdateAlertSeverity changes the severity of a firing alert in place
+// (a threshold rule moved between warning and critical under the same
+// dedup key), with the message and details of the new level. Returns
+// ErrNotFound when the alert is no longer firing.
+func UpdateAlertSeverity(ctx context.Context, tx pgx.Tx, id uuid.UUID, severity, message string, details json.RawMessage) error {
+	if details == nil {
+		details = json.RawMessage(`{}`)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE alerts SET severity = $2, message = $3, details = $4
+		WHERE id = $1 AND status = 'firing'`, id, severity, message, details)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ResolveAlert closes one firing alert; returns ErrNotFound when it was
@@ -220,6 +314,7 @@ type EvalDevice struct {
 	CustomerID uuid.UUID
 	Tags       []string
 	Hostname   string
+	OS         string // devices.os: linux, windows, darwin
 	LastSeenAt *time.Time
 
 	HasRecentStats bool
@@ -248,7 +343,7 @@ type EvalDevice struct {
 // a few set-based queries instead of per-device round trips.
 func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([]EvalDevice, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT d.id, d.site_id, s.customer_id, d.tags, d.hostname, d.last_seen_at
+		SELECT d.id, d.site_id, s.customer_id, d.tags, d.hostname, d.os, d.last_seen_at
 		FROM devices d JOIN sites s ON s.id = d.site_id
 		WHERE d.status = 'active'`)
 	if err != nil {
@@ -259,7 +354,7 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 	idx := map[uuid.UUID]int{}
 	for rows.Next() {
 		var d EvalDevice
-		if err := rows.Scan(&d.DeviceID, &d.SiteID, &d.CustomerID, &d.Tags, &d.Hostname, &d.LastSeenAt); err != nil {
+		if err := rows.Scan(&d.DeviceID, &d.SiteID, &d.CustomerID, &d.Tags, &d.Hostname, &d.OS, &d.LastSeenAt); err != nil {
 			return nil, err
 		}
 		idx[d.DeviceID] = len(out)
@@ -335,7 +430,8 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 // --- notification outbox ---
 
 // EnqueueDeliveries inserts one pending delivery per channel that still
-// exists (stale channel IDs on policies/alerts are skipped).
+// exists (stale channel IDs on assignments/alerts are skipped). event is
+// fired, resolved or severity_changed.
 func EnqueueDeliveries(ctx context.Context, tx pgx.Tx, tenantID, alertID uuid.UUID, channelIDs []uuid.UUID, event string) error {
 	if len(channelIDs) == 0 {
 		return nil
@@ -417,20 +513,9 @@ func MarkDeliveryError(ctx context.Context, tx pgx.Tx, id uuid.UUID, attempt int
 
 // ListFiringAlertsByRule lists the firing alerts of one rule type.
 func ListFiringAlertsByRule(ctx context.Context, tx pgx.Tx, ruleType string) ([]FiringAlert, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT id, rule_type, dedup_key, channel_ids
-		FROM alerts WHERE rule_type = $1 AND status = 'firing'`, ruleType)
+	rows, err := tx.Query(ctx, firingSelect+` WHERE rule_type = $1 AND status = 'firing'`, ruleType)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []FiringAlert
-	for rows.Next() {
-		var a FiringAlert
-		if err := rows.Scan(&a.ID, &a.RuleType, &a.DedupKey, &a.ChannelIDs); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	return scanFiring(rows)
 }

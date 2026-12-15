@@ -54,6 +54,13 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		if list != nil {
 			als = list
 		}
+		set, err := loadPackSet(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for i := range als {
+			store.NameAlert(set.All, &als[i])
+		}
 		return nil
 	})
 	if err != nil {
@@ -70,17 +77,30 @@ func (s *Server) handleGetAlert(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var al store.Alert
+	// The alert plus the knowledge of its rule (docs/PACKS.md).
+	var out struct {
+		store.Alert
+		Knowledge string `json:"knowledge"`
+	}
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
-		var err error
-		al, err = getAuthorizedAlert(ctx, tx, auth.PermAlertsRead, id)
-		return err
+		al, err := getAuthorizedAlert(ctx, tx, auth.PermAlertsRead, id)
+		if err != nil {
+			return err
+		}
+		set, err := loadPackSet(ctx, tx)
+		if err != nil {
+			return err
+		}
+		store.NameAlert(set.All, &al)
+		out.Alert = al
+		out.Knowledge, _ = alertKnowledge(set, al)["knowledge"].(string)
+		return nil
 	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, al)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleAckAlert(w http.ResponseWriter, r *http.Request) {
