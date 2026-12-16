@@ -476,6 +476,12 @@ func formatValue(spec *ValueSpec, v Scalar) string {
 		return v.Str
 	}
 	if spec.Format == "duration" {
+		// Days from 8 days on ("14d 3h"); below that the Go form the
+		// policy alerts always used ("3h0m0s").
+		if v.Num >= 8*86400 {
+			d := int64(v.Num) / 3600
+			return fmt.Sprintf("%dd %dh", d/24, d%24)
+		}
 		return (time.Duration(v.Num * float64(time.Second))).Round(time.Minute).String()
 	}
 	if spec.Decimals != nil {

@@ -2,12 +2,15 @@
   "format_version": 1,
   "id": "core.hardware",
   "name": "Server hardware (BMC)",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "hardware",
   "parent": "device",
   "description": "Out-of-band hardware health from the server's BMC (HPE iLO via Redfish), polled by an rmmcollector. Applies to devices with a linked BMC target.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "bmc"}]},
+  "tags": [
+    {"tag": "bmc-managed", "description": "Servers with a linked BMC (out-of-band hardware monitoring)."}
+  ],
   "monitors": [
     {"id": "bmc", "name": "BMC snapshot", "source": "server", "builtin": "bmc.hardware"}
   ],

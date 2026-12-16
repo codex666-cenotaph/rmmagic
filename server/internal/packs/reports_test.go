@@ -238,7 +238,7 @@ func TestResultIntervalsAndReport(t *testing.T) {
 		{DeviceID: dev, ResultKey: k, At: from.Add(11 * time.Hour), From: "warning", To: "critical"},
 		{DeviceID: dev, ResultKey: k, At: from.Add(12 * time.Hour), From: "critical", To: "healthy"},
 	}
-	iv := ResultIntervals(from, to, to.Add(time.Hour), tr, nil)
+	iv := ResultIntervals(from, to, to.Add(time.Hour), tr, nil, nil)
 	if len(iv) != 4 || iv[0].State != "healthy" || iv[1].State != "warning" || !iv[3].To.Equal(to) {
 		t.Fatalf("%+v", iv)
 	}
@@ -257,12 +257,12 @@ func TestResultIntervalsAndReport(t *testing.T) {
 	// No transitions: the current result holds since state_since; time
 	// before it is not monitored. Nothing is counted after now.
 	cur := &CurrentResult{DeviceID: dev, ResultKey: k, State: "critical", Since: from.Add(24 * time.Hour)}
-	iv = ResultIntervals(from, to, from.Add(36*time.Hour), nil, cur)
+	iv = ResultIntervals(from, to, from.Add(36*time.Hour), nil, cur, nil)
 	if len(iv) != 2 || iv[0].State != HistoryNone || iv[1].State != "critical" || !iv[1].To.Equal(from.Add(36*time.Hour)) {
 		t.Fatalf("%+v", iv)
 	}
 	// Pruned history: the first change in the period says what held before.
-	iv = ResultIntervals(from, to, to, tr[1:], nil)
+	iv = ResultIntervals(from, to, to, tr[1:], nil, nil)
 	if iv[0].State != "healthy" || !iv[0].From.Equal(from) {
 		t.Fatalf("%+v", iv)
 	}

@@ -2,12 +2,15 @@
   "format_version": 1,
   "id": "core.docker",
   "name": "Docker",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "app",
   "parent": "os",
   "description": "The Docker daemon and its containers, on hosts where agent discovery found Docker.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "software", "name": "docker"}]},
+  "tags": [
+    {"tag": "docker-host", "description": "Servers that run Docker (not laptops with Docker Desktop: the device must also be a server).", "condition": {"match": "all", "probes": [{"type": "software", "name": "docker"}, {"type": "device_role", "role": "server"}]}}
+  ],
   "monitors": [
     {"id": "docker", "name": "Docker monitor", "source": "builtin", "builtin": "docker"}
   ],

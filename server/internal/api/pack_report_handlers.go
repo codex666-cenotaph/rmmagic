@@ -256,6 +256,24 @@ func deviceThresholds(reg *packs.Registry, assignments []store.PackAssignment, p
 	return out
 }
 
+// awayPeriods loads the devices' offline periods (docs/PACKS.md
+// "Offline devices") overlapping the period.
+func awayPeriods(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, from, to time.Time) (map[uuid.UUID][]packs.AwayPeriod, error) {
+	rows, err := store.ListAwayPeriods(ctx, tx, ids, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID][]packs.AwayPeriod{}
+	for _, r := range rows {
+		p := packs.AwayPeriod{Start: r.Start}
+		if r.End != nil {
+			p.End = *r.End
+		}
+		out[r.DeviceID] = append(out[r.DeviceID], p)
+	}
+	return out, nil
+}
+
 // runPackReport loads the history a report needs and computes it.
 func runPackReport(ctx context.Context, tx pgx.Tx, set store.PackSet, pk *packs.Pack, rep *packs.Report,
 	devices []store.Device, from, to, now time.Time) (packs.ReportResult, bool, error) {
@@ -293,6 +311,9 @@ func runPackReport(ctx context.Context, tx pgx.Tx, set store.PackSet, pk *packs.
 		in.Transitions, truncated = tr, truncated || cut
 	}
 	if in.Current, err = store.LoadCurrentRuleResults(ctx, tx, ids, pk.ID, ""); err != nil {
+		return packs.ReportResult{}, false, err
+	}
+	if in.Away, err = awayPeriods(ctx, tx, ids, from, to); err != nil {
 		return packs.ReportResult{}, false, err
 	}
 	bucket := packs.BucketSize(from, to)
@@ -468,7 +489,11 @@ func (s *Server) handleRuleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		out = ruleHistoryJSON{DeviceID: d.ID, PackID: pk.ID, RuleID: ruleID, RuleName: rule.Name, Instance: instance,
 			From: from, To: to, Changes: []ruleChangeJSON{}}
-		out.Intervals = packs.ResultIntervals(from, to, now, tr, cur)
+		away, err := awayPeriods(ctx, tx, []uuid.UUID{d.ID}, from, to)
+		if err != nil {
+			return err
+		}
+		out.Intervals = packs.ResultIntervals(from, to, now, tr, cur, away[d.ID])
 		for _, iv := range out.Intervals {
 			switch iv.State {
 			case "healthy":
@@ -479,6 +504,8 @@ func (s *Server) handleRuleHistory(w http.ResponseWriter, r *http.Request) {
 				out.Seconds.Critical += iv.To.Sub(iv.From).Seconds()
 			case "unknown":
 				out.Seconds.Unknown += iv.To.Sub(iv.From).Seconds()
+			case packs.HistoryOffline:
+				out.Seconds.Offline += iv.To.Sub(iv.From).Seconds()
 			}
 		}
 		for _, t := range packs.EffectiveChanges(tr) {

@@ -347,7 +347,7 @@ func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tena
 	}
 	tech.get(t, "/api/v1/alerts/"+otherAlert, 404)
 	if k := tech.get(t, "/api/v1/alerts/"+ownAlert+"/knowledge", 200); k["pack_id"] != "core.agent" ||
-		k["rule_name"] != "Device offline" || k["pack_version"] != "1.1.0" || k["knowledge"] == "" {
+		k["rule_name"] != "Device offline" || k["pack_version"] != "1.2.0" || k["knowledge"] == "" {
 		t.Fatalf("alert knowledge: %v", k)
 	}
 	tech.get(t, "/api/v1/alerts/"+otherAlert+"/knowledge", 404)

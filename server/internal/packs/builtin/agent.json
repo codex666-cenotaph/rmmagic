@@ -2,10 +2,10 @@
   "format_version": 1,
   "id": "core.agent",
   "name": "Agent",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "agent",
   "parent": "device",
-  "description": "Connectivity of the rmmagic agent.",
+  "description": "Connectivity of the rmmagic agent: offline alerts for devices that must stay online (servers) and a long-horizon \"not seen\" rule for end-user computers that are offline often (workstations).",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [
@@ -25,10 +25,27 @@
       "max": 604800,
       "message": "Device {hostname} is offline (last seen {value} ago)",
       "healthy_message": "Device online, last seen {value} ago",
-      "knowledge": "## Device offline\n\nThe agent has not contacted the server for longer than the threshold (seconds since it was last seen). A device that never connected after enrollment does not alert.\n\n**Check**\n1. Is the machine powered on and on the network? Look at the hypervisor, the BMC (Hardware tab) or ask someone on site.\n2. Is the agent service running? Linux: `systemctl status rmmagent`; Windows: `Get-Service rmmagent`.\n3. Can the device reach the server URL (DNS, proxy, firewall, TLS inspection)? The agent log shows connection errors.\n\n**Fix**\n- Start or restart the agent service; reinstall it when the binary or identity is missing.\n- Laptops and desktops that are switched off at night should not get this rule: assign the Agent pack only to a tag such as `server`.\n\nWhile a device is offline its other monitors have no current data: they show as unknown and their alerts are neither fired nor resolved."
+      "knowledge": "## Device offline\n\nThe agent has not contacted the server for longer than the threshold (seconds since it was last seen). A device that never connected after enrollment does not alert.\n\n**Check**\n1. Is the machine powered on and on the network? Look at the hypervisor, the BMC (Hardware tab) or ask someone on site.\n2. Is the agent service running? Linux: `systemctl status rmmagent`; Windows: `Get-Service rmmagent`.\n3. Can the device reach the server URL (DNS, proxy, firewall, TLS inspection)? The agent log shows connection errors.\n\n**Fix**\n- Start or restart the agent service; reinstall it when the binary or identity is missing.\n- Laptops and desktops that are switched off at night should not get this rule: use the recommended setup on the Packs page (the Agent pack with this rule for the `server` tag, and the \"Not seen for weeks\" rule instead of it for the `workstation` tag).\n\nWhile a device is offline its other monitors have no current data: their alerts are neither fired nor resolved. A device that does not run this rule keeps its last known health while it is offline."
+    },
+    {
+      "id": "not_seen",
+      "name": "Not seen for weeks",
+      "kind": "threshold",
+      "monitor": "heartbeat",
+      "value": "offline_s",
+      "operator": ">=",
+      "warning": 1209600,
+      "critical": 2592000,
+      "min": 3600,
+      "max": 15552000,
+      "enabled": false,
+      "message": "Device {hostname} has not been seen for {value}",
+      "healthy_message": "Last seen {value} ago",
+      "knowledge": "## Device not seen for weeks\n\nFor end-user computers (laptops, desktops), which are offline often: being switched off is normal, but a machine that has not contacted the server for weeks is lost, retired, broken or reinstalled without the agent. Default: warning after 14 days, critical after 30 days (up to 180 days). Off by default; the recommended setup turns it on for the `workstation` tag.\n\n**Check**\n1. Ask the user or the site: is the machine still in use? On holiday, in repair, stolen?\n2. Look it up in the asset list or the directory (last logon).\n3. When it comes back: is the agent service running and can it reach the server (proxy, VPN)?\n\n**Fix**\n- Retired or replaced: decommission the device (it then stops counting and alerting).\n- In use but the agent is broken: reinstall the agent.\n- On a long leave: acknowledge the alert; it resolves when the device reports again.\n\nWhile a device is offline it keeps its last known health; nothing else alerts or resolves until it is back."
     }
   ],
   "reports": [
-    {"id": "availability", "name": "Agent availability", "description": "How much of the period each agent was connected, how long devices were offline and the offline alerts.", "sections": [{"type": "availability", "title": "Agent availability", "rule": "offline"}, {"type": "state_summary", "title": "Time online and offline", "rules": ["offline"]}, {"type": "alerts", "title": "Offline alerts"}, {"type": "current_state", "title": "Agents now"}]}
+    {"id": "availability", "name": "Agent availability (servers)", "description": "How much of the period each device that must stay online was connected: the devices that run the offline rule (servers in the recommended setup). Devices that are allowed to be offline (workstations) are not in it: their offline time is no data, not downtime.", "sections": [{"type": "availability", "title": "Server agent availability", "rule": "offline"}, {"type": "state_summary", "title": "Time online and offline", "rules": ["offline"]}, {"type": "alerts", "title": "Offline alerts"}, {"type": "current_state", "title": "Agents now", "rules": ["offline"]}]},
+    {"id": "not_seen", "name": "Workstations not seen", "description": "End-user computers that have not been seen for long: time over the not-seen thresholds, the alerts and who is missing now.", "sections": [{"type": "state_summary", "title": "Time per state", "rules": ["not_seen"]}, {"type": "alerts", "title": "Not-seen alerts", "rules": ["not_seen"]}, {"type": "current_state", "title": "Workstations now", "rules": ["not_seen"]}]}
   ]
 }

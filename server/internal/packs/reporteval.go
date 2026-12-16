@@ -89,7 +89,22 @@ type ReportInput struct {
 	Alerts      []ReportAlertIn
 	// AlertsTruncated: the store returned only the newest alerts.
 	AlertsTruncated bool
+	// Away holds the devices' offline periods as an end-user device
+	// (docs/PACKS.md "Offline devices"). Rule time inside them counts as
+	// "offline" (no data): neither good, bad nor unknown, so time in
+	// state and availability are computed over online time. The Agent
+	// pack is exempt: being offline is what its rules measure.
+	Away map[uuid.UUID][]AwayPeriod
 }
+
+// AwayPeriod is one offline period of an end-user device; End is zero
+// while it lasts.
+type AwayPeriod struct {
+	Start, End time.Time
+}
+
+// HistoryOffline is the state of rule time inside an offline period.
+const HistoryOffline = "offline"
 
 // StateSeconds is time per state in seconds. Time without a result (the
 // pack not assigned or not detected, before history) is not in it.
@@ -98,6 +113,9 @@ type StateSeconds struct {
 	Warning  float64 `json:"warning"`
 	Critical float64 `json:"critical"`
 	Unknown  float64 `json:"unknown"`
+	// Offline is time the device was offline as an end-user device: no
+	// data, not part of total or assessed time.
+	Offline float64 `json:"offline"`
 }
 
 func (s *StateSeconds) add(state string, d float64) {
@@ -110,6 +128,8 @@ func (s *StateSeconds) add(state string, d float64) {
 		s.Critical += d
 	case string(StateUnknown):
 		s.Unknown += d
+	case HistoryOffline:
+		s.Offline += d
 	}
 }
 
@@ -118,6 +138,7 @@ func (s *StateSeconds) plus(o StateSeconds) {
 	s.Warning += o.Warning
 	s.Critical += o.Critical
 	s.Unknown += o.Unknown
+	s.Offline += o.Offline
 }
 
 func (s StateSeconds) assessed() float64 { return s.Healthy + s.Warning + s.Critical }
@@ -364,6 +385,60 @@ func newHistory(in *ReportInput) *history {
 // in the period says what it changed from; with no change at all the
 // stored current result holds since its state_since.
 func (h *history) intervals(k devKey) []interval {
+	iv := h.rawIntervals(k)
+	if k.PackID == CoreAgent || len(h.in.Away[k.dev]) == 0 {
+		return iv
+	}
+	return cutAway(iv, h.in.Away[k.dev], h.end)
+}
+
+// cutAway replaces the parts of intervals that fall in offline periods
+// with HistoryOffline (only where the result existed: "none" stays).
+func cutAway(iv []interval, away []AwayPeriod, end time.Time) []interval {
+	var out []interval
+	for _, x := range iv {
+		if x.state == HistoryNone {
+			out = append(out, x)
+			continue
+		}
+		cur := x.start
+		for _, a := range away {
+			aEnd := a.End
+			if aEnd.IsZero() || aEnd.After(end) {
+				aEnd = end
+			}
+			s, e := maxTime(a.Start, cur), minTime(aEnd, x.end)
+			if !s.Before(e) {
+				continue
+			}
+			if cur.Before(s) {
+				out = append(out, interval{cur, s, x.state})
+			}
+			out = append(out, interval{s, e, HistoryOffline})
+			cur = e
+		}
+		if cur.Before(x.end) {
+			out = append(out, interval{cur, x.end, x.state})
+		}
+	}
+	return out
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (h *history) rawIntervals(k devKey) []interval {
 	from, end := h.in.From, h.end
 	if !from.Before(end) {
 		return nil
@@ -1001,7 +1076,7 @@ type StateInterval struct {
 // min(to, now)) from its transitions (in the period, plus the last one
 // before it) and its current stored result (nil when none), with the
 // same rules as reports. Adjacent spans of one state are merged.
-func ResultIntervals(from, to, now time.Time, trans []HistoryTransition, cur *CurrentResult) []StateInterval {
+func ResultIntervals(from, to, now time.Time, trans []HistoryTransition, cur *CurrentResult, away []AwayPeriod) []StateInterval {
 	k := devKey{}
 	if len(trans) > 0 {
 		k = devKey{trans[0].DeviceID, trans[0].ResultKey}
@@ -1009,7 +1084,7 @@ func ResultIntervals(from, to, now time.Time, trans []HistoryTransition, cur *Cu
 		k = devKey{cur.DeviceID, cur.ResultKey}
 	}
 	in := &ReportInput{Pack: &Pack{ID: k.PackID}, From: from, To: to, Now: now,
-		Devices: []ReportDevice{{ID: k.dev}}, Transitions: trans}
+		Devices: []ReportDevice{{ID: k.dev}}, Transitions: trans, Away: map[uuid.UUID][]AwayPeriod{k.dev: away}}
 	if cur != nil {
 		in.Current = []CurrentResult{*cur}
 	}
@@ -1027,5 +1102,6 @@ func ResultIntervals(from, to, now time.Time, trans []HistoryTransition, cur *Cu
 // MarshalJSON writes whole seconds (sums of spans carry float noise).
 func (s StateSeconds) MarshalJSON() ([]byte, error) {
 	type plain StateSeconds
-	return json.Marshal(plain{math.Round(s.Healthy), math.Round(s.Warning), math.Round(s.Critical), math.Round(s.Unknown)})
+	return json.Marshal(plain{math.Round(s.Healthy), math.Round(s.Warning), math.Round(s.Critical), math.Round(s.Unknown),
+		math.Round(s.Offline)})
 }

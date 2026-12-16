@@ -2,12 +2,16 @@
   "format_version": 1,
   "id": "core.os",
   "name": "Operating system",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "os",
   "parent": "device",
-  "description": "The operating system and its services. Applications (Docker, Kubernetes, ...) are placed under it.",
+  "description": "The operating system and its services. Applications (Docker, Kubernetes, ...) are placed under it. Tags devices server or workstation (automatic tags).",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
+  "tags": [
+    {"tag": "server", "description": "Servers: Windows Server editions; Linux with a server chassis, a linked BMC, Kubernetes, or no graphical desktop. Assign what servers need (offline alerts, patching) to this tag.", "condition": {"probes": [{"type": "device_role", "role": "server"}]}},
+    {"tag": "workstation", "description": "End-user computers: Windows client editions, macOS, Linux laptops and Linux with a graphical desktop on physical hardware. Offline is normal for them.", "condition": {"probes": [{"type": "device_role", "role": "workstation"}]}}
+  ],
   "monitors": [
     {"id": "services", "name": "Services", "source": "builtin", "builtin": "services"}
   ],

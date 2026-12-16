@@ -2,12 +2,15 @@
   "format_version": 1,
   "id": "core.kubernetes",
   "name": "Kubernetes",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "app",
   "parent": "os",
   "description": "The kubelet of the host and, on control-plane hosts, cluster nodes and failing pods. Applies where agent discovery found Kubernetes.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "software", "name": "kubernetes"}]},
+  "tags": [
+    {"tag": "kubernetes-node", "description": "Hosts where agent discovery found Kubernetes (kubelet)."}
+  ],
   "monitors": [
     {"id": "kubernetes", "name": "Kubernetes monitor", "source": "builtin", "builtin": "kubernetes"}
   ],
