@@ -21,7 +21,8 @@ Dashboard chat ──► POST /api/v1/assistant/chat ──► Claude API (tools
   call.
 - The server runs an agentic loop with the Claude API (default model
   `claude-opus-4-8`), exposing a focused tool set (devices, stats, inventory,
-  alerts, scripts, jobs, policies, customers/sites).
+  alerts and their knowledge, scripts, jobs, monitoring packs and pack
+  assignments, customers/sites).
 - **Authorization is delegated, not bypassed.** Each tool the model calls is
   replayed against the server's *own* API handlers via an in-process dispatch
   (`assistant_dispatch.go`) carrying the chatting user's `Principal`. So the

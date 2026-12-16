@@ -1541,9 +1541,10 @@ func (c *client) post(t *testing.T, path string, body any, want int) obj {
 func testServiceReport(t *testing.T, alpha, beta *client, appStore *store.Store, tenantID uuid.UUID, deviceID, customerID string) {
 	ctx := context.Background()
 	if err := appStore.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, dedup_key, severity, message, status, fired_at, resolved_at)
-			VALUES ($1, $2, 'cpu_pct', $3, 'critical', 'CPU above 90%', 'resolved', now() - interval '2 hours', now() - interval '1 hour')`,
-			tenantID, deviceID, deviceID+":cpu_pct:report")
+		_, err := tx.Exec(ctx, `INSERT INTO alerts (tenant_id, device_id, rule_type, pack_id, rule_id, dedup_key, severity, message,
+			status, fired_at, resolved_at)
+			VALUES ($1, $2, 'pack', 'core.cpu', 'usage', $3, 'critical', 'CPU above 90%', 'resolved', now() - interval '2 hours', now() - interval '1 hour')`,
+			tenantID, deviceID, deviceID+":core.cpu/usage:report")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -1568,6 +1569,10 @@ func testServiceReport(t *testing.T, alpha, beta *client, appStore *store.Store,
 	alerts := rep["alerts"].([]any)
 	if len(alerts) != 1 || alerts[0].(map[string]any)["duration_s"].(float64) < 3500 {
 		t.Fatalf("report alerts = %v", alerts)
+	}
+	if ra := alerts[0].(map[string]any); ra["pack_id"] != "core.cpu" || ra["rule_id"] != "usage" ||
+		ra["pack_name"] != "CPU" || ra["rule_name"] != "CPU usage" || ra["instance"] != "" {
+		t.Fatalf("report alert pack fields = %v", ra)
 	}
 	if n := len(rep["daily"].([]any)); n < 30 || n > 31 {
 		t.Fatalf("report daily: want ~30 days, got %d", n)

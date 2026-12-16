@@ -30,13 +30,14 @@ type packValueJSON struct {
 	Format   string `json:"format,omitempty"`
 }
 
+// Fields that do not apply to a monitor or rule are null (docs/PACKS.md).
 type packMonitorJSON struct {
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
 	Source         string          `json:"source"`
-	Builtin        string          `json:"builtin,omitempty"`
-	InstancesLabel string          `json:"instances_label,omitempty"`
-	IntervalS      int             `json:"interval_s,omitempty"`
+	Builtin        *string         `json:"builtin"`
+	InstancesLabel *string         `json:"instances_label"`
+	IntervalS      *int            `json:"interval_s"`
 	Values         []packValueJSON `json:"values"`
 }
 
@@ -46,13 +47,13 @@ type packRuleJSON struct {
 	Kind         string          `json:"kind"`
 	Monitor      string          `json:"monitor"`
 	Enabled      bool            `json:"enabled"`
-	Value        string          `json:"value,omitempty"`
-	Operator     string          `json:"operator,omitempty"`
+	Value        *string         `json:"value"`
+	Operator     *string         `json:"operator"`
 	Warning      *packs.Scalar   `json:"warning"`
 	Critical     *packs.Scalar   `json:"critical"`
 	Min          *float64        `json:"min"`
 	Max          *float64        `json:"max"`
-	Evaluator    string          `json:"evaluator,omitempty"`
+	Evaluator    *string         `json:"evaluator"`
 	Params       json.RawMessage `json:"params"`
 	HasKnowledge bool            `json:"has_knowledge"`
 }
@@ -96,8 +97,12 @@ func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
 	}
 	for i := range p.Monitors {
 		m := &p.Monitors[i]
-		mj := packMonitorJSON{ID: m.ID, Name: m.Name, Source: m.Source, Builtin: m.Builtin,
-			InstancesLabel: m.InstanceLabel(), IntervalS: m.IntervalS, Values: []packValueJSON{}}
+		mj := packMonitorJSON{ID: m.ID, Name: m.Name, Source: m.Source, Builtin: optStr(m.Builtin),
+			InstancesLabel: optStr(m.InstanceLabel()), Values: []packValueJSON{}}
+		if m.IntervalS > 0 {
+			iv := m.IntervalS
+			mj.IntervalS = &iv
+		}
 		for _, v := range m.ValueSpecs() {
 			mj.Values = append(mj.Values, packValueJSON{Name: v.Name, Type: v.Type, Unit: v.Unit, Decimals: v.Decimals, Format: v.Format})
 		}
@@ -105,14 +110,14 @@ func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
 	}
 	for i := range p.Rules {
 		r := &p.Rules[i]
-		params := r.Params
-		if len(params) == 0 {
-			params = json.RawMessage(`{}`)
+		var params json.RawMessage
+		if len(bytes.TrimSpace(r.Params)) > 0 {
+			params = r.Params
 		}
 		out.Rules = append(out.Rules, packRuleJSON{
 			ID: r.ID, Name: r.Name, Kind: r.Kind, Monitor: r.Monitor, Enabled: r.DefaultEnabled(),
-			Value: r.Value, Operator: r.Operator, Warning: r.Warning, Critical: r.Critical, Min: r.Min, Max: r.Max,
-			Evaluator: r.Evaluator, Params: params, HasKnowledge: r.Knowledge != "",
+			Value: optStr(r.Value), Operator: optStr(r.Operator), Warning: r.Warning, Critical: r.Critical,
+			Min: r.Min, Max: r.Max, Evaluator: optStr(r.Evaluator), Params: params, HasKnowledge: r.Knowledge != "",
 		})
 	}
 	return out
@@ -557,16 +562,21 @@ func (s *Server) handleDeletePackAssignment(w http.ResponseWriter, r *http.Reque
 
 // --- per-device and fleet views ---
 
+// effectiveRuleJSON: thresholds is null for builtin rules; params null
+// when the rule has none; assignment_name and scope_type are null when no
+// assignment overrides the rule (it runs on the pack's defaults, and
+// assignment_id is the pack's nearest assignment); error is null unless
+// the merged configuration is invalid.
 type effectiveRuleJSON struct {
-	RuleID         string           `json:"rule_id"`
-	Name           string           `json:"name"`
-	Kind           string           `json:"kind"`
-	Thresholds     packs.Thresholds `json:"thresholds"`
-	Params         json.RawMessage  `json:"params"`
-	AssignmentID   uuid.UUID        `json:"assignment_id"`
-	AssignmentName string           `json:"assignment_name"`
-	ScopeType      string           `json:"scope_type"`
-	Error          string           `json:"error,omitempty"`
+	RuleID         string            `json:"rule_id"`
+	Name           string            `json:"name"`
+	Kind           string            `json:"kind"`
+	Thresholds     *packs.Thresholds `json:"thresholds"`
+	Params         json.RawMessage   `json:"params"`
+	AssignmentID   uuid.UUID         `json:"assignment_id"`
+	AssignmentName *string           `json:"assignment_name"`
+	ScopeType      *string           `json:"scope_type"`
+	Error          *string           `json:"error"`
 }
 
 type effectivePackJSON struct {
@@ -611,6 +621,7 @@ func (s *Server) handleEffectivePacks(w http.ResponseWriter, r *http.Request) {
 		}
 		scope := store.DeviceScope{DeviceID: d.ID, SiteID: d.SiteID, CustomerID: d.CustomerID, Tags: d.Tags}
 		byID := map[uuid.UUID]store.PackAssignment{}
+		overridden := map[uuid.UUID]map[string]packs.Override{}
 		var scoped []packs.ScopedAssignment
 		for _, a := range all {
 			if !a.Enabled || !a.AppliesTo(scope) {
@@ -621,6 +632,7 @@ func (s *Server) handleEffectivePacks(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			byID[a.ID] = a
+			overridden[a.ID] = ov
 			scoped = append(scoped, packs.ScopedAssignment{ID: a.ID, PackID: a.PackID,
 				ScopeRank: packs.ScopeRank(a.ScopeType), Overrides: ov, ChannelIDs: a.ChannelIDs})
 		}
@@ -631,16 +643,21 @@ func (s *Server) handleEffectivePacks(w http.ResponseWriter, r *http.Request) {
 				pj.Detection = &det
 			}
 			for _, er := range ep.Rules {
-				params := er.Params
-				if len(params) == 0 {
-					params = json.RawMessage(`{}`)
+				rj := effectiveRuleJSON{RuleID: er.Rule.ID, Name: er.Rule.Name, Kind: er.Rule.Kind,
+					AssignmentID: er.AssignmentID, Error: optStr(er.Err)}
+				if len(bytes.TrimSpace(er.Params)) > 0 {
+					rj.Params = er.Params
 				}
-				a := byID[er.AssignmentID]
-				pj.Rules = append(pj.Rules, effectiveRuleJSON{
-					RuleID: er.Rule.ID, Name: er.Rule.Name, Kind: er.Rule.Kind, Thresholds: er.Thresholds,
-					Params: params, AssignmentID: er.AssignmentID, AssignmentName: a.Name,
-					ScopeType: a.ScopeType, Error: er.Err,
-				})
+				if er.Rule.Kind == packs.RuleThreshold {
+					th := er.Thresholds
+					rj.Thresholds = &th
+				}
+				if _, ok := overridden[er.AssignmentID][er.Rule.ID]; ok {
+					a := byID[er.AssignmentID]
+					name, scope := a.Name, a.ScopeType
+					rj.AssignmentName, rj.ScopeType = &name, &scope
+				}
+				pj.Rules = append(pj.Rules, rj)
 			}
 			out = append(out, pj)
 		}

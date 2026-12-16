@@ -71,7 +71,7 @@ Requested permissions must be a subset of the caller's own.
 | GET /devices | devices.read | `{devices: [{id, site_id, site_name, customer_id, customer_name, hostname, os, arch, agent_version, status: "active"\|"decommissioned", online: bool, health: "healthy"\|"warning"\|"critical"\|"unknown", last_seen_at, created_at}]}` (scope-filtered) |
 | GET /devices/{id} | devices.read | one device object (shape above); `health` is the worst of its checks |
 | GET /devices/{id}/stats?since=RFC3339&until=RFC3339 | devices.read | `{samples: [{ts, cpu_pct, mem_used, mem_total, disks: [{mount, fstype?, used, total}], net: {rx_bytes, tx_bytes}}]}` ascending by ts; default window = last hour. Optical and image volumes (CDFS, UDF, iso9660, cd9660, squashfs) are dropped at ingest |
-| GET /devices/{id}/health | devices.read | `{health, checks: [{schedule_id, name, status, message, job_id, checked_at}]}` — latest result of each health check, worst first |
+| GET /devices/{id}/health | devices.read | `{health, health_reason, checks: [{schedule_id, name, status, message, job_id, checked_at}], tree, tree_state, evaluated_at}` — latest result of each health check, worst first, and the monitoring-pack health tree (`tree`, `tree_state` and `evaluated_at` are null before the first evaluation; docs/PACKS.md). `health` is the worst of the checks and the tree |
 | POST /devices/{id}/decommission | devices.manage | 200 `{}` — revokes the device identity and disconnects a live agent |
 
 ## Software discovery
@@ -87,13 +87,17 @@ every discovery interval, and monitor active software every minute. See
 | POST /devices/{id}/software/refresh | devices.manage | 202 `{requested, discovered_at, ever_discovered, agent_version}` — asks a connected agent to re-run discovery (and inventory). `requested: false` = agent not connected; poll `GET /devices/{id}/software` until `discovered_at` changes; `ever_discovered: false` = the agent has never reported discovery (likely a build that predates it and ignores the request); `agent_update: {release_id, version}\|null` = newer release to roll out |
 | POST /devices/{id}/inventory/refresh | devices.manage | also re-runs discovery on a connected agent |
 
-Policy rules (in `rules` of a policy), applied only to devices where the
-software was discovered:
+Alerting on discovered software is done by the built-in monitoring packs
+`core.docker` and `core.kubernetes` (rule `health`; see
+[Monitoring packs](#monitoring-packs)). Their detection is the discovery
+result, so an assignment only evaluates devices where the software was
+discovered. Override params:
 
-- `docker: {containers?: [glob], ignore?: [glob], severity?}`
-- `kubernetes: {namespaces?: [glob], ignore_namespaces?: [glob], restart_threshold?: int, severity?}`
+- `core.docker` / `health`: `{containers?: [glob], ignore?: [glob], severity?}`
+- `core.kubernetes` / `health`: `{namespaces?: [glob], ignore_namespaces?: [glob], restart_threshold?: int, severity?}`
 
-Alerts carry `rule_type` `docker` / `kubernetes`.
+Alerts carry `rule_type: "pack"` with `pack_id` `core.docker` /
+`core.kubernetes` and `rule_id` `health`.
 
 Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
 unknown fields are ignored for forward compatibility):
@@ -153,13 +157,16 @@ See `docs/HARDWARE.md` for the design and security model.
 | POST /bmc-targets/{id}/trust | devices.manage | `{fingerprint}`: pin the certificate the collector observed; 409 if it no longer matches `observed_fingerprint` |
 | GET /devices/{id}/hardware | devices.read | `{target}`: the BMC linked to the device with `data`, or `{target: null}` |
 
-Policy rule (in `rules` of a policy), applied only to devices with a
-linked BMC:
-`hardware: {min_health?: "warning" | "critical", kinds?: [kind], ignore?: [glob], iml?: bool, stale_after_s?: int, severity?}`
+Alerting is the built-in monitoring pack `core.hardware` (rule `health`,
+see [Monitoring packs](#monitoring-packs)); its detection is "a BMC target
+is linked", so it evaluates only devices with a linked BMC. Override
+params:
+`{min_health?: "" | "warning" | "critical", kinds?: [kind], ignore?: [glob], iml?: bool, stale_after_s?: int, severity?}`
 with kinds `system`, `fan`, `temperature`, `power_supply`, `drive`,
 `storage_controller`, `volume`, `memory`, `processor` (empty: all). It
 also alerts when the BMC can't be polled or its data is older than
-`stale_after_s` (default 1800). Alerts carry `rule_type` `hardware`.
+`stale_after_s` (default 1800). Alerts carry `rule_type: "pack"`,
+`pack_id: "core.hardware"`, `rule_id: "health"`.
 
 ### Collector API
 
@@ -515,6 +522,40 @@ checks that never completed stay `timed_out` / `expired`.
 
 Results are read via `GET /devices/{id}/health`.
 
+## Monitoring packs
+
+Monitoring packs replace the former monitoring policies (`/policies` and
+`/devices/{id}/effective-policy` are gone). A pack describes one part of a
+device (agent, OS, CPU, memory, disks, BMC hardware) or an application
+(Docker, Kubernetes, imported packs) with detection, monitors, rules and
+per-rule knowledge; assignments enable a pack for a scope with per-rule
+overrides and notification channels. The full contract (manifest format,
+merge semantics, health tree, JSON shapes) is docs/PACKS.md.
+
+| Method/Path | Permission | Body / Response |
+|---|---|---|
+| GET /packs | policies.read | `{packs: [Pack]}` built-in and imported, tree order |
+| GET /packs/{pack_id} | policies.read | `{pack: Pack, manifest}` |
+| GET /packs/{pack_id}/export | policies.read | the manifest as a JSON download (`<pack_id>-<version>.json`) |
+| GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` |
+| GET /packs/{pack_id}/reports | policies.read | `{reports: [...]}` (reserved) |
+| GET /pack-assignments?pack_id= | policies.read | `{assignments: [Assignment]}` oldest first |
+| GET /pack-assignments/{id} | policies.read | `Assignment` |
+| POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled?, overrides?, channel_ids?}` → 201 `{id}`; 400 on an unknown pack or invalid overrides |
+| PUT /pack-assignments/{id} | policies.manage (tenant-wide) | same body (pack_id cannot change) → 204 |
+| DELETE /pack-assignments/{id} | policies.manage (tenant-wide) | 204 |
+| GET /devices/{id}/effective-packs | policies.read (device) | `{packs: [{pack_id, pack_name, assignment_id, detection, rules: [...]}]}` |
+| GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}`, worst first, at most 1000 |
+
+Alerts: `rule_type` is `pack` (with `pack_id`, `rule_id`, `instance`,
+`assignment_id`, `pack_name`, `rule_name`) or `cloud_vip`.
+`GET /alerts/{id}` adds `knowledge`; `GET /alerts/{id}/knowledge` returns
+`{alert_id, pack_id, pack_name, pack_version, rule_id, rule_name, knowledge}`.
+Notification deliveries have the events `fired`, `resolved` and
+`severity_changed` (an open alert moved between warning and critical);
+webhooks send `alert.<event>` with `assignment_id`, `pack_id`, `rule_id`,
+`instance`, `pack_name`, `rule_name` in `alert` (`policy_id` is gone).
+
 ## Audit log
 
 | Method/Path | Permission | Response |
@@ -534,7 +575,9 @@ Results are read via `GET /devices/{id}/health`.
   sample), and counts of alerts and jobs. Devices enrolled after the period
   are left out.
 - `alerts[]`: alerts open at any point in the period, with `duration_s`
-  (to resolution, or to the end of the period while open). Up to 20,000.
+  (to resolution, or to the end of the period while open), `rule_type`,
+  `pack_id`, `rule_id`, `instance`, `pack_name`, `rule_name` (pack fields
+  null for `cloud_vip`). Up to 20,000.
 - `jobs[]`: jobs created in the period, CloudManager tasks excluded, with a
   readable `name` (script, packages, or OS update action). Up to 50,000.
 - `daily[]`: one entry per UTC day: alerts, jobs and failed jobs, and the

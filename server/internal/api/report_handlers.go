@@ -115,6 +115,8 @@ type reportAlertJSON struct {
 	PackID     *string    `json:"pack_id"` // null outside packs (cloud_vip)
 	RuleID     *string    `json:"rule_id"`
 	Instance   string     `json:"instance"`
+	PackName   *string    `json:"pack_name"` // from the tenant's packs; null when unknown
+	RuleName   *string    `json:"rule_name"`
 	Severity   string     `json:"severity"`
 	Message    string     `json:"message"`
 	Status     string     `json:"status"`
@@ -329,6 +331,10 @@ func (s *Server) handleServiceReport(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		packSet, err := loadPackSet(ctx, tx)
+		if err != nil {
+			return err
+		}
 		if len(alerts) > reportMaxAlerts {
 			alerts, out.AlertsTruncated = alerts[:reportMaxAlerts], true
 		}
@@ -445,9 +451,12 @@ func (s *Server) handleServiceReport(w http.ResponseWriter, r *http.Request) {
 			if dur < 0 {
 				dur = 0
 			}
+			named := store.Alert{PackID: optStr(a.PackID), RuleID: optStr(a.RuleID)}
+			store.NameAlert(packSet.All, &named)
 			out.Alerts = append(out.Alerts, reportAlertJSON{
 				ID: a.ID, DeviceID: a.DeviceID, Hostname: a.Hostname, RuleType: a.RuleType,
 				PackID: optStr(a.PackID), RuleID: optStr(a.RuleID), Instance: a.Instance,
+				PackName: named.PackName, RuleName: named.RuleName,
 				Severity: a.Severity, Message: a.Message, Status: a.Status, FiredAt: a.FiredAt,
 				ResolvedAt: a.ResolvedAt, AckedAt: a.AckedAt, AckedBy: a.AckedBy, DurationS: dur,
 			})

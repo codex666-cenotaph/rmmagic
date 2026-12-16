@@ -31,6 +31,7 @@ type Finding struct {
 type RuleResult struct {
 	PackID       string         `json:"pack_id"`
 	RuleID       string         `json:"rule_id"`
+	RuleName     string         `json:"rule_name"`
 	Instance     string         `json:"instance,omitempty"`
 	State        State          `json:"state"`
 	Message      string         `json:"message"`
@@ -139,6 +140,7 @@ func Evaluate(now time.Time, eff Effective, st DeviceState) Result {
 			}
 			label := ep.Pack.Monitor(er.Rule.Monitor).instanceLabel()
 			for _, r := range rr {
+				r.RuleName = er.Rule.Name
 				res.Rules = append(res.Rules, r)
 				if r.Instance == "" {
 					node.Rules = append(node.Rules, r)

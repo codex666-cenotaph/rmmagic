@@ -3,7 +3,8 @@
 The agent detects well-known software on its host — today **Docker** and
 **Kubernetes** — and, for software it finds active, runs a monitor that
 reports live state (containers, cluster nodes, failing pods) every minute.
-Policies can then alert on that state. Nothing has to be configured per
+The monitoring packs `core.docker` and `core.kubernetes` (docs/PACKS.md)
+alert on that state. Nothing has to be configured per
 host: new and existing hosts are picked up automatically.
 
 ```
@@ -14,7 +15,7 @@ agent start ──► discovery pass ──► POST /agent/v1/discovery ─► d
      └─ every 60s ─► monitors of active software ─► POST /agent/v1/monitors ─► device_monitors
                                                                                    │
                                                 worker (30s) ─ docker / kubernetes ┘
-                                                policy rules ─► alerts + notifications
+                                                monitoring packs ─► alerts + notifications
 ```
 
 ## When detection runs
@@ -64,20 +65,24 @@ Worker nodes have no admin kubeconfig, so they report kubelet health only.
 
 ## Alerting
 
-Add a `docker` and/or `kubernetes` rule to a policy (Policies → *Discovered
-software*). These rules only apply to devices where the software was
-discovered, so a **tenant-wide** policy covers every Docker or Kubernetes
-host, including hosts discovered later.
+Assign the **Docker** (`core.docker`) and/or **Kubernetes**
+(`core.kubernetes`) pack (Monitoring → Assignments). Their detection is the
+discovery result, so they only evaluate devices where the software was
+discovered, and a **tenant-wide** assignment covers every Docker or
+Kubernetes host, including hosts discovered later. Each pack has one rule,
+`health`; its params are set with an override
+(`{"health": {"params": {...}}}`). The tree shows containers / cluster
+nodes as instances under the pack, below the OS node.
 
-`docker` — `{containers?: [glob], ignore?: [glob], severity?}` fires for:
-- the daemon not reachable (`docker:daemon`);
+`core.docker` params — `{containers?: [glob], ignore?: [glob], severity?}` fires for:
+- the daemon not reachable (condition `daemon`);
 - containers that are unhealthy, restarting, dead, or that exited
   non-cleanly / were OOM-killed while their restart policy is `always`,
   `unless-stopped` or `on-failure` (exit codes 0, 130, 137, 143 count as a
   deliberate `docker stop`);
 - each `containers` glob with no running match.
 
-`kubernetes` — `{namespaces?: [glob], ignore_namespaces?: [glob],
+`core.kubernetes` params — `{namespaces?: [glob], ignore_namespaces?: [glob],
 restart_threshold?: n, severity?}` fires for: an unhealthy kubelet, an
 unreachable API, nodes NotReady or under pressure, problem pods, and — with
 `restart_threshold` — pods restarted at least n times (cumulative restart
@@ -88,7 +93,9 @@ Resolution is careful about missing data:
 - Docker daemon down → only the daemon alert is assessed, open container
   alerts are held until the daemon is back;
 - Kubernetes worker or API down → only kubelet/API alerts are assessed;
-- discovery no longer finds the software → all its alerts resolve.
+- discovery no longer finds the software → detection is negative and all
+  its alerts resolve;
+- discovery never ran → detection is unknown and open alerts are held.
 
 Note: every control-plane node of a cluster reports the cluster view, so
 node/pod alerts appear once per control-plane host.
@@ -142,6 +149,7 @@ For telemetry beyond installed/active, implement `discovery.Monitor`
 (`Name()`, `Collect(ctx, Detection) (any, error)`), register it in an
 `init()` with `RegisterMonitor`, and set the rule's `"monitor"` to its name.
 Return an error only when the software itself is unhealthy — that becomes a
-`status: "error"` snapshot. To alert on it, add a rule type next to
-`docker`/`kubernetes` in `server/internal/alerts/software.go` (+ the
-`alerts_rule_type_check` constraint in a migration).
+`status: "error"` snapshot. To alert on it, add a catalogue monitor
+(`packs.BuiltinMonitors`), an evaluator next to `docker`/`kubernetes` in
+`server/internal/packs/software.go`, and a built-in pack manifest in
+`server/internal/packs/builtin/` (docs/PACKS.md).

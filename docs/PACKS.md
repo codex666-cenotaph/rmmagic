@@ -414,7 +414,8 @@ res := packs.Evaluate(now, eff, state)     // state: packs.DeviceState (evalStat
 for each f in res.Findings:
     if no firing alert with f.DedupKey: OpenAlert(rule_type='pack', pack_id, rule_id, instance,
         assignment_id=f.AssignmentID, dedup_key, severity, message, details, channel_ids) + notify "fired"
-    else if severity differs: see open point 1 (escalation)
+    else if severity differs: UpdateAlertSeverity(a, severity, message, details)
+        + notify "severity_changed" to the alert's channel_ids (both directions)
 for each firing alert a not in findings:
     if a.rule_type == 'cloud_vip': skip               // system alerts stay outside packs
     switch:
@@ -423,8 +424,13 @@ for each firing alert a not in findings:
     case packs.Resolvable(res.Evaluated, a.pack_id, a.rule_id, a.dedup_key):
         ResolveAlert(a) + notify "resolved"
     default: leave open                                  // configured but no current data
-store res.Tree and res.Rules (device_pack_health, device_rule_states)
+store res.Tree, res.Detections and res.Rules (device_pack_health, device_rule_states)
 ```
+
+Implemented in `server/internal/worker/alerts.go`. Before the device loop
+the pass resolves alerts of decommissioned devices (as before) and deletes
+the tree and rule states of devices that are no longer active, so no stale
+state lingers in fleet views.
 
 `Result.Evaluated` holds rule keys `<pack>/<rule>` (every condition of the
 rule was assessed) and dedup keys (only that condition). Stale data is never
@@ -446,7 +452,11 @@ ever shown healthy (tested).
 **Device health** (`devices.health` in the API) =
 `packs.Worst(tree.state, SummarizeHealth(device_health checks).Status)`; when
 both are empty, `unknown` as today. `health_reason: pending_reboot` stays
-only when the checks explain the result and the tree is not worse.
+only when the checks explain the result: the tree state is strictly better
+than the checks' (an equal tree state is a second cause, so the reason is
+dropped). Implemented by `store.CombineHealth`, used by the device list,
+search, detail, health endpoint and service reports
+(`store.DeviceHealthMap`).
 
 ## Health tree
 
@@ -458,7 +468,7 @@ only when the checks explain the result and the tree is not worse.
   "children": [
     {"id": "core.agent", "kind": "pack", "pack_id": "core.agent", "name": "Agent", "state": "healthy",
      "assignment_id": "…",
-     "rules": [{"pack_id": "core.agent", "rule_id": "offline", "state": "healthy",
+     "rules": [{"pack_id": "core.agent", "rule_id": "offline", "rule_name": "Device offline", "state": "healthy",
                 "message": "Device offline: 0s", "value": 10.2, "details": {"offline_s": 10.2},
                 "assignment_id": "…", "evaluated": true}]},
     {"id": "core.os", "kind": "pack", "pack_id": "core.os", "name": "Operating system", "state": "warning",
@@ -486,6 +496,10 @@ only when the checks explain the result and the tree is not worse.
   pods/API, IML entries) in the summary message. Instance nodes hold the
   per-instance results.
 - `value` is a number or string, present when a threshold rule judged one.
+- Every rule result carries `rule_name` (the rule's display name), so the
+  tree can be rendered without reading the pack (`policies.read`).
+- `rules` and `children` are absent (or null) on nodes without them; a
+  device with no applicable packs has a root-only tree with `state: ""`.
 
 ## Go API of the packs package
 
@@ -517,14 +531,16 @@ func (e Effective) Configured(packID, ruleID string) bool
 
 // Evaluation
 type DeviceState struct{ /* alerts.DeviceState fields + OS, Detections, ScriptResults */ }
-func Evaluate(now time.Time, eff Effective, st DeviceState) Result   // Findings, Evaluated, Rules, Tree
+func Evaluate(now time.Time, eff Effective, st DeviceState) Result   // Findings, Evaluated, Rules, Tree, Detections
+// Result.Detections: pack id -> DetectPositive|DetectNegative|DetectUnknown for every effective pack
+func (m *Monitor) ValueSpecs() []ValueSpec; func (m *Monitor) InstanceLabel() string   // catalogue-aware, for the API
 func Resolvable(evaluated []string, packID, ruleID, dedupKey string) bool
 func DedupKey(deviceID uuid.UUID, packID, ruleID, condition string) string
 func RuleKey(packID, ruleID string) string
 func Worst(states ...State) State
 func ProbeKey(packID string, index int) string; func MonitorKey(packID, monitorID string) string
 
-// Legacy conversion (data migration reference; remove with the alerts package)
+// Legacy conversion (data migration reference; remove with policies_legacy)
 var LegacyRules map[string]LegacyRule                      // rule_type -> {PackID, RuleID}
 func ConvertLegacyRules(raw json.RawMessage) ([]LegacyAssignment, error)
 func ConvertLegacyAlert(ruleType, dedupKey string) (LegacyAlert, bool)
@@ -538,12 +554,16 @@ same `SoftwareState`, `MonitorState`, `DockerData`, `KubeData`,
 phase). The worker's `evalState`, `softwareState` and `hardwareState` port by
 changing the package name.
 
-`legacy_test.go` proves the conversion: 4000 random policy sets × device
-states run through `alerts.Merge`+`alerts.Evaluate` and through
-`ConvertLegacyRules`+`packs.Merge`+`packs.Evaluate` fire the same conditions
-(mapped dedup key, severity, **message**, attribution via
-`LegacyAssignmentID`, channels), resolve the same open alerts and report the
-same rules configured. Delete that file together with the alerts package.
+Until the switch-over, `legacy_test.go` proved the conversion: 4000 random
+policy sets × device states run through `alerts.Merge`+`alerts.Evaluate`
+and through `ConvertLegacyRules`+`packs.Merge`+`packs.Evaluate` fired the
+same conditions (mapped dedup key, severity, **message**, attribution via
+`LegacyAssignmentID`, channels), resolved the same open alerts and reported
+the same rules configured. The alerts package is gone now; that part of the
+test went with it (commit 3d88ff5 has it). The unit tests of the
+conversion functions stay, and
+`server/internal/api/packs_migration_integration_test.go` checks the SQL
+against them.
 
 ## Database schema
 
@@ -577,7 +597,8 @@ CREATE TABLE monitoring_packs (
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, pack_id),
-    CHECK ((approval = 'approved') = (approved_digest IS NOT NULL AND approved_digest = digest))
+    CHECK ((approval = 'approved') = (approved_digest IS NOT NULL AND approved_digest = digest)),
+    CHECK ((approval = 'not_required') = (NOT has_scripts))
 );
 
 -- Successor of policies: one pack per assignment.
@@ -592,7 +613,7 @@ CREATE TABLE pack_assignments (
     scope_id    uuid,
     scope_tag   text,
     enabled     boolean NOT NULL DEFAULT true,
-    overrides   jsonb NOT NULL DEFAULT '{}',   -- {rule_id: packs.Override}
+    overrides   jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(overrides) = 'object'),  -- {rule_id: packs.Override}
     channel_ids uuid[] NOT NULL DEFAULT '{}',
     created_by  uuid REFERENCES users(id) ON DELETE SET NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
@@ -604,12 +625,14 @@ CREATE TABLE pack_assignments (
 );
 CREATE INDEX pack_assignments_tenant_idx ON pack_assignments (tenant_id, pack_id);
 
--- Latest health tree per device (packs.Node), replaced each pass when it changed.
+-- Latest health tree per device (packs.Node), written every pass.
 CREATE TABLE device_pack_health (
     device_id    uuid PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
     tenant_id    uuid NOT NULL REFERENCES tenants(id),
     state        text CHECK (state IN ('healthy', 'warning', 'critical', 'unknown')),  -- NULL: no packs apply
     tree         jsonb NOT NULL,
+    -- Result.Detections: {pack_id: positive|negative|unknown} (effective-packs view)
+    detections   jsonb NOT NULL DEFAULT '{}',
     evaluated_at timestamptz NOT NULL
 );
 CREATE INDEX device_pack_health_tenant_idx ON device_pack_health (tenant_id, state);
@@ -640,6 +663,10 @@ ALTER TABLE alerts
     ADD COLUMN instance      text NOT NULL DEFAULT '',
     ADD COLUMN assignment_id uuid REFERENCES pack_assignments(id) ON DELETE SET NULL;
 ALTER TABLE alerts DROP CONSTRAINT alerts_rule_type_check;
+-- Severity changes of open alerts are notified (worker algorithm).
+ALTER TABLE notification_deliveries DROP CONSTRAINT notification_deliveries_event_check;
+ALTER TABLE notification_deliveries ADD CONSTRAINT notification_deliveries_event_check
+    CHECK (event IN ('fired', 'resolved', 'severity_changed'));
 -- … data migration (below) …
 ALTER TABLE alerts ADD CONSTRAINT alerts_rule_type_check CHECK (rule_type IN ('pack', 'cloud_vip'));
 ALTER TABLE alerts ADD CONSTRAINT alerts_pack_rule_check
@@ -677,20 +704,31 @@ Storage rules for the worker:
   `state_since = now()` only when `state` changed; delete rows of the device
   not in the result (pack unassigned/undetected). Skip writes when nothing
   changed.
-- `device_pack_health`: upsert when the tree JSON changed (or every pass;
-  it is one row per device). The device's evaluation also runs for devices
-  with no assignments, writing `state NULL` and a root-only tree.
-- The down migration restores `policies` (rename back), `alerts.policy_id`,
-  the old rule_type check and keys by the inverse of the mapping; alerts
-  fired after the upgrade on imported packs are deleted. Assignments created
-  after the upgrade are lost (documented in the release notes).
+- `device_pack_health`: upserted every pass (one row per device, so
+  `evaluated_at` is the last evaluation). The device's evaluation also runs
+  for devices with no assignments, writing `state NULL` and a root-only
+  tree.
+- The down migration restores `policies` (rename back, grants),
+  `alerts.policy_id` (from the assignment id via the md5 mapping), the old
+  rule_type and delivery-event checks and keys by the inverse of the
+  mapping; alerts of imported packs and `severity_changed` deliveries are
+  deleted. Assignments created after the upgrade are lost (documented in
+  the release notes).
+
+The migration is `server/migrations/0049_monitoring_packs.{up,down}.sql`
+and has been run against Postgres 16 (up, down, up again) by
+`packs_migration_integration_test.go`.
 
 ## Data migration
 
 In the same migration, in this order. It is the SQL form of
-`packs.ConvertLegacyRules` / `ConvertLegacyAlert` / `LegacyAssignmentID`; the
-next subtask must add an integration test that runs it on sample policies
-and alerts and compares with the Go functions (JSON-semantic comparison).
+`packs.ConvertLegacyRules` / `ConvertLegacyAlert` / `LegacyAssignmentID`;
+`packs_migration_integration_test.go` runs it on 300 random policies and
+alerts of every legacy form and compares each row with the Go functions
+(JSON-semantic), checks that a firing alert survives the upgrade and the
+first worker pass untouched (same id, no notification), and runs the down
+migration. The SQL below is what the migration file does (helper
+functions are dropped at its end).
 
 **1. Policies → assignments.** One assignment per (policy, rule type present
 as a JSON object), same tenant, name, scope, enabled flag, channels, creator
@@ -704,9 +742,15 @@ CREATE FUNCTION pg_temp.arr(j jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
 CREATE FUNCTION pg_temp.sev(j jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS   -- '' -> warning
   $$ SELECT to_jsonb(CASE WHEN j->>'severity' = 'critical' THEN 'critical' ELSE 'warning' END) $$;
 -- A single legacy threshold at its severity; the other level stays off.
+-- Absent or JSON null -> the Go zero value. (coalesce alone misses JSON
+-- null: p.rules->'x' of {"x": null} is the jsonb 'null', not SQL NULL.)
+-- A value of the wrong type is kept: the override then fails validation
+-- and the rule is held, never firing.
+CREATE FUNCTION pg_temp.nz(v jsonb, dflt jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
+  $$ SELECT CASE WHEN v IS NULL OR jsonb_typeof(v) = 'null' THEN dflt ELSE v END $$;
 CREATE FUNCTION pg_temp.lvl(j jsonb, v jsonb) RETURNS jsonb LANGUAGE sql IMMUTABLE AS
   $$ SELECT jsonb_build_object(CASE WHEN j->>'severity' = 'critical' THEN 'critical' ELSE 'warning' END,
-                               coalesce(v, '0'::jsonb)) $$;
+                               pg_temp.nz(v, '0')) $$;
 
 INSERT INTO pack_assignments (id, tenant_id, pack_id, name, scope_type, scope_id, scope_tag,
                               enabled, overrides, channel_ids, created_by, created_at, updated_at)
@@ -729,12 +773,12 @@ CROSS JOIN LATERAL (VALUES
       'params', jsonb_build_object('instances', pg_temp.arr(p.rules->'disk_pct'->'mounts')))),
   ('hardware', 'core.hardware', 'health', jsonb_build_object('enabled', true,
       'params', jsonb_build_object(
-          'min_health',    coalesce(p.rules->'hardware'->'min_health', '""'),
+          'min_health',    pg_temp.nz(p.rules->'hardware'->'min_health', '""'),
           'kinds',         pg_temp.arr(p.rules->'hardware'->'kinds'),
           'ignore',        pg_temp.arr(p.rules->'hardware'->'ignore'),
-          'iml',           coalesce(p.rules->'hardware'->'iml', 'false'),
-          'stale_after_s', coalesce(p.rules->'hardware'->'stale_after_s', '0'),
-          'severity',      coalesce(p.rules->'hardware'->'severity', '""')))),   -- "" = follow health
+          'iml',           pg_temp.nz(p.rules->'hardware'->'iml', 'false'),
+          'stale_after_s', pg_temp.nz(p.rules->'hardware'->'stale_after_s', '0'),
+          'severity',      pg_temp.nz(p.rules->'hardware'->'severity', '""')))),   -- "" = follow health
   ('docker', 'core.docker', 'health', jsonb_build_object('enabled', true,
       'params', jsonb_build_object(
           'containers', pg_temp.arr(p.rules->'docker'->'containers'),
@@ -744,7 +788,7 @@ CROSS JOIN LATERAL (VALUES
       'params', jsonb_build_object(
           'namespaces',        pg_temp.arr(p.rules->'kubernetes'->'namespaces'),
           'ignore_namespaces', pg_temp.arr(p.rules->'kubernetes'->'ignore_namespaces'),
-          'restart_threshold', coalesce(p.rules->'kubernetes'->'restart_threshold', '0'),
+          'restart_threshold', pg_temp.nz(p.rules->'kubernetes'->'restart_threshold', '0'),
           'severity',          pg_temp.sev(p.rules->'kubernetes'))))
 ) AS c(rule_type, pack_id, rule_id, override)
 WHERE jsonb_typeof(p.rules) = 'object' AND jsonb_typeof(p.rules->c.rule_type) = 'object';
@@ -784,7 +828,9 @@ FROM (VALUES
 ) AS m(rule_type, pack_id, rule_id, instance_prefix)
 WHERE a.rule_type = m.rule_type
   AND (a.dedup_key = a.device_id::text || ':' || a.rule_type
-       OR starts_with(a.dedup_key, a.device_id::text || ':' || a.rule_type || ':'));
+       OR (starts_with(a.dedup_key, a.device_id::text || ':' || a.rule_type || ':')
+           -- an empty condition ('<device>:disk_pct:') is not a legacy key (ConvertLegacyAlert)
+           AND length(a.dedup_key) > length(a.device_id::text) + length(a.rule_type) + 2));
 
 -- Rows of a legacy type whose key does not have that form (none expected):
 -- map the rule, keep the key, and close them if firing (nothing can match them).
@@ -819,12 +865,22 @@ migration now).
 (`monitors[].values` filled from the catalogue for builtin/server monitors;
 built-in packs: `approval: "not_required"`, `imported_at`/`approved_*` null).
 
+Nullability: `monitors[].builtin`, `instances_label` and `interval_s` are
+null where they do not apply (script monitors / monitors without
+instances / non-script monitors); `monitors[].values` is an array (may be
+empty; clients should accept null). In `rules[]` the threshold-only fields
+(`value`, `operator`, `warning`, `critical`, `min`, `max`) and the
+builtin-only `evaluator` are null where they do not apply, `params` is
+null when the rule has none. `reports` is an array (clients should accept
+null). Imported packs whose stored manifest no longer parses are left out
+of the list (and logged by the worker).
+
 | Method/Path | Permission | Body / Response |
 |---|---|---|
 | GET /packs | policies.read | `{packs: [Pack]}` built-in and imported, tree order |
 | GET /packs/{pack_id} | policies.read | `{pack: Pack, manifest}` — `manifest` is the full manifest JSON (script bodies included, so reviewers see what they approve) |
 | GET /packs/{pack_id}/export | policies.read | the manifest as `application/json` with `Content-Disposition: attachment; filename="<pack_id>-<version>.json"` (built-in packs too) |
-| GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` |
+| GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` (note: `version` here, `pack_version` in the alert knowledge endpoint) |
 | POST /packs | policies.manage (tenant-wide) | body: manifest JSON → 201 `{pack: Pack}`. 400 on validation errors (message from `packs.Parse`), 409 if the id exists. `approval` = `not_required` without scripts, else `pending`. Audit `pack.import`. |
 | PUT /packs/{pack_id} | policies.manage (tenant-wide) | body: new manifest (same `id`, else 400) → 200 `{pack, warnings: [string]}`. A changed digest of a pack with scripts resets approval to `pending`. `warnings` lists assignments whose overrides no longer validate (`packs.ValidateOverrides`); they are kept and held (rule unknown). Built-in ids → 400. Audit `pack.update`. |
 | POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise) → 200 `{pack}`. Audit `pack.approve` with the digest. |
@@ -840,10 +896,10 @@ built-in packs: `approval: "not_required"`, `imported_at`/`approved_*` null).
 |---|---|---|
 | GET /pack-assignments?pack_id= | policies.read | `{assignments: [Assignment]}` oldest first |
 | GET /pack-assignments/{id} | policies.read | `Assignment` |
-| POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled, overrides?, channel_ids?}` → 201 `{id}`. Scope validation as for policies (tag normalized). `pack_id` must be built-in or imported (any approval state). `overrides` checked with `packs.ValidateOverrides` (400 with its message). Audit `pack_assignment.create`. |
-| PUT /pack-assignments/{id} | policies.manage (tenant-wide) | same body; `pack_id` cannot change (400) → 204. Audit `pack_assignment.update`. |
+| POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled?, overrides?, channel_ids?}` → 201 `{id}`. `name` max 120; `enabled` defaults to true. Scope validation as for policies (tag normalized). `pack_id` must be built-in or imported (any approval state). `overrides` are decoded strictly (unknown keys → 400) and checked with `packs.ValidateOverrides` (400 with its message); stored re-encoded. Audit `pack_assignment.create`. |
+| PUT /pack-assignments/{id} | policies.manage (tenant-wide) | same body (full replacement); `pack_id` may be omitted, a different one is 400 → 204. Audit `pack_assignment.update`. |
 | DELETE /pack-assignments/{id} | policies.manage (tenant-wide) | 204. Audit `pack_assignment.delete`. |
-| GET /devices/{id}/effective-packs | policies.read on the device | replaces `/devices/{id}/effective-policy`: `{packs: [{pack_id, pack_name, assignment_id, detection: "positive"\|"negative"\|"unknown"\|null, rules: [{rule_id, name, kind, thresholds: {warning, critical}, params, assignment_id, assignment_name, scope_type, error}]}]}` (`packs.Merge` for the device; detection from the last stored tree: in the tree = positive) |
+| GET /devices/{id}/effective-packs | policies.read on the device | replaces `/devices/{id}/effective-policy`: `{packs: [{pack_id, pack_name, assignment_id, detection: "positive"\|"negative"\|"unknown"\|null, rules: [{rule_id, name, kind, thresholds: {warning?, critical?}\|null, params\|null, assignment_id, assignment_name\|null, scope_type\|null, error\|null}]}]}` (`packs.Merge` over the packs the worker evaluates — imported packs awaiting approval are not listed). `detection` is the last pass's outcome (`device_pack_health.detections`), null when the device was not evaluated yet or the pack was not effective then. `thresholds` is null for builtin rules (a level left out of it is off). `assignment_name`/`scope_type` are null when no assignment has an override entry for the rule (it runs on the pack defaults; `assignment_id` is then the pack's nearest assignment). `error` is set when the merged configuration is invalid. |
 
 Removed: `GET/POST /policies`, `GET/PUT/DELETE /policies/{id}`,
 `GET /devices/{id}/effective-policy`. Channels (`/channels`) are unchanged.
@@ -852,24 +908,37 @@ Removed: `GET/POST /policies`, `GET/PUT/DELETE /policies/{id}`,
 
 | Method/Path | Permission | Response |
 |---|---|---|
-| GET /devices/{id}/health | devices.read | extended: `{health, health_reason, checks: [...as today], tree: Node \| null, tree_state: State \| null, evaluated_at \| null}` — `health` = worst of the tree and the checks; `tree` from `device_pack_health` |
+| GET /devices/{id}/health | devices.read | extended: `{health, health_reason, checks: [...as today], tree: Node \| null, tree_state: State \| null, evaluated_at \| null}` — `health` = worst of the tree and the checks; `tree` from `device_pack_health`, null before the first evaluation (a device with no applicable packs has a root-only tree and `tree_state` null) |
 | GET /devices (and /devices/{id}) | devices.read | `health` = worst of `device_pack_health.state` and the checks summary (shape unchanged) |
-| GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | fleet view from `device_rule_states`: `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}`, at most 1000 rows, worst first |
+| GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | fleet view from `device_rule_states` of active devices: `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}` — rule summaries (`instance` "") and instance rows, at most 1000, worst first then longest in that state; an invalid `state` is 400 |
 
 ### Alerts
 
 - Alert object: `policy_id` is replaced by `assignment_id`; new `pack_id`,
-  `rule_id`, `instance`, `pack_name`, `rule_name` (names from the registry;
-  null for `cloud_vip`). `rule_type` is `pack` or `cloud_vip`.
+  `rule_id`, `instance`, `pack_name`, `rule_name` (names from the tenant's
+  packs in any approval state; null for `cloud_vip` and for packs/rules that
+  no longer exist). `rule_type` is `pack` or `cloud_vip`. `assignment_id`
+  is null for `cloud_vip`, for migrated alerts whose policy no longer had
+  the rule, and after the assignment was deleted.
 - `GET /alerts/{id}` additionally carries `knowledge` (markdown, `""` when
   none).
 - `GET /alerts/{id}/knowledge` (alerts.read, scope-checked like
   `GET /alerts/{id}`): `{alert_id, pack_id, pack_name, pack_version, rule_id, rule_name, knowledge}`;
-  `cloud_vip` alerts return a short built-in text.
+  `cloud_vip` alerts return a short built-in text (pack fields null).
+  Names, version and knowledge are null / "" when the pack or rule no
+  longer exists.
+- Notification delivery events: `fired`, `resolved`, `severity_changed`
+  (an open alert moved between warning and critical; its severity, message
+  and details were updated in place). Webhook `event`: `alert.<event>`.
+  Email subjects: `ALERT`, `RESOLVED`, `ESCALATED` (now critical),
+  `DE-ESCALATED` (now warning).
 - Webhook payload `alert`: `policy_id` → `assignment_id`; adds `pack_id`,
-  `rule_id`, `instance`. Email "Rule:" line → `<pack name> / <rule name>`.
-  (Breaking for webhook consumers — release note.)
-- `/reports/service` `alerts[]` gain `pack_id`, `rule_id`, `instance`.
+  `rule_id`, `instance`, `pack_name`, `rule_name`. Email "Rule:" line →
+  `<pack name> / <rule name>` (ids when the pack is gone), plus an
+  "Instance:" line when set. (Breaking for webhook consumers — release
+  note.)
+- `/reports/service` `alerts[]` gain `pack_id`, `rule_id`, `instance`,
+  `pack_name`, `rule_name` (pack fields null for `cloud_vip`).
 
 ## Assistant and MCP tools
 
@@ -888,13 +957,17 @@ Assistant (`server/internal/api/assistant.go`):
   enabled, scope) with the same "confirm target and values first" rule as
   schedules. No import, approve or delete tools (approval is HumanOnly).
 
+Implemented as specified; `update_pack_assignment` reads the current
+assignment through `list_pack_assignments`.
+
 MCP (`mcp/internal/tools`): `rmm_list_packs`, `rmm_get_pack`,
 `rmm_get_pack_knowledge`, `rmm_list_pack_assignments`,
 `rmm_get_pack_assignment`, `rmm_create_pack_assignment` (write),
 `rmm_update_pack_assignment` (write), `rmm_delete_pack_assignment` (write),
 `rmm_get_effective_packs` (replaces `rmm_get_effective_policy`),
 `rmm_get_device_health`, `rmm_get_alert_knowledge`. Remove
-`rmm_list_policies`.
+`rmm_list_policies`. (Done; pack ids are validated client-side so they
+cannot change the request path.)
 
 Dashboard: Policies page → "Monitoring" with Packs (catalogue, detail with
 rules/knowledge, import/export, approval with script review) and
@@ -925,13 +998,12 @@ Not implemented yet; the format above is final for it.
 
 ## Open points and risks
 
-1. **Severity escalation.** Policies had one severity per rule; a threshold
-   rule can now move warning → critical while its alert is open (same dedup
-   key). Recommendation: update `severity`, `message`, `details` of the open
-   alert in place and notify on escalation to critical (new delivery event
-   `escalated`, or re-use `fired`); de-escalation updates silently. Decide in
-   the worker subtask. Not reachable for migrated rules (they have one
-   level).
+1. **Severity escalation — decided.** A threshold rule can move warning ↔
+   critical while its alert is open (same dedup key). The worker updates
+   `severity`, `message` and `details` of the open alert in place and
+   enqueues a `severity_changed` delivery to the alert's channels in both
+   directions. An acknowledgement is kept. Not reachable for migrated rules
+   (they have one level).
 2. **Alert `details` of threshold rules changed** (messages did not): CPU,
    memory, disk and offline alerts carry `value`, `threshold`, `operator`,
    `instance` and the monitor's values (`usage_pct`, `used_bytes`,
@@ -941,13 +1013,16 @@ Not implemented yet; the format above is final for it.
 3. **API breaking changes:** `/policies` removed, `rule_type` values, and
    `policy_id` → `assignment_id` in alerts, webhooks and the effective view.
    Dashboard, assistant and MCP must switch in the same release.
-4. **SQL vs Go conversion** must be tested against each other (integration
-   test with real Postgres); the SQL here is the spec, not yet executed.
-   `pg_temp` functions need the migration to run in one session (golang-migrate
-   does). Known difference on data the API never accepted: a rules document
-   with a wrongly typed field (`"threshold": "high"`) fails Go decoding as a
-   whole (the worker skipped such a policy) while the SQL converts its other
-   rules; an unknown severity string becomes `warning` in both.
+4. **SQL vs Go conversion** is tested against each other on real Postgres
+   (`packs_migration_integration_test.go`; JSON null and absent fields
+   agree, see `pg_temp.nz`). `pg_temp` functions need the migration to run
+   in one session (golang-migrate does). Known difference on data the API
+   never accepted: a rules document with a wrongly typed field
+   (`"threshold": "high"`) fails Go decoding as a whole (the worker skipped
+   such a policy) while the SQL converts its other rules and keeps the
+   wrong value, which makes that override invalid (rule held, never fires);
+   a non-array list becomes `[]`; an unknown severity string becomes
+   `warning` in both.
 5. **Policies with several rules become several assignments** sharing the
    policy's name; editing "the policy" as a whole is no longer possible. The
    UI should group assignments by name/scope.
@@ -968,11 +1043,12 @@ Not implemented yet; the format above is final for it.
 11. **Approval scope**: an imported pack with scripts is unused until
     approved, including its non-script rules. Simpler and safer than partial
     activation; revisit if users ask.
-12. **Registry per tenant per tick**: build `Builtin().With(imported…)` once
-    per tenant pass (cache by the set of digests); `Merge` per device is as
-    cheap as the policy merge.
-13. **Device OS** must be added to `store.EvalDevice` for `os` probes;
-    without it, `os` probes are unknown (no effect on built-in packs).
+12. **Registry per tenant per tick**: `store.LoadPackSet` builds the
+    tenant's registries (all packs for display/validation, usable packs for
+    the worker) and caches parsed packs by digest and registries by the set
+    of digests (process-wide, bounded); `Merge` per device is as cheap as
+    the policy merge.
+13. **Device OS** is in `store.EvalDevice` (`devices.os`) for `os` probes.
 14. **Permissions** reuse `policies.*`; consider `monitoring.read/manage`
     later. Approval additionally needs `scripts.manage` because it lets code
     run on devices.

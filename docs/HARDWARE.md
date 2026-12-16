@@ -123,10 +123,15 @@ until you unlink it. A linked device gets a **Hardware** tab.
 
 ### 5. Alerts
 
-Add the **Hardware** rule to a policy (Alerts › Policies). It applies to
-devices with a linked BMC; other devices are not affected.
+Assign the **Server hardware (BMC)** pack, `core.hardware` (Monitoring →
+Assignments; docs/PACKS.md). Its detection is "a BMC target is linked", so
+it evaluates only devices with a linked BMC; other devices are not
+affected, and unlinking the BMC resolves its alerts. The pack has one rule,
+`health`, whose params are set with an override
+(`{"health": {"params": {...}}}`); components appear as instances
+(`fan:Fan 3`, ...) under the Hardware node of the device's health tree.
 
-| Field | Meaning |
+| Param | Meaning |
 |---|---|
 | `min_health` | `warning` (default) or `critical`: component health that alerts |
 | `kinds` | limit to `system`, `fan`, `temperature`, `power_supply`, `drive`, `storage_controller`, `volume`, `memory`, `processor` (empty: all) |
