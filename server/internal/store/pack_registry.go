@@ -46,7 +46,7 @@ func cachedParse(p ImportedPack) (*packs.Pack, error) {
 	if ok {
 		return pk, nil
 	}
-	pk, err := packs.Parse(p.Manifest)
+	pk, err := packs.ParseStored(p.Manifest)
 	if err != nil {
 		return nil, err
 	}

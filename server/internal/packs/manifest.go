@@ -67,11 +67,19 @@ type Pack struct {
 	Detection Detection `json:"detection"`
 	Monitors  []Monitor `json:"monitors"`
 	Rules     []Rule    `json:"rules"`
-	// Reports is reserved for report definitions; stored and exported
-	// as-is, not interpreted yet.
+	// Reports are report definitions (reports.go). They are kept as
+	// written (raw JSON) so the digest of a stored pack does not depend
+	// on how this server version models them; Validate parses them into
+	// ReportDefs.
 	Reports []json.RawMessage `json:"reports,omitempty"`
 
 	builtin bool
+	// lenientReports: invalid report entries are dropped (ParseStored)
+	// instead of refusing the pack.
+	lenientReports bool
+	reportsParsed  bool
+	reports        []Report
+	reportErrs     []string
 }
 
 // Detection decides whether a pack applies to a device. Probes are OR-ed
@@ -189,6 +197,11 @@ type Rule struct {
 	// Message is the alert text for threshold rules, with placeholders
 	// {hostname} {rule} {instance} {value} {threshold} {unit} {severity}.
 	Message string `json:"message,omitempty"`
+	// HealthyMessage is the rule's text while it is healthy (threshold
+	// rules: per value, placeholders {hostname} {rule} {instance} {value}
+	// {unit}). Message describes the problem and is the alert text; this
+	// describes the good state ("Device online, last seen 20s ago").
+	HealthyMessage string `json:"healthy_message,omitempty"`
 	// Knowledge is markdown for the person or the assistant handling the
 	// alert: what it means, how to check, how to fix.
 	Knowledge string `json:"knowledge,omitempty"`
@@ -403,19 +416,7 @@ func (p *Pack) Validate() error {
 		}
 		seen[r.ID] = true
 	}
-	if len(p.Reports) > 50 {
-		return errors.New("reports: at most 50")
-	}
-	for i, raw := range p.Reports {
-		var rep struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(raw, &rep); err != nil || !localIDRe.MatchString(rep.ID) || rep.Name == "" {
-			return fmt.Errorf("reports[%d]: must be an object with id and name", i)
-		}
-	}
-	return nil
+	return p.validateReports()
 }
 
 // validatePlacement keeps the tree shape fixed: applications under the
@@ -652,8 +653,8 @@ func (p *Pack) validateRule(r *Rule) error {
 	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 120 {
 		return errors.New("name required (max 120 chars)")
 	}
-	if len(r.Message) > 500 || len(r.Knowledge) > maxKnowledge {
-		return fmt.Errorf("message (max 500) or knowledge (max %d) too long", maxKnowledge)
+	if len(r.Message) > 500 || len(r.HealthyMessage) > 200 || len(r.Knowledge) > maxKnowledge {
+		return fmt.Errorf("message (max 500), healthy_message (max 200) or knowledge (max %d) too long", maxKnowledge)
 	}
 	m := p.Monitor(r.Monitor)
 	if m == nil {
@@ -697,8 +698,8 @@ func (p *Pack) validateRule(r *Rule) error {
 		if m.Builtin != ev.Monitor {
 			return fmt.Errorf("evaluator %s needs a %s monitor", r.Evaluator, ev.Monitor)
 		}
-		if r.Value != "" || r.Operator != "" || r.Warning != nil || r.Critical != nil || r.Min != nil || r.Max != nil || r.Message != "" {
-			return errors.New("builtin rules take no value, operator, thresholds, min, max or message")
+		if r.Value != "" || r.Operator != "" || r.Warning != nil || r.Critical != nil || r.Min != nil || r.Max != nil || r.Message != "" || r.HealthyMessage != "" {
+			return errors.New("builtin rules take no value, operator, thresholds, min, max, message or healthy_message")
 		}
 		if _, err := ev.decode(r.Params); err != nil {
 			return fmt.Errorf("params: %w", err)
