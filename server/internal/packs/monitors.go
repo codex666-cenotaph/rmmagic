@@ -145,6 +145,30 @@ func scriptStaleAfter(m *Monitor) time.Duration {
 	return 3 * time.Duration(m.IntervalS) * time.Second
 }
 
+// noDataMessage explains why a monitor has no current data. Script
+// monitors say whether the script never reported, failed (the stored
+// error) or went stale, so a broken script is visible as such — its
+// rules are unknown, never healthy.
+func noDataMessage(now time.Time, packID string, m *Monitor, st DeviceState) string {
+	if m.Source != SourceScript {
+		return "no current data"
+	}
+	res, ok := st.ScriptResults[MonitorKey(packID, m.ID)]
+	switch {
+	case !ok:
+		return "no current data: the script has not reported yet"
+	case now.Sub(res.CollectedAt) > scriptStaleAfter(m):
+		return "no current data: the last script result is older than " + (scriptStaleAfter(m)).String()
+	case res.Error != "":
+		msg := res.Error
+		if len(msg) > 300 {
+			msg = strings.ToValidUTF8(msg[:300], "") + "…"
+		}
+		return "script failed: " + msg
+	}
+	return "no current data"
+}
+
 // observe collects a monitor's values for threshold rules.
 func observe(now time.Time, packID string, m *Monitor, st DeviceState) observation {
 	switch m.Source {

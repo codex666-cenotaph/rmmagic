@@ -241,7 +241,7 @@ func evalThreshold(now time.Time, p *Pack, er *EffectiveRule, st DeviceState, re
 	}
 	obs := observe(now, p.ID, m, st)
 	if !obs.fresh {
-		summary.State, summary.Message = StateUnknown, "no current data"
+		summary.State, summary.Message = StateUnknown, noDataMessage(now, p.ID, m, st)
 		return []RuleResult{summary}
 	}
 	res.Evaluated = append(res.Evaluated, RuleKey(p.ID, rule.ID))

@@ -34,6 +34,12 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
     enabled: canPolicies,
   });
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.listPacks, enabled: canPolicies });
+  // What the agent reported for packs it runs (detection reasons, script runs).
+  const agentResults = useQuery({
+    queryKey: ["device-pack-results", device.id],
+    queryFn: () => api.getDevicePackResults(device.id),
+    refetchInterval: 30_000,
+  });
   // Names of the assignments rules run under when nobody overrides them.
   const assignments = useQuery({
     queryKey: ["pack-assignments"],
@@ -71,7 +77,7 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
         ) : (
           <ul className="health-tree" role="tree" aria-label={`Health of ${device.hostname}`}>
             {packNodes.map((n) => (
-              <TreeNode key={n.id} node={n} depth={0} device={device} />
+              <TreeNode key={n.id} node={n} depth={0} device={device} agent={agentResults.data} />
             ))}
           </ul>
         )}
@@ -115,6 +121,7 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
           effective={effective.data?.packs}
           packs={packs.data?.packs ?? []}
           assignments={assignments.data?.assignments ?? []}
+          agent={agentResults.data}
           error={effective.error}
           loading={effective.isLoading}
         />
@@ -129,10 +136,12 @@ function TreeNode({
   node,
   depth,
   device,
+  agent,
 }: {
   node: api.HealthNode;
   depth: number;
   device: api.Device;
+  agent?: api.DevicePackResults;
 }) {
   const children = node.children ?? [];
   const instances = children.filter((c) => c.kind === "instance");
@@ -145,6 +154,9 @@ function TreeNode({
   const singleRule = rules.length === 1 ? rules[0] : null;
 
   const healthyInst = instances.filter((c) => c.state === "healthy").length;
+  // Script monitors the agent runs for this pack (current digest only).
+  const scriptRuns =
+    node.kind === "pack" ? (agent?.monitors ?? []).filter((m) => m.pack_id === packId && m.current) : [];
   const label = instances[0]?.label?.toLowerCase() ?? "instance";
 
   return (
@@ -198,15 +210,22 @@ function TreeNode({
               ))}
             </ul>
           )}
+          {scriptRuns.length > 0 && (
+            <ul className="ht-rules ht-scripts">
+              {scriptRuns.map((m) => (
+                <ScriptRunLine key={m.monitor_id} run={m} deviceId={device.id} />
+              ))}
+            </ul>
+          )}
         </div>
       </div>
       {(subPacks.length > 0 || (open && instances.length > 0)) && (
         <ul className="ht-children" role="group">
           {subPacks.map((c) => (
-            <TreeNode key={c.id} node={c} depth={depth + 1} device={device} />
+            <TreeNode key={c.id} node={c} depth={depth + 1} device={device} agent={agent} />
           ))}
           {open &&
-            instances.map((c) => <TreeNode key={c.id} node={c} depth={depth + 1} device={device} />)}
+            instances.map((c) => <TreeNode key={c.id} node={c} depth={depth + 1} device={device} agent={agent} />)}
         </ul>
       )}
     </li>
@@ -241,16 +260,86 @@ function RuleLine({
   );
 }
 
+/** runSummary: "exit 0", "exit code 2", "timed out", ... in a few words. */
+function runSummary(m: api.PackMonitorResult): string {
+  if (m.timed_out) return "timed out";
+  if (m.exit_code === null) return "could not run";
+  return `exit ${m.exit_code}`;
+}
+
+// ScriptRunLine: the last run of one script monitor of a pack — what the
+// agent sent and how the server judged it — with the raw output on demand.
+function ScriptRunLine({ run, deviceId }: { run: api.PackMonitorResult; deviceId: string }) {
+  const { can } = useAuth();
+  const [open, setOpen] = useState(false);
+  const output = useQuery({
+    queryKey: ["device-pack-output", deviceId, run.pack_id, run.monitor_id, run.finished_at],
+    queryFn: () => api.getDevicePackResultOutput(deviceId, run.pack_id, run.monitor_id),
+    enabled: open,
+  });
+  const failed = run.error !== "";
+  return (
+    <li
+      className="ht-rule ht-script"
+      data-ai-context={`script monitor "${run.monitor_name}" of pack ${run.pack_id}: last run ${runSummary(run)}${failed ? `, failed: ${run.error}` : ""}`}
+    >
+      <span className={`badge${failed || run.stale ? " badge-warn" : " badge-ok"}`}>
+        {failed ? "failed" : run.stale ? "stale" : "ran"}
+      </span>
+      <span className="ht-rule-name">Script: {run.monitor_name}</span>
+      <span className="ht-rule-msg muted">
+        {runSummary(run)} · {fmtRelative(run.finished_at)}
+        {failed && <> · {run.error}</>}
+        {run.truncated && " · output truncated"}
+      </span>
+      {can("scripts.read") && (
+        <button type="button" className="link-btn knowledge-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide output" : "Output"}
+        </button>
+      )}
+      {open && (
+        <div className="knowledge-inline">
+          {output.isLoading && <p className="muted">Loading…</p>}
+          <ErrorText error={output.error} />
+          {output.data && (
+            <>
+              <div className="muted cell-sub">
+                stdout ({output.data.stdout.length} bytes{output.data.truncated ? ", truncated" : ""}), finished{" "}
+                {fmtTime(output.data.finished_at)}
+              </div>
+              <pre className="output-pre script-run-output">{output.data.stdout || "(empty)"}</pre>
+              {output.data.stderr && (
+                <>
+                  <div className="muted cell-sub">stderr</div>
+                  <pre className="output-pre script-run-output">{output.data.stderr}</pre>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+const AGENT_STATUS_LABEL: Record<NonNullable<api.EffectivePack["agent_status"]>, string> = {
+  delivered: "agent runs it",
+  not_delivered: "not on the agent",
+  not_fetched: "agent too old",
+};
+
 function AppliedPacks({
   effective,
   packs,
   assignments,
+  agent,
   error,
   loading,
 }: {
   effective: api.EffectivePack[] | undefined;
   packs: api.Pack[];
   assignments: api.PackAssignment[];
+  agent?: api.DevicePackResults;
   error: unknown;
   loading: boolean;
 }) {
@@ -291,6 +380,25 @@ function AppliedPacks({
                   </td>
                   <td>
                     <DetectionBadge detection={p.detection} />
+                    {p.agent_status && (
+                      <div className="cell-sub">
+                        <span
+                          className={`badge${p.agent_status === "delivered" ? "" : " badge-warn"}`}
+                          title={p.agent_reason ?? undefined}
+                        >
+                          {AGENT_STATUS_LABEL[p.agent_status]}
+                        </span>
+                        {p.agent_reason && <div className="muted cell-sub">{p.agent_reason}</div>}
+                      </div>
+                    )}
+                    {(agent?.detections ?? [])
+                      .filter((d) => d.pack_id === p.pack_id && d.current)
+                      .map((d) => (
+                        <div key={d.probe_index} className="muted cell-sub" data-probe-index={d.probe_index}>
+                          {d.probe_type || "probe"} #{d.probe_index}: {d.state}
+                          {d.reason ? ` — ${d.reason}` : ""}
+                        </div>
+                      ))}
                   </td>
                   <td>
                     <ul className="applied-rules">

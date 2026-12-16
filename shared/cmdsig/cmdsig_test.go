@@ -48,3 +48,26 @@ func TestDecommissionSignature(t *testing.T) {
 		t.Error("decommission signature not bound to its fields")
 	}
 }
+
+func TestPackBundleSignature(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	payload := []byte(`{"format":1,"packs":[]}`)
+	sig := Sign(priv, PackBundleMessage("dev-a", 1000, 2000, payload))
+	if !Verify(pub, PackBundleMessage("dev-a", 1000, 2000, payload), sig) {
+		t.Fatal("valid signature rejected")
+	}
+	for name, other := range map[string][]byte{
+		"device":  PackBundleMessage("dev-b", 1000, 2000, payload),
+		"issued":  PackBundleMessage("dev-a", 1001, 2000, payload),
+		"expires": PackBundleMessage("dev-a", 1000, 2001, payload),
+		"payload": PackBundleMessage("dev-a", 1000, 2000, []byte(`{"format":1,"packs":[{}]}`)),
+	} {
+		if Verify(pub, other, sig) {
+			t.Errorf("signature still valid with a different %s", name)
+		}
+	}
+	// Domain separation: a command signature never verifies as a bundle.
+	if bytes.Equal(PackBundleMessage("a", 0, 0, nil)[:18], CommandMessage("a", "", 0, nil, 0, 0)[:18]) {
+		t.Error("bundle and command messages share a prefix")
+	}
+}

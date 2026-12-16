@@ -24,6 +24,9 @@ const (
 	// monitorsFreshFor bounds how old a discovered-software monitor
 	// snapshot may be and still be evaluated (agents send every minute).
 	monitorsFreshFor = 5 * time.Minute
+	// packDetectionsFreshFor bounds how old an agent-side detection probe
+	// result may be (agents re-run detection every 10 minutes).
+	packDetectionsFreshFor = time.Hour
 	// deliveryBatch is the max notifications sent per tenant per tick.
 	deliveryBatch = 50
 )
@@ -68,10 +71,17 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		agentDets, agentResults, err := store.ListPackAgentData(ctx, tx)
+		if err != nil {
+			return err
+		}
 
+		digests := usableDigests(set.Usable)
 		for _, dev := range devices {
 			eff := packs.Merge(set.Usable, scopedAssignments(w.Log, assignments, dev))
-			res := packs.Evaluate(now, eff, evalState(now, dev))
+			st := evalState(now, dev)
+			st.Detections, st.ScriptResults = agentState(now, digests, agentDets[dev.DeviceID], agentResults[dev.DeviceID])
+			res := packs.Evaluate(now, eff, st)
 			if err := w.applyFindings(ctx, tx, tenantID, dev, eff, res, firingByDevice[dev.DeviceID]); err != nil {
 				return err
 			}
@@ -265,6 +275,63 @@ func evalState(now time.Time, dev store.EvalDevice) packs.DeviceState {
 	st.Software = softwareState(now, dev)
 	st.Hardware = hardwareState(dev)
 	return st
+}
+
+// agentState converts what the device's agent reported for its packs
+// into the evaluator's input. Only results for a pack's current usable
+// digest count: after an approval is revoked or the pack changes, results
+// of the old digest are never evaluated again. Detection results older
+// than packDetectionsFreshFor and unknown ones are left out (unknown);
+// script results keep their collection time, the evaluator judges their
+// freshness (3 x interval). A stored error makes the monitor's rules
+// unknown; output that no longer decodes counts as an error.
+func agentState(now time.Time, digests map[string]string, dets []store.PackDetection, results []store.PackResult) (map[string]bool, map[string]packs.ScriptResult) {
+	if len(dets) == 0 && len(results) == 0 {
+		return nil, nil
+	}
+	current := func(packID, digest string) bool {
+		d, ok := digests[packID]
+		return ok && d == digest
+	}
+	var detections map[string]bool
+	for _, d := range dets {
+		if !current(d.PackID, d.Digest) || now.Sub(d.ReportedAt) > packDetectionsFreshFor || d.State == packs.DetectUnknown {
+			continue
+		}
+		if detections == nil {
+			detections = map[string]bool{}
+		}
+		detections[packs.ProbeKey(d.PackID, d.ProbeIndex)] = d.State == packs.DetectPositive
+	}
+	var scripts map[string]packs.ScriptResult
+	for _, r := range results {
+		if !current(r.PackID, r.Digest) {
+			continue
+		}
+		sr := packs.ScriptResult{CollectedAt: r.CollectedAt, Error: r.Error}
+		if sr.Error == "" {
+			if len(r.Output) == 0 || json.Unmarshal(r.Output, &sr.Output) != nil {
+				sr.Error = "stored output is unreadable"
+			}
+		}
+		if scripts == nil {
+			scripts = map[string]packs.ScriptResult{}
+		}
+		scripts[packs.MonitorKey(r.PackID, r.MonitorID)] = sr
+	}
+	return detections, scripts
+}
+
+// usableDigests maps the id of every usable pack that needs the agent to
+// its digest (computed once per pass).
+func usableDigests(reg *packs.Registry) map[string]string {
+	out := map[string]string{}
+	for _, p := range reg.List() {
+		if packs.NeedsAgent(p) {
+			out[p.ID] = p.Digest()
+		}
+	}
+	return out
 }
 
 // hardwareState decodes the device's BMC snapshot. Staleness is judged

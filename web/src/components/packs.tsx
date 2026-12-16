@@ -71,7 +71,7 @@ export function probeText(p: api.PackProbe): string {
     case "file":
       return `File ${p.path ?? ""} exists`;
     case "registry":
-      return `Registry ${p.key ?? ""}${p.value ? `\\${p.value}` : ""}`;
+      return `Registry ${p.key ?? ""}${p.value ? `\\${p.value}` : ""}${p.match ? ` matches /${p.match}/` : ""}`;
     case "process":
       return `Process ${p.name ?? ""} runs`;
     case "script":

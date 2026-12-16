@@ -2,6 +2,8 @@ package discovery
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -43,7 +45,15 @@ type Env struct {
 	Processes func(ctx context.Context) (map[string]bool, error)
 	// Run executes argv without a shell and returns combined output.
 	Run func(ctx context.Context, argv []string) (string, error)
+	// Registry reads a registry key (value "" = only check the key
+	// exists) and returns the value's data as text. A missing key or
+	// value is an error wrapping ErrRegistryNotFound.
+	Registry func(key, value string) (string, error)
 }
+
+// ErrRegistryNotFound: the registry key or value does not exist (always
+// the case off Windows).
+var ErrRegistryNotFound = errors.New("registry key or value not found")
 
 // DefaultEnv probes the real machine.
 func DefaultEnv() Env {
@@ -54,6 +64,7 @@ func DefaultEnv() Env {
 		Services:  services,
 		Processes: processes,
 		Run:       run,
+		Registry:  registryLookup,
 	}
 }
 
@@ -132,51 +143,147 @@ type probeRun struct {
 
 	svcOnce sync.Once
 	svcs    map[string]string
+	svcErr  error
 	procOnc sync.Once
 	procs   map[string]bool
+	procErr error
 }
 
 func newProbeRun(env Env) *probeRun { return &probeRun{env: env} }
 
+// Outcome is a three-valued probe result.
+type Outcome int
+
+const (
+	Negative Outcome = iota
+	Positive
+	// Unknown: the probe could not be judged (the service or process
+	// list could not be read, a registry read failed for another reason
+	// than "not found", a bad pattern).
+	Unknown
+)
+
+func (o Outcome) String() string {
+	switch o {
+	case Positive:
+		return "positive"
+	case Unknown:
+		return "unknown"
+	}
+	return "negative"
+}
+
+// ProbeResult is the outcome of one probe with a short human-readable
+// detail: the evidence when positive, the reason otherwise.
+type ProbeResult struct {
+	Outcome Outcome
+	Detail  string
+}
+
 // check evaluates one probe and returns a short evidence string when it
 // matches.
 func (pr *probeRun) check(ctx context.Context, p Probe) (string, bool) {
+	r := pr.check3(ctx, p)
+	return r.Detail, r.Outcome == Positive
+}
+
+// check3 evaluates one probe, three-valued.
+func (pr *probeRun) check3(ctx context.Context, p Probe) ProbeResult {
+	pos := func(ev string) ProbeResult { return ProbeResult{Positive, ev} }
+	neg := func(why string) ProbeResult { return ProbeResult{Negative, why} }
+	unk := func(why string) ProbeResult { return ProbeResult{Unknown, why} }
 	switch p.Type {
 	case ProbeBinary:
 		if path, err := pr.env.LookPath(p.Target); err == nil {
-			return "binary " + path, true
+			return pos("binary " + path)
 		}
+		return neg("binary " + p.Target + " not found")
 	case ProbeFile:
-		if m, err := pr.env.Glob(p.Target); err == nil && len(m) > 0 {
-			return "file " + m[0], true
+		m, err := pr.env.Glob(p.Target)
+		switch {
+		case err != nil:
+			return unk("bad path pattern " + p.Target + ": " + err.Error())
+		case len(m) > 0:
+			return pos("file " + m[0])
 		}
+		return neg("no file matches " + p.Target)
 	case ProbeSocket:
 		if err := pr.env.Dial(ctx, "unix", p.Target); err == nil {
-			return "socket " + p.Target, true
+			return pos("socket " + p.Target)
 		}
+		return neg("socket " + p.Target + " does not accept connections")
 	case ProbeTCP:
 		if err := pr.env.Dial(ctx, "tcp", p.Target); err == nil {
-			return "tcp " + p.Target, true
+			return pos("tcp " + p.Target)
 		}
+		return neg("tcp " + p.Target + " does not accept connections")
 	case ProbeService:
-		pr.svcOnce.Do(func() { pr.svcs, _ = pr.env.Services(ctx) })
+		pr.svcOnce.Do(func() { pr.svcs, pr.svcErr = pr.env.Services(ctx) })
+		if pr.svcErr != nil && len(pr.svcs) == 0 {
+			return unk("service list unavailable: " + pr.svcErr.Error())
+		}
 		state, ok := pr.svcs[p.Target]
-		if ok && (p.State == "" || p.State == state) {
-			return "service " + p.Target + " " + state, true
+		switch {
+		case ok && (p.State == "" || p.State == state):
+			return pos("service " + p.Target + " " + state)
+		case ok:
+			return neg("service " + p.Target + " is " + state + ", not " + p.State)
 		}
+		return neg("service " + p.Target + " not found")
 	case ProbeProcess:
-		pr.procOnc.Do(func() { pr.procs, _ = pr.env.Processes(ctx) })
-		if pr.procs[p.Target] {
-			return "process " + p.Target, true
+		pr.procOnc.Do(func() { pr.procs, pr.procErr = pr.env.Processes(ctx) })
+		if pr.procErr != nil && len(pr.procs) == 0 {
+			return unk("process list unavailable: " + pr.procErr.Error())
 		}
+		if pr.procs[p.Target] {
+			return pos("process " + p.Target)
+		}
+		return neg("no process named " + p.Target)
 	case ProbeCommand:
 		out, err := pr.env.Run(ctx, append([]string{p.Target}, p.Args...))
 		if err == nil && (p.re == nil || p.re.MatchString(out)) {
-			return "command " + p.Target, true
+			return pos("command " + p.Target)
 		}
+		return neg("command " + p.Target + " did not succeed")
+	case ProbeRegistry:
+		if pr.env.Registry == nil {
+			return neg("registry probes match on Windows only")
+		}
+		data, err := pr.env.Registry(p.Target, p.Value)
+		what := p.Target
+		if p.Value != "" {
+			what += " value " + p.Value
+		}
+		switch {
+		case errors.Is(err, ErrRegistryNotFound):
+			return neg("registry " + what + " not found")
+		case err != nil:
+			return unk("registry " + what + ": " + err.Error())
+		case p.re != nil && !p.re.MatchString(data):
+			return neg(fmt.Sprintf("registry %s is %q, does not match %s", what, truncate(data, 100), p.Match))
+		}
+		return pos("registry " + what)
 	}
-	return "", false
+	return unk("unknown probe type " + p.Type)
 }
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+// Checker evaluates single probes, three-valued, sharing the expensive
+// whole-system snapshots (service and process lists) between them. Use
+// one per pass: the snapshots are taken once.
+type Checker struct{ pr *probeRun }
+
+// NewChecker returns a Checker over env.
+func NewChecker(env Env) *Checker { return &Checker{pr: newProbeRun(env)} }
+
+// Check evaluates p, which must have been validated (Probe.Validate).
+func (c *Checker) Check(ctx context.Context, p Probe) ProbeResult { return c.pr.check3(ctx, p) }
 
 // Evaluate runs a validated rule's probes and returns the detection.
 func Evaluate(ctx context.Context, env Env, r *Rule) Detection {

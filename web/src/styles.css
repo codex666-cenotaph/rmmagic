@@ -8497,3 +8497,21 @@ button.ht-toggle:hover:not(:disabled) {
   align-items: center;
   flex-wrap: wrap;
 }
+
+/* Script monitor runs under a pack in the device health tree */
+.ht-scripts {
+  margin-top: 2px;
+}
+
+.ht-script .badge {
+  font-size: 10.5px;
+}
+
+pre.script-run-output {
+  max-height: 260px;
+  overflow: auto;
+  margin: 4px 0 6px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

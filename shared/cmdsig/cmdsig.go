@@ -1,6 +1,7 @@
 // Package cmdsig signs the frames the server sends an agent that make it
-// act: CommandRequest (run a script, install packages, ...) and
-// Decommission. TLS authenticates the connection, but it ends at the
+// act: CommandRequest (run a script, install packages, ...),
+// Decommission, and the monitoring-pack bundle (scripts the agent runs on
+// a schedule). TLS authenticates the connection, but it ends at the
 // server's reverse proxy; with these signatures an agent runs only what
 // the server itself issued, for this device, even if TLS is intercepted
 // or a proxy is compromised.
@@ -44,6 +45,22 @@ func DecommissionMessage(deviceID string, uninstall bool, issuedUnix int64) []by
 	}
 	b = append(b, u)
 	return binary.BigEndian.AppendUint64(b, uint64(issuedUnix))
+}
+
+// PackBundleMessage is the byte string a monitoring-pack bundle signature
+// covers (shared/packbundle): the device it is for, when it was issued
+// and until when it is valid (unix milliseconds), and the SHA-256 of the
+// exact payload bytes. The agent rebuilds it with its own device id, so a
+// bundle signed for another device never verifies; issued-at lets it
+// refuse a replayed older bundle, expires-at bounds how long a captured
+// one is any use.
+func PackBundleMessage(deviceID string, issuedAtMs, expiresAtMs int64, payload []byte) []byte {
+	sum := sha256.Sum256(payload)
+	b := []byte("rmm-pack-bundle-v1")
+	b = field(b, []byte(deviceID))
+	b = binary.BigEndian.AppendUint64(b, uint64(issuedAtMs))
+	b = binary.BigEndian.AppendUint64(b, uint64(expiresAtMs))
+	return field(b, sum[:])
 }
 
 func field(b, v []byte) []byte {

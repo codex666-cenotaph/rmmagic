@@ -74,6 +74,10 @@ type Server struct {
 	// failed (bad-token) attempts per address that stops token guessing.
 	enrollLimiter     *rateLimiter
 	enrollFailLimiter *rateLimiter
+	// packSyncLimiter / packResultsLimiter bound the monitoring-pack
+	// agent endpoints per device.
+	packSyncLimiter    *rateLimiter
+	packResultsLimiter *rateLimiter
 
 	// bundled is the outcome of registering the agent binaries compiled
 	// into this server image (see bundled_agents.go), shown on Agent
@@ -90,17 +94,19 @@ type Server struct {
 
 func NewServer(st *store.Store, box *secrets.Box, log *slog.Logger, cookieSecure bool) *Server {
 	return &Server{
-		Store:             st,
-		Box:               box,
-		Log:               log,
-		CookieSecure:      cookieSecure,
-		SessionTTL:        12 * time.Hour,
-		TOTPIssuer:        "rmmagic",
-		BlastRadius:       defaultBlastRadius,
-		loginLimiter:      newRateLimiter(10, time.Minute),
-		enrollLimiter:     newRateLimiter(enrollPerMinute, time.Minute),
-		enrollFailLimiter: newRateLimiter(10, time.Minute),
-		Winget:            winget.NewCatalog(os.Getenv("RMM_WINGET_SOURCE_URL")),
+		Store:              st,
+		Box:                box,
+		Log:                log,
+		CookieSecure:       cookieSecure,
+		SessionTTL:         12 * time.Hour,
+		TOTPIssuer:         "rmmagic",
+		BlastRadius:        defaultBlastRadius,
+		loginLimiter:       newRateLimiter(10, time.Minute),
+		enrollLimiter:      newRateLimiter(enrollPerMinute, time.Minute),
+		enrollFailLimiter:  newRateLimiter(10, time.Minute),
+		packSyncLimiter:    newRateLimiter(packSyncPerMinute, time.Minute),
+		packResultsLimiter: newRateLimiter(packResultsPerMinute, time.Minute),
+		Winget:             winget.NewCatalog(os.Getenv("RMM_WINGET_SOURCE_URL")),
 	}
 }
 
@@ -292,6 +298,8 @@ func (s *Server) Routes() []Route {
 		{Method: "PUT", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdatePackAssignment},
 		{Method: "DELETE", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeletePackAssignment},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/effective-packs", Perm: auth.PermPoliciesRead, Handler: s.handleEffectivePacks},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/pack-results", Perm: auth.PermDevicesRead, Handler: s.handleDevicePackResults},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/pack-results/{pack_id}/{monitor_id}/output", Perm: auth.PermScriptsRead, Handler: s.handleDevicePackResultOutput},
 		{Method: "GET", Pattern: "/api/v1/health/rules", Perm: auth.PermDevicesRead, Handler: s.handleFleetRuleStates},
 
 		{Method: "GET", Pattern: "/api/v1/alerts", Perm: auth.PermAlertsRead, Handler: s.handleListAlerts},
@@ -406,6 +414,8 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/agent/v1/inventory", Public: true, Handler: s.handleAgentInventory},
 		{Method: "POST", Pattern: "/agent/v1/discovery", Public: true, Handler: s.handleAgentDiscovery},
 		{Method: "POST", Pattern: "/agent/v1/monitors", Public: true, Handler: s.handleAgentMonitors},
+		{Method: "POST", Pattern: "/agent/v1/packs", Public: true, Handler: s.handleAgentPacks},
+		{Method: "POST", Pattern: "/agent/v1/pack-results", Public: true, Handler: s.handleAgentPackResults},
 		{Method: "GET", Pattern: "/agent/v1/releases/{id}/download", Public: true, Handler: s.handleAgentReleaseDownload},
 
 		// Installer download: the latest agent binary for an os/arch, fetched

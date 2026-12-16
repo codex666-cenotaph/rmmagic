@@ -248,6 +248,9 @@ func runServe(log *slog.Logger) {
 			mux.Handle("/agent/v1/inventory", srv.Handler())
 			mux.Handle("/agent/v1/discovery", srv.Handler())
 			mux.Handle("/agent/v1/monitors", srv.Handler())
+			// Monitoring packs, agent phase: signed bundle, results.
+			mux.Handle("/agent/v1/packs", srv.Handler())
+			mux.Handle("/agent/v1/pack-results", srv.Handler())
 			// Subtree mount so the {id} download route reaches the API mux.
 			mux.Handle("/agent/v1/releases/", srv.Handler())
 			// Hardware collectors (rmmcollector): enroll, targets, snapshots.

@@ -9,7 +9,7 @@ everything needed to monitor it:
 | Part | What it is |
 |---|---|
 | **detection** | Probes that decide whether the pack applies to a device. Monitors and rules only run where detection is positive. |
-| **monitors** | Where values come from: `builtin` (data the agent already sends), `server` (computed by the server), `script` (a script the agent runs — later phase). |
+| **monitors** | Where values come from: `builtin` (data the agent already sends), `server` (computed by the server), `script` (a script the agent runs, see [Agent phase](#agent-phase-script-monitors)). |
 | **rules** | Turn monitor values into `healthy` / `warning` / `critical`: a generic `threshold` rule, or a named `builtin` Go evaluator (Docker, Kubernetes, hardware, service state). |
 | **knowledge** | Markdown per rule: what the alert means and what to do, for the technician and the AI assistant. |
 | **reports** | Report definitions. Reserved in the format; not interpreted yet. |
@@ -23,7 +23,7 @@ Results form a **health tree** per device that rolls up to the device's
 health, next to the existing script health checks (`device_health`).
 
 This document is the contract for the server (store, worker, API), the
-dashboard, the assistant/MCP tools and the later agent phase. The pure Go
+dashboard, the assistant/MCP tools and the agent. The pure Go
 implementation is `server/internal/packs` (no I/O); the built-in packs are
 the manifests in `server/internal/packs/builtin/*.json`, embedded in the
 server binary and valid examples of the format.
@@ -235,13 +235,17 @@ if one is unknown, else positive.
 | `software` | `name`: a discovery rule name (`docker`, `kubernetes`, ...; docs/DISCOVERY.md) | server | discovery found it installed, or a fresh monitor snapshot exists / the last discovery pass checked and did not find it / discovery never ran |
 | `bmc` | – | server | a BMC target is linked / none |
 | `service` | `name` | server | the fresh service list contains it / does not / service list stale |
-| `file` | `path` (path or glob) | agent | reported by the agent (later phase); unknown until reported |
-| `registry` | `key`, optional `value` | agent | idem |
-| `process` | `name` | agent | idem |
-| `script` | `scripts` (one per OS, see monitors) | agent | exit 0 = positive; needs approval |
+| `file` | `path` (path or glob) | agent | a match exists / none / bad pattern |
+| `registry` | `key` (`HKLM\…`, `HKU\…`, `HKCC\…`, `HKCR\…` or the long hive names; not HKCU), optional `value`, optional `match` (RE2 on the value's data as text; needs `value`) | agent | key (and value, and match) found / not found, and always negative off Windows / the registry read failed otherwise |
+| `process` | `name` | agent | a process with that name runs / none / process list unreadable |
+| `script` | `scripts` (one per OS, see monitors) | agent | exit 0 / non-zero exit or no variant for the device OS / timeout (60 s) or could not start; needs approval |
 
 Agent-side probe results are keyed `ProbeKey(pack_id, index)` =
-`"<pack id>#<index in probes>"`.
+`"<pack id>#<index in probes>"`. Until the agent reports a probe (or when
+its report is older than an hour, or the agent says unknown), it is
+unknown. The agent also evaluates the server-side probe types itself
+(`bmc` as unknown) only to decide whether to run the pack's monitors; the
+server's judgement of them is what counts for alerting.
 
 What detection does to evaluation:
 
@@ -277,7 +281,7 @@ Freshness windows are the worker's (`statsWindow`, `servicesFreshFor`,
 `monitorsFreshFor`); the worker keeps deciding them when it builds
 `packs.DeviceState`.
 
-`source: script` monitors run a script on the agent (later phase):
+`source: script` monitors run a script on the agent ([Agent phase](#agent-phase-script-monitors)):
 
 | Field | Rules |
 |---|---|
@@ -287,13 +291,20 @@ Freshness windows are the worker's (`statsWindow`, `servicesFreshFor`,
 | `instances` | Optional `{label}` (1–60 chars): the monitor reports instances. |
 | `values` | 1–50 `{name, type: number\|string, unit?, decimals? (0–6), format?: "duration"}`; unit/decimals/format for numbers only. |
 
-A script result is **current for 3 × `interval_s`**; a failed run (non-zero
-exit, timeout, unparseable output) makes its rules unknown.
+A script result is **current for 3 × `interval_s`** (counted from when the
+server received it, minus how long the agent held it); a failed run
+(non-zero exit, timeout, output over 64 KiB, unparseable output, the
+interpreter could not start) makes its rules unknown with the message
+`script failed: <reason>`, and holds their open alerts. A monitor that has
+not reported says so (`no current data: the script has not reported
+yet`). Nothing about a script ever shows healthy without a current,
+successful, parsed run.
 
 ### Script monitor output contract
 
-The script prints **one JSON object** on stdout (stderr is ignored, the exit
-code must be 0):
+The script prints **one JSON object** on stdout (stderr is not parsed; the
+agent keeps up to 8 KiB of it for the dashboard; the exit code must be 0;
+leading and trailing white space is ignored):
 
 ```json
 {
@@ -566,8 +577,8 @@ func LegacyAssignmentID(policyID uuid.UUID, packID string) uuid.UUID   // = md5(
 `packs.DeviceState` has the same fields as `alerts.DeviceState` (and the
 same `SoftwareState`, `MonitorState`, `DockerData`, `KubeData`,
 `HardwareState` types, moved), plus `OS` (from `devices.os`; add it to
-`store.EvalDevice`), `Detections` and `ScriptResults` (nil until the agent
-phase). The worker's `evalState`, `softwareState` and `hardwareState` port by
+`store.EvalDevice`), `Detections` and `ScriptResults` (filled by the
+worker from what agents report, see [Agent phase](#agent-phase-script-monitors)). The worker's `evalState`, `softwareState` and `hardwareState` port by
 changing the package name.
 
 Until the switch-over, `legacy_test.go` proved the conversion: 4000 random
@@ -915,7 +926,7 @@ of the list (and logged by the worker).
 | POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled?, overrides?, channel_ids?}` → 201 `{id}`. `name` max 120; `enabled` defaults to true. Scope validation as for policies (tag normalized). `pack_id` must be built-in or imported (any approval state). `overrides` are decoded strictly (unknown keys → 400) and checked with `packs.ValidateOverrides` (400 with its message); stored re-encoded. Audit `pack_assignment.create`. |
 | PUT /pack-assignments/{id} | policies.manage (tenant-wide) | same body (full replacement); `pack_id` may be omitted, a different one is 400 → 204. Audit `pack_assignment.update`. |
 | DELETE /pack-assignments/{id} | policies.manage (tenant-wide) | 204. Audit `pack_assignment.delete`. |
-| GET /devices/{id}/effective-packs | policies.read on the device | replaces `/devices/{id}/effective-policy`: `{packs: [{pack_id, pack_name, assignment_id, detection: "positive"\|"negative"\|"unknown"\|null, rules: [{rule_id, name, kind, thresholds: {warning?, critical?}\|null, params\|null, assignment_id, assignment_name\|null, scope_type\|null, error\|null}]}]}` (`packs.Merge` over the packs the worker evaluates — imported packs awaiting approval are not listed). `detection` is the last pass's outcome (`device_pack_health.detections`), null when the device was not evaluated yet or the pack was not effective then. `thresholds` is null for builtin rules (a level left out of it is off). `assignment_name`/`scope_type` are null when no assignment has an override entry for the rule (it runs on the pack defaults; `assignment_id` is then the pack's nearest assignment). `error` is set when the merged configuration is invalid. |
+| GET /devices/{id}/effective-packs | policies.read on the device | replaces `/devices/{id}/effective-policy`: `{packs: [{pack_id, pack_name, assignment_id, detection: "positive"\|"negative"\|"unknown"\|null, rules: [{rule_id, name, kind, thresholds: {warning?, critical?}\|null, params\|null, assignment_id, assignment_name\|null, scope_type\|null, error\|null}]}]}` (`packs.Merge` over the packs the worker evaluates — imported packs awaiting approval are not listed). `detection` is the last pass's outcome (`device_pack_health.detections`), null when the device was not evaluated yet or the pack was not effective then. `thresholds` is null for builtin rules (a level left out of it is off). `assignment_name`/`scope_type` are null when no assignment has an override entry for the rule (it runs on the pack defaults; `assignment_id` is then the pack's nearest assignment). `error` is set when the merged configuration is invalid. Each pack also has `agent_status` (`delivered` / `not_delivered` / `not_fetched` — the agent never fetched a bundle, i.e. is older than 0.1.1) and `agent_reason` for packs with agent-side probes or script monitors, null for the others ([Agent phase](#agent-phase-script-monitors)). |
 
 Removed: `GET/POST /policies`, `GET/PUT/DELETE /policies/{id}`,
 `GET /devices/{id}/effective-policy`. Channels (`/channels`) are unchanged.
@@ -1004,24 +1015,183 @@ tree; alert detail shows knowledge.
 
 ## Agent phase: script monitors
 
-Not implemented yet; the format above is final for it.
+Agents from 0.1.1 run what imported packs need from them: agent-side
+detection probes (`file`, `registry`, `process`, `script`) and `script`
+monitors. Older agents never ask; such packs stay unknown on their
+devices, and `GET /devices/{id}/effective-packs` says `agent_status:
+"not_fetched"` ("agent too old") for them. No existing endpoint or
+websocket frame changed.
 
-- `GET /agent/v1/packs` (device-signed): for the device, the approved
-  imported packs (and any built-in packs with agent-side probes) whose
-  assignments apply: `{packs: [{pack_id, version, digest, probes: [{index, type, name?, path?, key?, value?, script?: {language, body}}], monitors: [{monitor_id, interval_s, timeout_s, script: {language, body}}]}]}` —
-  only agent-side probes, only the script variant for the device's OS. The
-  agent caches by digest.
-- `POST /agent/v1/pack-results` (device-signed):
-  `{collected_at, detections: [{pack_id, index, detected: bool}], monitors: [{pack_id, monitor_id, collected_at, exit_code, timed_out, stdout, error?}]}` —
-  stdout ≤ 64 KiB. The server parses each with `packs.ParseScriptOutput`
-  (failure → stored `error`) into a table
-  `device_pack_results(tenant_id, device_id, pack_id, monitor_id, collected_at, error, output jsonb, PK (device_id, pack_id, monitor_id))`
-  and `device_pack_detections(…, pack_id, probe_index, detected, reported_at)`;
-  the worker loads them into `DeviceState.ScriptResults` /
-  `DeviceState.Detections`.
-- Scripts run as the agent (root / SYSTEM): only packs whose approval matches
-  the current digest are delivered; the agent should refuse a script whose
-  pack digest it was not given.
+```
+server                                             agent (root / SYSTEM)
+  POST /agent/v1/packs  ───── signed bundle ─────►  verify (pinned key, device, newer, not expired)
+    (every 5 min + jitter, and when the key         store <state-dir>/packs-bundle.json (0600)
+     is pinned on a connection)                     detection every 10 min (+ on a new bundle)
+                                                    script monitors while detection is positive
+  POST /agent/v1/pack-results ◄── raw results ──    (each on its interval; batched every 30 s)
+    validate against the delivered bundle,
+    parse (packs.ParseScriptOutput), store
+  worker: DeviceState.Detections / ScriptResults → Evaluate → tree, alerts
+```
+
+The bundle travels on its own HTTPS endpoint rather than in the discovery
+response: discovery runs every 6 hours, and a revoked approval must reach
+the agent within minutes.
+
+### Delivery: the signed bundle
+
+`POST /agent/v1/packs` (device-signed, body `{agent_version}`, 6
+requests/min per device) answers `{payload, signature}` (base64;
+`shared/packbundle`). The payload:
+
+```json
+{"format": 1, "device_id": "…", "issued_at_ms": 1765900000000, "expires_at_ms": 1766159200000,
+ "packs": [{"pack_id": "acme.queue", "name": "Acme queue", "version": "1.0.0", "digest": "<sha256>",
+            "match": "all",
+            "probes": [{"index": 0, "type": "os", "os": ["linux"]},
+                       {"index": 1, "type": "file", "path": "/etc/acme-queue.conf"}],
+            "monitors": [{"monitor_id": "depth", "name": "Queue depth", "interval_s": 60, "timeout_s": 20,
+                          "script": {"language": "bash", "body": "…"}}]}]}
+```
+
+- **Which packs:** `packs.AgentPacks(packs.Merge(usable, assignments of the
+  device), device OS)` — packs in the usable registry (so a pack with
+  scripts only at its approved digest), with an enabled assignment
+  covering the device, that have an agent-side probe or a script monitor
+  with a variant for the device OS. Per pack: **every** detection probe
+  (so the agent can combine `match` like the server; a script probe only
+  with the variant for the device OS) and the script monitors an enabled
+  rule reads, for the device OS. No rules, thresholds, knowledge or
+  secrets. An empty bundle means "run nothing".
+- **Signature:** Ed25519 with the server's command-signing key (derived
+  from the master key; the key agents pin from HelloAck;
+  `gateway.CommandSigningKey`) over
+  `cmdsig.PackBundleMessage(device_id, issued_at_ms, expires_at_ms,
+  sha256(payload bytes))`, domain-separated from command signatures.
+- **The agent accepts a bundle only if** a command key is pinned (none
+  pinned → refused; unlike commands there is no unsigned fallback), the
+  signature verifies with its **own** device id, the payload names that
+  device, `format` is 1, `issued_at_ms` is **strictly newer** than the
+  last bundle it accepted (a replayed older bundle is refused; the last
+  issued-at is persisted), at most 10 minutes in the future,
+  `expires_at_ms` is after now and at most 7 days after issue (the server
+  issues 72 h), and the content is within the limits (ids, digests,
+  languages, interval 60–86400 s, timeout ≤ min(3600, interval), body ≤
+  64 KiB, ≤ 200 packs). The server keeps issued-at strictly increasing per
+  device (`device_pack_bundles`) even if its clock steps back.
+- **On refusal** the agent logs it and keeps running its last valid
+  bundle. A pack missing from a new valid bundle (unassigned, approval
+  revoked, changed digest) is stopped at once, including a script that
+  is running. An **expired** bundle stops everything until a fresh one
+  arrives, which bounds how long a captured bundle keeps working, and how
+  long scripts keep running on an agent that cannot reach the server.
+- **Persistence:** the verified envelope and the last issued-at are kept
+  in `<state-dir>/packs-bundle.json` (0600; the state dir is root-only)
+  and verified again at start (`Reopen`: same checks, issued-at equal to
+  the stored one), so monitors resume after a restart before the server
+  answers. Without a master key the server answers 503 and nothing runs.
+
+### Detection on the agent
+
+The agent evaluates each probe three-valued with the discovery probe
+engine (`discovery.Checker`), records a reason for each, and combines them
+with the pack's `match` exactly like the server. `file` = glob match;
+`process` = process name; `registry` = Windows registry, read-only,
+64-bit view (`golang.org/x/sys/windows/registry`; data as text: strings
+as-is, multi-strings one per line, integers in decimal, binary as hex);
+`service` / `os` / `software` from the agent's own service list, OS and
+discovery results; `bmc` unknown; `script` = the script variant for the
+OS, exit 0 positive, timeout 60 s, result reused for 30 min per digest.
+Detection runs every 10 minutes and right after a new bundle. The results
+of the agent-side probes are reported (`state` + `reason`) every pass.
+
+### Script monitors on the agent
+
+- Run only while the pack's detection (as the agent judges it) is
+  **positive**; negative or unknown stops them (a running script is killed
+  and its result dropped).
+- Each monitor runs on its own `interval_s`: first run 5 s + a random part
+  of min(interval, 60 s) after detection turns positive, then
+  `interval_s` + up to 10 % jitter after the previous run **ended**, and
+  never sooner than `interval_s` after the previous start (also after a
+  detection flap or a new bundle of the same digest). Runs of one monitor
+  never overlap; at most 4 scripts run at once (2 on Windows, where each
+  run starts PowerShell).
+- Scripts run through the agent's only script executor
+  (`agentexec.Run`, also used for script jobs): body in a private 0700
+  temp file removed afterwards, the language's interpreter (`bash`,
+  `python3`, `powershell -NonInteractive -File`, `cmd.exe /c`), own
+  process group killed as a whole on timeout (`taskkill /T` on Windows),
+  stdout capped at 64 KiB and stderr at 8 KiB as they are produced.
+- The agent parses nothing: it reports raw stdout, stderr, exit code,
+  timed-out, start and end. Results are batched (every 30 s, at most 5
+  monitors per request) and the latest per monitor is kept until the
+  server accepted it.
+
+### Ingest
+
+`POST /agent/v1/pack-results` (device-signed, ≤ 4 MiB, ≤ 400 detections,
+≤ 50 monitors, 12 requests/min per device):
+
+```json
+{"sent_at": "…",
+ "detections": [{"pack_id": "acme.queue", "digest": "…", "index": 1, "state": "positive", "reason": "file /etc/acme-queue.conf"}],
+ "monitors": [{"pack_id": "acme.queue", "digest": "…", "monitor_id": "depth", "started_at": "…", "finished_at": "…",
+               "exit_code": 0, "timed_out": false, "error": "", "stdout": "{\"values\":{\"depth\":12}}", "stderr": "", "truncated": false}]}
+```
+
+- Every entry must be in the bundle the device **last fetched**
+  (`device_pack_bundles`: pack, digest, agent-side probe index, monitor id)
+  and the digest must still be the pack's usable digest; anything else is
+  ignored (counted in the `202 {accepted, ignored}` answer and logged).
+- The server judges each run: timed out, could not run, no exit code,
+  non-zero exit, output over 64 KiB → an error; else
+  `packs.ParseScriptOutput` → the parsed output or its error. Text is
+  stored as valid UTF-8 without NUL, capped.
+- `collected_at` = receipt time − (`sent_at` − `finished_at`), clamped to
+  0–24 h: a result the agent held during an outage is not fresh on
+  arrival, and the agent's clock offset cancels out. An older run never
+  replaces a newer one.
+- Tables (migration `0050_pack_agent_results`, RLS like 0049):
+  `device_pack_bundles(device_id PK, tenant_id, packs jsonb, content_sha256, issued_at, fetched_at)`,
+  `device_pack_detections(tenant_id, device_id, pack_id, digest, probe_index, state, reason, reported_at, PK (device_id, pack_id, probe_index))`,
+  `device_pack_results(tenant_id, device_id, pack_id, digest, monitor_id, started_at, finished_at, collected_at, exit_code, timed_out, error, output jsonb, stdout, stderr, truncated, PK (device_id, pack_id, monitor_id))`.
+  Recording a new bundle deletes the detections and results it no longer
+  covers.
+- **Worker:** loads them per pass into `DeviceState.Detections` (only
+  `positive`/`negative` of the current digest reported within an hour) and
+  `DeviceState.ScriptResults` (current digest only; stored error or
+  unreadable output → `Error`). After an approval is revoked or the pack
+  changes, results of the old digest are never evaluated again (and are
+  deleted at the next delivery).
+- Dashboard: `GET /devices/{id}/pack-results` (devices.read) and
+  `…/pack-results/{pack_id}/{monitor_id}/output` (scripts.read: raw
+  output can contain anything the script read). The device health tab
+  shows each script monitor's last run under its pack node (exit code,
+  time, failure reason, output on demand) and, per applied pack, whether
+  the agent runs it and each agent-side probe's state and reason.
+
+### Authoring on the agent side
+
+- Write the script to print the [output contract](#script-monitor-output-contract)
+  and exit 0; print diagnostics to stderr. It runs as root / SYSTEM with
+  the agent's environment, no parameters and no network restriction —
+  keep it read-only and fast; the timeout kills its whole process group.
+- Test it on a host before importing: `rmmagent packs test --manifest
+  pack.json [--monitor ID] [--no-monitors]` evaluates the detection and
+  runs the monitors once (the variant for the host's OS), printing each
+  probe's state and reason, the raw stdout/stderr, and a local check of
+  the output against the declared values (exit code 3 when a check
+  fails). It runs the local file unsigned, as the invoking user — it is
+  the author's tool, not part of the agent service. The server's
+  validation on import and its parsing of results stay authoritative.
+- On a managed host, `rmmagent packs status` shows the bundle the agent
+  runs (verified against the pinned key), its validity and each pack's
+  detection with reasons, without starting monitors (detection script
+  probes do run).
+- Windows: write `powershell` variants; every run starts PowerShell, so
+  keep `interval_s` generous; registry probes read the 64-bit view of the
+  machine hives.
 
 ## Open points and risks
 
@@ -1079,3 +1249,15 @@ Not implemented yet; the format above is final for it.
 14. **Permissions** reuse `policies.*`; consider `monitoring.read/manage`
     later. Approval additionally needs `scripts.manage` because it lets code
     run on devices.
+15. **Agent-side detection is judged twice.** The agent combines all
+    probes of a pack (server-side types from its own view, `bmc` unknown)
+    to decide whether to run monitors; the server combines its own
+    server-side judgement with the agent's reports to decide what
+    alerts. When they disagree (e.g. a service list fresh on one side
+    only) monitors may not run while the server expects them: the rules
+    are then unknown (stale), never healthy.
+16. **Bundle expiry** (72 h) stops pack scripts on an agent that cannot
+    reach the server for that long; they resume with the next bundle.
+17. **Registry key validation** (`HKLM\…`, no HKCU) was added with the
+    agent phase; an imported pack stored earlier with another hive no
+    longer parses and is skipped (logged) until it is updated.

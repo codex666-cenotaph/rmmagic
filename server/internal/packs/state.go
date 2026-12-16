@@ -40,11 +40,12 @@ type DeviceState struct {
 
 	// Detections holds agent-side probe results (file, registry,
 	// process, script) keyed by ProbeKey(packID, index). Absent = not
-	// reported (unknown). Later phase; nil today.
+	// reported (unknown). Filled by the worker from what the agent
+	// reported (docs/PACKS.md "Agent phase").
 	Detections map[string]bool
 
 	// ScriptResults holds the latest script monitor results keyed by
-	// MonitorKey(packID, monitorID). Later phase; nil today.
+	// MonitorKey(packID, monitorID), from what the agent reported.
 	ScriptResults map[string]ScriptResult
 }
 

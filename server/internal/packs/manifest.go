@@ -34,7 +34,7 @@ const BuiltinPrefix = "core."
 const (
 	SourceBuiltin = "builtin" // data the agent already sends (stats, services, monitor snapshots)
 	SourceServer  = "server"  // computed by the server (last seen, BMC snapshot)
-	SourceScript  = "script"  // a script the agent runs (later phase; needs approval when imported)
+	SourceScript  = "script"  // a script the agent runs (needs approval when imported)
 )
 
 // Rule kinds.
@@ -83,7 +83,7 @@ type Detection struct {
 
 // Probe types. always, os, software, bmc and service are judged by the
 // server from data it has; file, registry, process and script are run by
-// the agent (later phase) and reported per probe (DeviceState.Detections).
+// the agent and reported per probe (DeviceState.Detections).
 const (
 	ProbeAlways   = "always"
 	ProbeOS       = "os"
@@ -106,9 +106,13 @@ type Probe struct {
 	Name string `json:"name,omitempty"`
 	// file: a path or glob that must exist.
 	Path string `json:"path,omitempty"`
-	// registry: a key (HKLM\...) that must exist, optionally a value in it.
+	// registry: a key (HKLM\...) that must exist, optionally a value in
+	// it, optionally with data matching the regular expression Match
+	// (RE2; the value's data as text: strings as-is, numbers in decimal,
+	// multi-strings one per line).
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
+	Match string `json:"match,omitempty"`
 	// script: exit code 0 = detected; one variant per OS.
 	Scripts []Script `json:"scripts,omitempty"`
 }
@@ -494,8 +498,8 @@ func (pr *Probe) validate() error {
 		}
 		return false
 	}
-	name, path, key, scripts, oses := pr.Name != "", pr.Path != "", pr.Key != "" || pr.Value != "", len(pr.Scripts) > 0, len(pr.OS) > 0
-	tooLong := len(pr.Name) > 256 || len(pr.Path) > 1024 || len(pr.Key) > 1024 || len(pr.Value) > 256
+	name, path, key, scripts, oses := pr.Name != "", pr.Path != "", pr.Key != "" || pr.Value != "" || pr.Match != "", len(pr.Scripts) > 0, len(pr.OS) > 0
+	tooLong := len(pr.Name) > 256 || len(pr.Path) > 1024 || len(pr.Key) > 1024 || len(pr.Value) > 256 || len(pr.Match) > 256
 	if tooLong {
 		return errors.New("field too long")
 	}
@@ -523,7 +527,18 @@ func (pr *Probe) validate() error {
 		}
 	case ProbeRegistry:
 		if pr.Key == "" || has(name, path, scripts, oses) {
-			return errors.New("registry needs key (and optionally value) only")
+			return errors.New("registry needs key (and optionally value and match) only")
+		}
+		if err := validRegistryKey(pr.Key); err != nil {
+			return err
+		}
+		if pr.Match != "" {
+			if pr.Value == "" {
+				return errors.New("registry match needs a value")
+			}
+			if _, err := regexp.Compile(pr.Match); err != nil {
+				return fmt.Errorf("registry match: %w", err)
+			}
 		}
 	case ProbeScript:
 		if has(name, path, key, oses) {
@@ -532,6 +547,24 @@ func (pr *Probe) validate() error {
 		return validateScripts(pr.Scripts)
 	default:
 		return fmt.Errorf("unknown probe type %q", pr.Type)
+	}
+	return nil
+}
+
+// registryRoots are the hives a registry probe may read (long and short
+// names, case-insensitive).
+var registryRoots = []string{"HKEY_LOCAL_MACHINE", "HKLM", "HKEY_USERS", "HKU", "HKEY_CURRENT_CONFIG", "HKCC", "HKEY_CLASSES_ROOT", "HKCR"}
+
+// validRegistryKey checks a registry probe key: <root>\<path>, where the
+// root is a machine-wide hive (HKEY_CURRENT_USER is the agent's own
+// profile, SYSTEM's, and never what an author means).
+func validRegistryKey(key string) error {
+	root, rest, _ := strings.Cut(key, `\`)
+	if !slices.ContainsFunc(registryRoots, func(r string) bool { return strings.EqualFold(r, root) }) {
+		return errors.New(`registry key must start with HKLM\, HKU\, HKCC\ or HKCR\ (or the long names)`)
+	}
+	if strings.Trim(rest, `\`) == "" {
+		return errors.New("registry key needs a path below the hive")
 	}
 	return nil
 }

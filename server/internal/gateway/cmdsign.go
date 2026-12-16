@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/shared/cmdsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
@@ -20,12 +21,18 @@ const commandKeyLabel = "agent-command-signing-v1"
 // frames then go out unsigned, which agents accept only until they have
 // pinned a key.
 func (g *Gateway) commandKey() ed25519.PrivateKey {
-	g.cmdKeyOnce.Do(func() {
-		if g.Box != nil {
-			g.cmdKey = ed25519.NewKeyFromSeed(g.Box.Derive(commandKeyLabel))
-		}
-	})
+	g.cmdKeyOnce.Do(func() { g.cmdKey = CommandSigningKey(g.Box) })
 	return g.cmdKey
+}
+
+// CommandSigningKey derives the server's command-signing key from the
+// master key (nil without one). The API signs monitoring-pack bundles
+// with it, so agents verify them against the key they pinned.
+func CommandSigningKey(box *secrets.Box) ed25519.PrivateKey {
+	if box == nil {
+		return nil
+	}
+	return ed25519.NewKeyFromSeed(box.Derive(commandKeyLabel))
 }
 
 // CommandPublicKey is sent to agents in HelloAck (nil without a key).

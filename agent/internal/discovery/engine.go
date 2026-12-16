@@ -44,6 +44,9 @@ type Engine struct {
 
 	mu   sync.Mutex
 	last []Detection
+	// ran: a pass completed (or its result was restored from disk), so
+	// last says what is installed; before that, nothing is known.
+	ran bool
 	// monitored holds rule names whose monitor runs. A rule joins when it
 	// is seen active and stays while installed, so a daemon that goes
 	// down after being discovered keeps being reported (as an error)
@@ -189,9 +192,22 @@ func (e *Engine) Discover(ctx context.Context) Report {
 		}
 	}
 	e.last = rep.Detections
+	e.ran = true
 	e.mu.Unlock()
 	e.saveState()
 	return rep
+}
+
+// Installed returns the names of the software the last pass found
+// installed; ran is false before any pass (nothing is known yet).
+func (e *Engine) Installed() (names map[string]bool, ran bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	names = map[string]bool{}
+	for _, d := range e.last {
+		names[d.Name] = true
+	}
+	return names, e.ran
 }
 
 // Last returns the detections of the most recent pass.
@@ -277,6 +293,7 @@ func (e *Engine) loadState() {
 		e.monitored[n] = true
 	}
 	e.last = st.Detections
+	e.ran = true
 }
 
 func (e *Engine) saveState() {

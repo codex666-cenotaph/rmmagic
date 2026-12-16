@@ -44,6 +44,15 @@ once a release is rolled out to them (or per device from the Software tab).
 `rmmagent discover [--monitors]` runs a pass locally and prints the result —
 useful to check a rule on a host.
 
+Monitoring packs reuse the same probe engine for their agent-side
+detection (`file`, `process`, `registry`; docs/PACKS.md "Agent phase"),
+three-valued: a probe is positive, negative, or unknown when it could not
+be judged (service or process list unreadable, a registry read failing
+for another reason than "not found", a bad glob), each with a reason the
+dashboard shows. `rmmagent packs status` prints the packs the agent runs
+and their detection; `rmmagent packs test --manifest FILE` runs a pack's
+detection and script monitors once for authoring.
+
 ## When monitoring runs
 
 A monitor runs for software that is installed **and has been seen active**.
@@ -130,6 +139,7 @@ and within `active`, and an active match implies installed.
 | `service` | systemd unit / Windows service | it exists (and is in `state`, if set) |
 | `process` | process name | a process with that name runs |
 | `command` | executable (+ `args`) | it exits 0 (and output matches `match`) |
+| `registry` | registry key (`HKLM\SOFTWARE\...`; `HKU`, `HKCC`, `HKCR` too, not `HKCU`), optional `value`, optional `match` (regex on the value's data as text, needs `value`) | the key (value) exists (and matches); Windows only, never matches elsewhere |
 
 A probe's optional `variant` is recorded when it matches (e.g. `k3s`,
 `microk8s`), which is how one rule tells distributions apart.

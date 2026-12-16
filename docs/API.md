@@ -549,8 +549,19 @@ merge semantics, health tree, JSON shapes) is docs/PACKS.md.
 | POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled?, overrides?, channel_ids?}` → 201 `{id}`; 400 on an unknown pack or invalid overrides |
 | PUT /pack-assignments/{id} | policies.manage (tenant-wide) | same body (pack_id cannot change) → 204 |
 | DELETE /pack-assignments/{id} | policies.manage (tenant-wide) | 204 |
-| GET /devices/{id}/effective-packs | policies.read (device) | `{packs: [{pack_id, pack_name, assignment_id, detection, rules: [...]}]}` |
+| GET /devices/{id}/effective-packs | policies.read (device) | `{packs: [{pack_id, pack_name, assignment_id, detection, agent_status, agent_reason, rules: [...]}]}` — `agent_status` (`delivered`, `not_delivered`, `not_fetched` = the agent never fetched a pack bundle, i.e. built before 0.1.1) for packs with agent-side probes or script monitors, else null |
+| GET /devices/{id}/pack-results | devices.read (device) | what the agent reported for its packs: `{bundle: {fetched_at, issued_at, pack_ids} \| null, detections: [{pack_id, probe_index, probe_type, state, reason, reported_at, current}], monitors: [{pack_id, monitor_id, monitor_name, interval_s, started_at, finished_at, collected_at, exit_code, timed_out, error, output, output_bytes, truncated, current, stale}]}` — `error` non-empty = failed run (rules unknown); `output` is the parsed script output; `current` = reported for the pack's approved digest |
+| GET /devices/{id}/pack-results/{pack_id}/{monitor_id}/output | scripts.read (device) | `{pack_id, monitor_id, finished_at, exit_code, stdout, stderr, truncated}` — raw output of the last run (stdout ≤ 64 KiB, stderr ≤ 8 KiB) |
 | GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}`, worst first, at most 1000 |
+
+Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
+agents built before 0.1.1 never call them). Details: docs/PACKS.md,
+"Agent phase".
+
+| Method/Path | Body | Response |
+|---|---|---|
+| POST /agent/v1/packs | `{agent_version}` (at most 4 KiB) | 200 `{payload, signature}` (base64): the device's monitoring-pack bundle signed with the server's command key (`shared/packbundle`); 503 without a master key; 429 above 6 requests/min per device |
+| POST /agent/v1/pack-results | `{sent_at, detections: [{pack_id, digest, index, state, reason}], monitors: [{pack_id, digest, monitor_id, started_at, finished_at, exit_code, timed_out, error, stdout, stderr, truncated}]}` (at most 4 MiB, 400 detections, 50 monitors) | 202 `{accepted, ignored}` — entries not covered by the bundle the device last fetched, or of a digest that is no longer approved, are ignored; 429 above 12 requests/min per device |
 
 Alerts: `rule_type` is `pack` (with `pack_id`, `rule_id`, `instance`,
 `assignment_id`, `pack_name`, `rule_name`) or `cloud_vip`.

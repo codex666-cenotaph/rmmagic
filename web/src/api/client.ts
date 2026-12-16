@@ -1024,6 +1024,8 @@ export interface PackProbe {
   path?: string;
   key?: string;
   value?: string;
+  /** registry: regular expression the value's data must match. */
+  match?: string;
   scripts?: PackScript[];
 }
 
@@ -1317,12 +1319,72 @@ export interface EffectivePack {
   assignment_id: string;
   /** From the last stored tree; null when the device was not evaluated yet. */
   detection: Detection | null;
+  /**
+   * For packs with agent-side probes or script monitors: whether the
+   * device's agent runs them. "not_fetched": the agent never fetched a
+   * pack bundle (built before 0.1.1); null for packs that need nothing
+   * from the agent.
+   */
+  agent_status: "delivered" | "not_delivered" | "not_fetched" | null;
+  agent_reason: string | null;
   rules: EffectivePackRule[];
 }
 
 /** The packs that apply to a device after merging its assignments. */
 export const getEffectivePacks = (deviceId: string) =>
   request<{ packs: EffectivePack[] }>("GET", `/devices/${deviceId}/effective-packs`);
+
+/** One agent-side detection probe result (file, registry, process, script). */
+export interface PackDetectionResult {
+  pack_id: string;
+  probe_index: number;
+  /** "" when the pack changed since (current false). */
+  probe_type: string;
+  state: Detection;
+  reason: string;
+  reported_at: string;
+  /** Reported for the pack's approved digest. */
+  current: boolean;
+}
+
+/** The last run of a pack's script monitor on the device (agent phase). */
+export interface PackMonitorResult {
+  pack_id: string;
+  monitor_id: string;
+  monitor_name: string;
+  interval_s: number | null;
+  started_at: string;
+  finished_at: string;
+  /** When the server counts it as collected (freshness: 3 × interval). */
+  collected_at: string;
+  exit_code: number | null;
+  timed_out: boolean;
+  /** Why the run counts as failed (rules unknown); "" when it succeeded. */
+  error: string;
+  /** Parsed script output; null when the run failed. */
+  output: { values?: Record<string, number | string>; instances?: { name: string; values: Record<string, number | string> }[] } | null;
+  output_bytes: number;
+  truncated: boolean;
+  current: boolean;
+  stale: boolean;
+}
+
+export interface DevicePackResults {
+  /** The bundle the agent last fetched; null when it never did (agent too old). */
+  bundle: { fetched_at: string; issued_at: string; pack_ids: string[] } | null;
+  detections: PackDetectionResult[];
+  monitors: PackMonitorResult[];
+}
+
+export const getDevicePackResults = (deviceId: string) =>
+  request<DevicePackResults>("GET", `/devices/${deviceId}/pack-results`);
+
+/** Raw stdout/stderr of a script monitor's last run (needs scripts.read). */
+export const getDevicePackResultOutput = (deviceId: string, packId: string, monitorId: string) =>
+  request<{ pack_id: string; monitor_id: string; finished_at: string; exit_code: number | null; stdout: string; stderr: string; truncated: boolean }>(
+    "GET",
+    `/devices/${deviceId}/pack-results/${encodeURIComponent(packId)}/${encodeURIComponent(monitorId)}/output`,
+  );
 
 /** One rule result in the health tree (instance absent = rule summary). */
 export interface RuleResult {

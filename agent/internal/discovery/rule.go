@@ -28,6 +28,10 @@ const (
 	ProbeService = "service" // Target is a system service (systemd unit / Windows service); State optional
 	ProbeProcess = "process" // Target is a process name that must be running
 	ProbeCommand = "command" // Target + Args are executed (no shell); exit 0 and optional Match regex
+	// ProbeRegistry: Target is a registry key (HKLM\...) that must exist;
+	// with Value, that value must exist; with Match, its data (as text)
+	// must match the regex. Windows only: never matches elsewhere.
+	ProbeRegistry = "registry"
 )
 
 // Probe is one piece of evidence. A probe that matches contributes its
@@ -40,6 +44,7 @@ type Probe struct {
 	Match   string   `json:"match,omitempty"`   // command: regex the output must match
 	State   string   `json:"state,omitempty"`   // service: required state, e.g. "running"; empty = present
 	Variant string   `json:"variant,omitempty"` // label recorded when this probe matches
+	Value   string   `json:"value,omitempty"`   // registry: value name inside the key
 
 	re *regexp.Regexp
 }
@@ -75,7 +80,7 @@ type Rule struct {
 var ruleNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 var validProbeTypes = []string{
-	ProbeBinary, ProbeFile, ProbeSocket, ProbeTCP, ProbeService, ProbeProcess, ProbeCommand,
+	ProbeBinary, ProbeFile, ProbeSocket, ProbeTCP, ProbeService, ProbeProcess, ProbeCommand, ProbeRegistry,
 }
 
 // Validate checks the rule and compiles its regexes. Must be called
@@ -96,15 +101,8 @@ func (r *Rule) Validate() error {
 			if !slices.Contains(validProbeTypes, p.Type) {
 				return fmt.Errorf("rule %s: unknown probe type %q", r.Name, p.Type)
 			}
-			if p.Target == "" {
-				return fmt.Errorf("rule %s: %s probe needs a target", r.Name, p.Type)
-			}
-			if p.Match != "" {
-				re, err := regexp.Compile(p.Match)
-				if err != nil {
-					return fmt.Errorf("rule %s: bad match regex: %w", r.Name, err)
-				}
-				p.re = re
+			if err := p.Validate(); err != nil {
+				return fmt.Errorf("rule %s: %w", r.Name, err)
 			}
 		}
 	}
@@ -121,6 +119,31 @@ func (r *Rule) Validate() error {
 			return errors.New("rule " + r.Name + ": version pattern needs a capture group")
 		}
 		v.re = re
+	}
+	return nil
+}
+
+// Validate checks one probe and compiles its regex. Probes used outside a
+// Rule (monitoring-pack detection) are validated with it too.
+func (p *Probe) Validate() error {
+	if !slices.Contains(validProbeTypes, p.Type) {
+		return fmt.Errorf("unknown probe type %q", p.Type)
+	}
+	if p.Target == "" {
+		return fmt.Errorf("%s probe needs a target", p.Type)
+	}
+	if p.Value != "" && p.Type != ProbeRegistry {
+		return fmt.Errorf("%s probe takes no value", p.Type)
+	}
+	if p.Match != "" {
+		if p.Type == ProbeRegistry && p.Value == "" {
+			return errors.New("registry match needs a value")
+		}
+		re, err := regexp.Compile(p.Match)
+		if err != nil {
+			return fmt.Errorf("bad match regex: %w", err)
+		}
+		p.re = re
 	}
 	return nil
 }

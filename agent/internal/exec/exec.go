@@ -27,8 +27,10 @@ type ScriptSpec struct {
 
 // Result is the outcome of a script execution.
 type Result struct {
-	Output     []byte
-	Truncated  bool
+	Output    []byte
+	Truncated bool
+	// Stderr is set only with Options.Separate (Output is then stdout).
+	Stderr     []byte
 	ExitCode   int
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -111,14 +113,45 @@ func RunPackage(ctx context.Context, spec PackageSpec, install bool, timeoutS ui
 	return r
 }
 
-// RunScript executes the script described by spec and returns the result.
-// It respects ctx for cancellation but also honours timeoutS independently.
+// RunScript executes the script described by spec and returns the result
+// (stdout and stderr combined, capped at 1 MiB). It respects ctx for
+// cancellation but also honours timeoutS independently.
 func RunScript(ctx context.Context, spec ScriptSpec, timeoutS uint32) Result {
 	if timeoutS == 0 {
 		timeoutS = 300
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
+	return Run(ctx, Options{Spec: spec, Timeout: time.Duration(timeoutS) * time.Second})
+}
+
+// Options configures Run.
+type Options struct {
+	Spec    ScriptSpec
+	Timeout time.Duration
+	// OutputCap bounds captured output (each stream when Separate);
+	// 0 = 1 MiB. Output past the cap is discarded as it arrives, so a
+	// script printing without end cannot exhaust the agent's memory.
+	OutputCap int
+	// Separate captures stderr apart from stdout (Result.Stderr), for
+	// callers that parse stdout (monitoring-pack script monitors).
+	Separate bool
+}
+
+// Run executes a script: the body goes to a private temp file (0700,
+// removed afterwards) run by the language's interpreter, in its own
+// process group (job of processes on Windows) so a timeout or
+// cancellation kills everything the script started, not only the
+// interpreter. This is the agent's only script executor: commands and
+// monitoring-pack scripts both use it.
+func Run(ctx context.Context, o Options) Result {
+	if o.Timeout <= 0 {
+		o.Timeout = 300 * time.Second
+	}
+	if o.OutputCap <= 0 {
+		o.OutputCap = outputCapBytes
+	}
+	runCtx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
+	spec := o.Spec
 
 	tmp, err := os.CreateTemp("", "rmm-script-*"+langExtension(spec.Language))
 	if err != nil {
@@ -145,40 +178,71 @@ func RunScript(ctx context.Context, spec ScriptSpec, timeoutS uint32) Result {
 
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Env = buildEnv(spec.Parameters)
+	killProcessTree(cmd)
+	// Grandchildren that keep the output pipes open must not hold Wait
+	// past the kill.
+	cmd.WaitDelay = 5 * time.Second
 
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	stdout := &cappedBuffer{max: o.OutputCap}
+	stderr := stdout
+	if o.Separate {
+		stderr = &cappedBuffer{max: o.OutputCap}
+	}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	started := time.Now()
 	runErr := cmd.Run()
 	finished := time.Now()
 
-	output := buf.Bytes()
-	truncated := false
-	if len(output) > outputCapBytes {
-		output = output[:outputCapBytes]
-		truncated = true
-	}
-
 	r := Result{
-		Output:     output,
-		Truncated:  truncated,
+		Output:     stdout.buf.Bytes(),
+		Truncated:  stdout.truncated,
 		StartedAt:  started,
 		FinishedAt: finished,
+	}
+	if o.Separate {
+		r.Stderr = stderr.buf.Bytes()
 	}
 
 	if runErr != nil {
 		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
-			r.ExitCode = exitErr.ExitCode()
-		} else if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		switch {
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+			// Killed by the timeout (the exit status is the kill's).
 			r.Err = context.DeadlineExceeded
-		} else {
+			r.ExitCode = -1
+		case errors.As(runErr, &exitErr):
+			r.ExitCode = exitErr.ExitCode()
+		default:
 			r.Err = runErr
 		}
 	}
 	return r
+}
+
+// cappedBuffer keeps the first max bytes written and discards the rest,
+// remembering that it did. Writes never fail, so the script is not
+// killed by a broken pipe for printing too much.
+type cappedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if room := c.max - c.buf.Len(); room < len(p) {
+		c.truncated = true
+		if room > 0 {
+			c.buf.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	c.buf.Write(p)
+	return len(p), nil
 }
 
 func langExtension(lang string) string {

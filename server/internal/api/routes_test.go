@@ -24,6 +24,12 @@ func TestEveryRouteDeclaresAuthorization(t *testing.T) {
 		// discovery_handlers.go.
 		"POST /agent/v1/discovery": true,
 		"POST /agent/v1/monitors":  true,
+		// Monitoring packs, agent phase (pack_agent_handlers.go): same
+		// device body signature, per-device rate limits; the bundle is
+		// Ed25519-signed for the device, results are checked against
+		// what was delivered.
+		"POST /agent/v1/packs":        true,
+		"POST /agent/v1/pack-results": true,
 		// Device-authenticated in-handler: Ed25519 signature over the
 		// request path (see handleAgentReleaseDownload).
 		"GET /agent/v1/releases/{id}/download": true,

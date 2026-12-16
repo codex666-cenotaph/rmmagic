@@ -6,8 +6,14 @@
 //	    localhost, or with --allow-insecure / RMM_ALLOW_INSECURE=1)
 //	run [--state-dir DIR] [--discovery-interval 6h] [--allow-insecure]
 //	    connect and serve (systemd entrypoint)
-//	discover [--state-dir DIR]
+//	discover [--state-dir DIR] [--monitors]
 //	    run software discovery once and print the result (diagnostics)
+//	packs status [--state-dir DIR]
+//	    show the monitoring-pack bundle this agent runs (verified against
+//	    the pinned key) and evaluate its detection now
+//	packs test --manifest FILE [--monitor ID] [--no-monitors]
+//	    pack authoring: run a manifest's detection and script monitors
+//	    once on this host and check their output (unsigned, local file)
 //	version
 package main
 
@@ -146,6 +152,9 @@ func main() {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
 
+	case "packs":
+		os.Exit(packsCommand(log, os.Args[2:]))
+
 	case "install-service":
 		fs := flag.NewFlagSet("install-service", flag.ExitOnError)
 		stateDir := fs.String("state-dir", defaultStateDir, "directory for the device identity")
@@ -199,5 +208,5 @@ func rollbackRefusedUpdate(log *slog.Logger, stateDir string) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: rmmagent <enroll|run|discover|install-service|uninstall-service|version> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: rmmagent <enroll|run|discover|packs|install-service|uninstall-service|version> [flags]")
 }

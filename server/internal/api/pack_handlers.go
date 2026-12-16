@@ -580,11 +580,16 @@ type effectiveRuleJSON struct {
 }
 
 type effectivePackJSON struct {
-	PackID       string              `json:"pack_id"`
-	PackName     string              `json:"pack_name"`
-	AssignmentID uuid.UUID           `json:"assignment_id"`
-	Detection    *string             `json:"detection"`
-	Rules        []effectiveRuleJSON `json:"rules"`
+	PackID       string    `json:"pack_id"`
+	PackName     string    `json:"pack_name"`
+	AssignmentID uuid.UUID `json:"assignment_id"`
+	Detection    *string   `json:"detection"`
+	// AgentStatus / AgentReason: for packs with agent-side probes or
+	// script monitors, whether the device's agent runs them
+	// (packAgentStatus); null for packs that need nothing from it.
+	AgentStatus *string             `json:"agent_status"`
+	AgentReason *string             `json:"agent_reason"`
+	Rules       []effectiveRuleJSON `json:"rules"`
 }
 
 // handleEffectivePacks shows what the worker runs on a device: the packs
@@ -619,6 +624,12 @@ func (s *Server) handleEffectivePacks(w http.ResponseWriter, r *http.Request) {
 		if health != nil {
 			_ = json.Unmarshal(health.Detections, &detections)
 		}
+		var bundle *store.PackBundle
+		if b, err := store.GetPackBundle(ctx, tx, id); err == nil {
+			bundle = &b
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		scope := store.DeviceScope{DeviceID: d.ID, SiteID: d.SiteID, CustomerID: d.CustomerID, Tags: d.Tags}
 		byID := map[uuid.UUID]store.PackAssignment{}
 		overridden := map[uuid.UUID]map[string]packs.Override{}
@@ -642,6 +653,7 @@ func (s *Server) handleEffectivePacks(w http.ResponseWriter, r *http.Request) {
 			if det, ok := detections[ep.Pack.ID]; ok {
 				pj.Detection = &det
 			}
+			pj.AgentStatus, pj.AgentReason = packAgentStatus(ep.Pack, bundle, d.OS)
 			for _, er := range ep.Rules {
 				rj := effectiveRuleJSON{RuleID: er.Rule.ID, Name: er.Rule.Name, Kind: er.Rule.Kind,
 					AssignmentID: er.AssignmentID, Error: optStr(er.Err)}

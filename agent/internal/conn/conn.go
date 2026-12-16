@@ -31,6 +31,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
+	"github.com/codex666-cenotaph/rmmagic/agent/internal/packrun"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/update"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
@@ -133,6 +134,12 @@ type Agent struct {
 	// refresh command).
 	rediscover chan struct{}
 
+	// Packs runs the monitoring packs the server delivers (signed
+	// bundle: detection probes and script monitors). Nil disables them.
+	Packs    *packrun.Runner
+	packUp   *packUploader
+	packSync chan struct{}
+
 	// live is the authenticated gateway connection, nil between
 	// connections. Results go to whichever connection is live when a
 	// command finishes, not the one it arrived on.
@@ -172,13 +179,16 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 	if err != nil {
 		log.Warn("command result outbox unreadable; starting empty", "error", err)
 	}
-	return &Agent{ID: id, Key: key, Log: log, Journal: journal, Outbox: outbox, StateDir: stateDir,
+	a := &Agent{ID: id, Key: key, Log: log, Journal: journal, Outbox: outbox, StateDir: stateDir,
 		allowInsecure:     allowInsecure,
 		HTTP:              NewHTTPClient(30*time.Second, allowInsecure),
 		Restart:           func() { os.Exit(0) },
 		Discovery:         discovery.NewEngine(log, stateDir),
 		DiscoveryInterval: DefaultDiscoveryInterval,
-		rediscover:        make(chan struct{}, 1)}, nil
+		rediscover:        make(chan struct{}, 1),
+		packSync:          make(chan struct{}, 1)}
+	a.Packs = a.newPackRunner()
+	return a, nil
 }
 
 // Run maintains the gateway connection and the stats loop until ctx is
@@ -191,6 +201,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.discoveryLoop(ctx)
 		go a.monitorLoop(ctx)
 	}
+	a.startPacks(ctx)
 
 	backoff := time.Second
 	for {
@@ -293,6 +304,8 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		return errors.New("expected hello ack")
 	}
 	a.pinCommandKey(ack.CommandPubkey)
+	// A first pin lets the pack bundle verify: fetch it now.
+	a.TriggerPackSync()
 	interval := time.Duration(ack.HeartbeatIntervalS) * time.Second
 	if interval <= 0 {
 		interval = 30 * time.Second
