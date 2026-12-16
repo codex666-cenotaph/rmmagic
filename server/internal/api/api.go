@@ -201,7 +201,12 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/stats", Perm: auth.PermDevicesRead, Handler: s.handleDeviceStats},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/health", Perm: auth.PermDevicesRead, Handler: s.handleDeviceHealth},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/hardware", Perm: auth.PermDevicesRead, Handler: s.handleDeviceHardware},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/tags", Perm: auth.PermDevicesRead, Handler: s.handleGetDeviceTags},
 		{Method: "PUT", Pattern: "/api/v1/devices/{id}/tags", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceTags},
+		{Method: "POST", Pattern: "/api/v1/devices/{id}/tags/{tag}/suppress", Perm: auth.PermDevicesManage, Handler: s.handleDeviceTagOverride("suppress")},
+		{Method: "DELETE", Pattern: "/api/v1/devices/{id}/tags/{tag}/suppress", Perm: auth.PermDevicesManage, Handler: s.handleDeviceTagOverride("restore")},
+		{Method: "POST", Pattern: "/api/v1/devices/{id}/tags/{tag}/manual", Perm: auth.PermDevicesManage, Handler: s.handleDeviceTagOverride("manual_add")},
+		{Method: "DELETE", Pattern: "/api/v1/devices/{id}/tags/{tag}/manual", Perm: auth.PermDevicesManage, Handler: s.handleDeviceTagOverride("manual_remove")},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/decommission", Perm: auth.PermDevicesManage, Handler: s.handleDecommissionDevice},
 
 		{Method: "GET", Pattern: "/api/v1/scripts", Perm: auth.PermScriptsRead, Handler: s.handleListScripts},

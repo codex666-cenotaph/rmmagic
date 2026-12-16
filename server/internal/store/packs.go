@@ -395,14 +395,18 @@ type DevicePackHealth struct {
 	Tree        json.RawMessage
 	Detections  json.RawMessage // {pack_id: positive|negative|unknown}
 	EvaluatedAt time.Time
+	// AwaySince: the device is offline and keeps this (last known) tree,
+	// computed at TreeAsOf (docs/PACKS.md "Offline devices").
+	AwaySince *time.Time
+	TreeAsOf  *time.Time
 }
 
 // GetDevicePackHealth returns ErrNotFound before the first evaluation.
 func GetDevicePackHealth(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) (DevicePackHealth, error) {
 	var h DevicePackHealth
 	err := tx.QueryRow(ctx, `
-		SELECT state, tree, detections, evaluated_at FROM device_pack_health WHERE device_id = $1`, deviceID).
-		Scan(&h.State, &h.Tree, &h.Detections, &h.EvaluatedAt)
+		SELECT state, tree, detections, evaluated_at, away_since, tree_as_of FROM device_pack_health WHERE device_id = $1`, deviceID).
+		Scan(&h.State, &h.Tree, &h.Detections, &h.EvaluatedAt, &h.AwaySince, &h.TreeAsOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return h, ErrNotFound
 	}

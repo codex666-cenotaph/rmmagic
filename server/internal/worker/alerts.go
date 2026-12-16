@@ -401,6 +401,10 @@ const (
 	eventSeverityChanged = "severity_changed"
 )
 
+// EvalState is evalState for other packages (the pack bundle resolves
+// inventory probes from it).
+func EvalState(now time.Time, dev store.EvalDevice) packs.DeviceState { return evalState(now, dev) }
+
 // evalState converts the store row into the evaluator's input,
 // decoding the jsonb blobs.
 func evalState(now time.Time, dev store.EvalDevice) packs.DeviceState {

@@ -20,6 +20,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/packs"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
 	"github.com/codex666-cenotaph/rmmagic/shared/packbundle"
 )
 
@@ -114,7 +115,22 @@ func (s *Server) handleAgentPacks(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		bpacks := packs.AgentPacks(packs.Merge(set.Usable, devicePackScope(all, d)), d.OS)
+		settings, err := store.GetPackSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		in := packs.BundleInput{Effective: packs.Merge(set.Usable, devicePackScope(all, d)), Usable: set.Usable,
+			Tags: settings.AutoTagging, State: packs.DeviceState{DeviceID: d.ID, OS: d.OS}}
+		if bundleNeedsFacts(in) {
+			// Inventory probes in a delivered detection are resolved
+			// here; load what the worker would see of the device.
+			if ev, err := store.CollectEvalDevice(ctx, tx, 10*time.Minute, d.ID); err == nil {
+				in.State = worker.EvalState(now, ev)
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+		bpacks := packs.AgentBundle(in)
 		bpacks = fitBundle(bpacks, func(id string) {
 			s.Log.Warn("pack left out of an oversized bundle", "device_id", deviceID, "pack_id", id)
 		})
@@ -146,7 +162,7 @@ func (s *Server) handleAgentPacks(w http.ResponseWriter, r *http.Request) {
 			IssuedAt: time.UnixMilli(payload.IssuedAtMs), FetchedAt: now}
 		for _, bp := range bpacks {
 			e := store.BundlePack{Digest: bp.Digest, Probes: []int{}, Monitors: []string{}}
-			for _, pr := range bp.Probes {
+			for _, pr := range append(slices.Clone(bp.Probes), bp.TagProbes...) {
 				if packbundle.AgentSide(pr.Type) {
 					e.Probes = append(e.Probes, pr.Index)
 				}
@@ -170,6 +186,30 @@ func (s *Server) handleAgentPacks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, env)
+}
+
+// bundleNeedsFacts reports whether a delivered detection uses an
+// inventory probe (os_name, chassis, device_role), which the server
+// resolves for the agent.
+func bundleNeedsFacts(in packs.BundleInput) bool {
+	uses := func(p *packs.Pack) bool {
+		return slices.ContainsFunc(p.Detection.Probes, func(pr packs.Probe) bool {
+			return pr.Type == packs.ProbeOSName || pr.Type == packs.ProbeChassis || pr.Type == packs.ProbeDeviceRole
+		})
+	}
+	for _, ep := range in.Effective.Packs {
+		if uses(ep.Pack) {
+			return true
+		}
+	}
+	if in.Tags && in.Usable != nil {
+		for _, p := range in.Usable.List() {
+			if len(p.Tags) > 0 && packs.NeedsAgentForTags(p) && uses(p) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fitBundle drops packs from the end until the payload fits.
