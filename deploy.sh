@@ -340,6 +340,14 @@ fi
 
 # ── start services ────────────────────────────────────────────────────────────
 
+# On a re-run, back up the database before the new version migrates it
+# (deploy/db-backup.sh; nothing to do while Postgres isn't running yet).
+if [[ "${RMM_BACKUP_BEFORE_DEPLOY:-1}" != 0 ]]; then
+  "$(dirname "${BASH_SOURCE[0]}")/deploy/db-backup.sh" backup --if-running \
+    --note "before deploy.sh" --env-file "$ENV_FILE" --compose-file "$COMPOSE_FILE" \
+    || die "Database backup failed (see above); nothing was changed. Fix it, or skip the backup with RMM_BACKUP_BEFORE_DEPLOY=0."
+fi
+
 # A Postgres major-version bump can't reuse the old data volume; copy it to
 # the new version first (no-op on fresh installs and once migrated).
 # shellcheck source=deploy/lib/postgres-upgrade.sh
