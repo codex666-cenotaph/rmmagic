@@ -62,9 +62,12 @@ ALTER TABLE monitoring_packs ADD CONSTRAINT monitoring_packs_approval_required_c
 -- 3. Offline devices: a device that is offline and does not run the
 --    Agent pack's "offline" rule (a workstation) keeps its last health
 --    tree. away_since: when it went offline (NULL while online);
---    tree_as_of: when the kept tree was computed.
+--    back_at: when it reconnected (the tree is kept until fresh data
+--    arrives, at most a few minutes); tree_as_of: when the shown tree
+--    was computed.
 ALTER TABLE device_pack_health
     ADD COLUMN away_since timestamptz,
+    ADD COLUMN back_at    timestamptz,
     ADD COLUMN tree_as_of timestamptz;
 
 -- Offline periods of such devices, so reports count their offline time

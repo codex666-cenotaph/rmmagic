@@ -4,7 +4,7 @@
 -- "tags") and are skipped there until updated; packs without scripts
 -- return to "not_required" so the old approval check holds.
 DROP TABLE device_away_periods;
-ALTER TABLE device_pack_health DROP COLUMN away_since, DROP COLUMN tree_as_of;
+ALTER TABLE device_pack_health DROP COLUMN away_since, DROP COLUMN back_at, DROP COLUMN tree_as_of;
 
 ALTER TABLE monitoring_packs DROP CONSTRAINT monitoring_packs_approval_required_check;
 UPDATE monitoring_packs

@@ -79,6 +79,12 @@ type packJSON struct {
 	Rules           []packRuleJSON    `json:"rules"`
 	Reports         []packs.Report    `json:"reports"`
 	InvalidReports  []string          `json:"invalid_reports"`
+	// Tags the pack grants automatically (docs/PACKS.md "Automatic
+	// tags"); grants_tags = len(tags) > 0. needs_approval: an imported
+	// pack with scripts or tags is used only at an approved digest.
+	Tags          []packs.TagGrant `json:"tags"`
+	GrantsTags    bool             `json:"grants_tags"`
+	NeedsApproval bool             `json:"needs_approval"`
 }
 
 func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
@@ -88,6 +94,8 @@ func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
 		HasScripts: p.HasScripts(), Approval: store.PackApprovalNotRequired, AssignmentCount: count,
 		Detection: p.Detection, Monitors: []packMonitorJSON{}, Rules: []packRuleJSON{}, Reports: reportDefs(p),
 		InvalidReports: append([]string{}, p.InvalidReports()...),
+		Tags: append([]packs.TagGrant{}, p.Tags...), GrantsTags: len(p.Tags) > 0,
+		NeedsApproval: !p.Builtin() && p.NeedsApproval(),
 	}
 	if row != nil {
 		created := row.CreatedAt

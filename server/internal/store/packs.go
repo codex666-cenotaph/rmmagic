@@ -191,6 +191,7 @@ type ImportedPack struct {
 	Manifest       json.RawMessage
 	Digest         string
 	HasScripts     bool
+	GrantsTags     bool
 	Approval       string
 	ApprovedDigest *string
 	ApprovedBy     *uuid.UUID
@@ -233,14 +234,14 @@ func ListImportedPacks(ctx context.Context, tx pgx.Tx) ([]ImportedPack, error) {
 
 // importedPackSelect lists the columns scanImportedPack reads.
 const importedPackSelect = `
-	SELECT id, pack_id, name, version, kind, manifest, digest, has_scripts, approval,
+	SELECT id, pack_id, name, version, kind, manifest, digest, has_scripts, grants_tags, approval,
 	       approved_digest, approved_by, approved_at, imported_by, created_at, updated_at
 	FROM monitoring_packs`
 
 func scanImportedPack(row pgx.Row) (ImportedPack, error) {
 	var p ImportedPack
 	err := row.Scan(&p.ID, &p.PackID, &p.Name, &p.Version, &p.Kind, &p.Manifest, &p.Digest,
-		&p.HasScripts, &p.Approval, &p.ApprovedDigest, &p.ApprovedBy, &p.ApprovedAt, &p.ImportedBy,
+		&p.HasScripts, &p.GrantsTags, &p.Approval, &p.ApprovedDigest, &p.ApprovedBy, &p.ApprovedAt, &p.ImportedBy,
 		&p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -261,23 +262,30 @@ type ImportedPackInput struct {
 	Manifest                    json.RawMessage
 	Digest                      string
 	HasScripts                  bool
+	// GrantsTags: the pack declares automatic tags; like scripts this
+	// needs a person's approval (it changes targeting).
+	GrantsTags bool
 }
 
-// InsertImportedPack stores a new imported pack. A pack with scripts
-// starts pending approval; one without needs none. ErrConflict when the
-// tenant already has a pack with that id.
+// NeedsApproval reports whether the input needs a person's approval.
+func (in ImportedPackInput) NeedsApproval() bool { return in.HasScripts || in.GrantsTags }
+
+// InsertImportedPack stores a new imported pack. A pack with scripts or
+// tags starts pending approval; one with neither needs none.
+// ErrConflict when the tenant already has a pack with that id.
 func InsertImportedPack(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in ImportedPackInput, importedBy *uuid.UUID) (ImportedPack, error) {
 	approval := PackApprovalNotRequired
-	if in.HasScripts {
+	if in.NeedsApproval() {
 		approval = PackApprovalPending
 	}
 	p, err := scanImportedPack(tx.QueryRow(ctx, `
 		INSERT INTO monitoring_packs (tenant_id, pack_id, name, version, kind, manifest, digest, has_scripts,
-		                              approval, imported_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, approval,
+		                              approval, imported_by, grants_tags)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, grants_tags, approval,
 		          approved_digest, approved_by, approved_at, imported_by, created_at, updated_at`,
-		tenantID, in.PackID, in.Name, in.Version, in.Kind, in.Manifest, in.Digest, in.HasScripts, approval, importedBy))
+		tenantID, in.PackID, in.Name, in.Version, in.Kind, in.Manifest, in.Digest, in.HasScripts, approval, importedBy,
+		in.GrantsTags))
 	if isUniqueViolation(err) {
 		return p, ErrConflict
 	}
@@ -285,15 +293,15 @@ func InsertImportedPack(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in I
 }
 
 // NextApproval is the approval state of an imported pack after its
-// manifest changed from old to the new digest/scripts: no scripts need no
-// approval; the same digest keeps the decision (approved stays approved,
-// rejected stays rejected); any content change of a pack with scripts
-// needs a new approval.
-func NextApproval(old ImportedPack, digest string, hasScripts bool) string {
+// manifest changed from old to the new digest: a pack that needs no
+// approval (no scripts, no tags) gets none; the same digest keeps the
+// decision (approved stays approved, rejected stays rejected); any
+// content change of a pack that needs approval needs a new approval.
+func NextApproval(old ImportedPack, digest string, needsApproval bool) string {
 	switch {
-	case !hasScripts:
+	case !needsApproval:
 		return PackApprovalNotRequired
-	case digest == old.Digest && old.HasScripts:
+	case digest == old.Digest && (old.HasScripts || old.GrantsTags):
 		return old.Approval
 	default:
 		return PackApprovalPending
@@ -305,29 +313,31 @@ func NextApproval(old ImportedPack, digest string, hasScripts bool) string {
 // approval record is cleared, so an approval never outlives the content
 // it was given for.
 func UpdateImportedPack(ctx context.Context, tx pgx.Tx, old ImportedPack, in ImportedPackInput) (ImportedPack, error) {
-	approval := NextApproval(old, in.Digest, in.HasScripts)
+	approval := NextApproval(old, in.Digest, in.NeedsApproval())
 	return scanImportedPack(tx.QueryRow(ctx, `
 		UPDATE monitoring_packs
 		SET name = $2, version = $3, kind = $4, manifest = $5, digest = $6, has_scripts = $7, approval = $8,
+		    grants_tags = $9,
 		    approved_digest = CASE WHEN $8 = 'approved' THEN approved_digest END,
 		    approved_by     = CASE WHEN $8 = 'approved' THEN approved_by END,
 		    approved_at     = CASE WHEN $8 = 'approved' THEN approved_at END,
 		    updated_at = now()
 		WHERE pack_id = $1
-		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, approval,
+		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, grants_tags, approval,
 		          approved_digest, approved_by, approved_at, imported_by, created_at, updated_at`,
-		old.PackID, in.Name, in.Version, in.Kind, in.Manifest, in.Digest, in.HasScripts, approval))
+		old.PackID, in.Name, in.Version, in.Kind, in.Manifest, in.Digest, in.HasScripts, approval, in.GrantsTags))
 }
 
 // ApproveImportedPack records a person's approval of exactly digest. It
 // fails with ErrConflict when the pack's current digest is another one
-// (it changed after the reviewer loaded it) or the pack has no scripts.
+// (it changed after the reviewer loaded it) or the pack needs no
+// approval (no scripts, no tags).
 func ApproveImportedPack(ctx context.Context, tx pgx.Tx, packID, digest string, by uuid.UUID) (ImportedPack, error) {
 	p, err := scanImportedPack(tx.QueryRow(ctx, `
 		UPDATE monitoring_packs
 		SET approval = 'approved', approved_digest = digest, approved_by = $3, approved_at = now(), updated_at = now()
-		WHERE pack_id = $1 AND digest = $2 AND has_scripts
-		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, approval,
+		WHERE pack_id = $1 AND digest = $2 AND (has_scripts OR grants_tags)
+		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, grants_tags, approval,
 		          approved_digest, approved_by, approved_at, imported_by, created_at, updated_at`,
 		packID, digest, by))
 	if errors.Is(err, ErrNotFound) {
@@ -345,8 +355,8 @@ func RejectImportedPack(ctx context.Context, tx pgx.Tx, packID string, by uuid.U
 	p, err := scanImportedPack(tx.QueryRow(ctx, `
 		UPDATE monitoring_packs
 		SET approval = 'rejected', approved_digest = NULL, approved_by = $2, approved_at = now(), updated_at = now()
-		WHERE pack_id = $1 AND has_scripts
-		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, approval,
+		WHERE pack_id = $1 AND (has_scripts OR grants_tags)
+		RETURNING id, pack_id, name, version, kind, manifest, digest, has_scripts, grants_tags, approval,
 		          approved_digest, approved_by, approved_at, imported_by, created_at, updated_at`,
 		packID, by))
 	if errors.Is(err, ErrNotFound) {

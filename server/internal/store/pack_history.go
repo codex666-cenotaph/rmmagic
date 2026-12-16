@@ -121,7 +121,13 @@ func PrunePackHistory(ctx context.Context, tx pgx.Tx, cutoff time.Time, limit in
 	if err != nil {
 		return 0, err
 	}
-	return a.RowsAffected() + b.RowsAffected(), nil
+	c, err := tx.Exec(ctx, `
+		DELETE FROM device_away_periods WHERE (device_id, started_at) IN (
+			SELECT device_id, started_at FROM device_away_periods WHERE ended_at < $1 LIMIT $2)`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	return a.RowsAffected() + b.RowsAffected() + c.RowsAffected(), nil
 }
 
 // HistoryFilter selects the history of one pack on some devices.

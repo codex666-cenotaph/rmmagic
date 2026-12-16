@@ -18,7 +18,8 @@ type PackSet struct {
 	// display (names, knowledge) and for validating assignments.
 	All *packs.Registry
 	// Usable holds the packs the worker evaluates: built-in packs and
-	// imported packs without scripts or approved at their current digest.
+	// imported packs without scripts or tags, or approved at their
+	// current digest.
 	Usable *packs.Registry
 	// Imported holds the tenant's rows by pack id.
 	Imported map[string]ImportedPack
@@ -116,7 +117,7 @@ func LoadPackSet(ctx context.Context, tx pgx.Tx) (PackSet, error) {
 		// not only on the row's columns.
 		approvedHere := row.Approval == PackApprovalApproved && row.ApprovedDigest != nil &&
 			*row.ApprovedDigest == p.Digest()
-		if row.Usable() && (!p.HasScripts() || approvedHere) {
+		if row.Usable() && (!p.NeedsApproval() || approvedHere) {
 			usable = append(usable, p)
 		}
 	}

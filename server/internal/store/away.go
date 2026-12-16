@@ -20,6 +20,7 @@ type PackHealthState struct {
 	Tree        json.RawMessage
 	Detections  json.RawMessage
 	AwaySince   *time.Time
+	BackAt      *time.Time
 	TreeAsOf    *time.Time
 	EvaluatedAt time.Time
 }
@@ -27,7 +28,7 @@ type PackHealthState struct {
 // ListPackHealthStates returns the tenant's stored trees by device.
 func ListPackHealthStates(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]PackHealthState, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT device_id, tree, detections, away_since, tree_as_of, evaluated_at FROM device_pack_health`)
+		SELECT device_id, tree, detections, away_since, back_at, tree_as_of, evaluated_at FROM device_pack_health`)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,7 @@ func ListPackHealthStates(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]PackHea
 	for rows.Next() {
 		var id uuid.UUID
 		var h PackHealthState
-		if err := rows.Scan(&id, &h.Tree, &h.Detections, &h.AwaySince, &h.TreeAsOf, &h.EvaluatedAt); err != nil {
+		if err := rows.Scan(&id, &h.Tree, &h.Detections, &h.AwaySince, &h.BackAt, &h.TreeAsOf, &h.EvaluatedAt); err != nil {
 			return nil, err
 		}
 		out[id] = h
@@ -45,10 +46,11 @@ func ListPackHealthStates(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]PackHea
 }
 
 // SetPackHealthAway records whether the device's stored tree is a kept
-// one (awaySince non-nil) and when it was computed (treeAsOf).
-func SetPackHealthAway(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, awaySince, treeAsOf *time.Time) error {
-	_, err := tx.Exec(ctx, `UPDATE device_pack_health SET away_since = $2, tree_as_of = $3 WHERE device_id = $1`,
-		deviceID, awaySince, treeAsOf)
+// one (awaySince non-nil), when it reconnected (backAt) and when the
+// tree was computed (treeAsOf).
+func SetPackHealthAway(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, awaySince, backAt, treeAsOf *time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE device_pack_health SET away_since = $2, back_at = $3, tree_as_of = $4 WHERE device_id = $1`,
+		deviceID, awaySince, backAt, treeAsOf)
 	return err
 }
 

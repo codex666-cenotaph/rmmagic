@@ -22,6 +22,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/notify"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/packs"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
@@ -59,6 +60,9 @@ type Worker struct {
 	// lastValueSample: per tenant, when pack value history was last
 	// sampled (packs.SampleEvery).
 	lastValueSample sync.Map
+
+	// TagHysteresis overrides packs.DefaultTagHysteresis (tests).
+	TagHysteresis *packs.TagHysteresis
 
 	// Blobs holds agent release binaries; old ones are deleted when the
 	// catalog is trimmed. nil trims catalog rows only.

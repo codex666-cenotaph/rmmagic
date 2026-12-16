@@ -319,6 +319,7 @@ type EvalDevice struct {
 	LastSeenAt *time.Time
 
 	HasRecentStats bool
+	StatsAt        *time.Time // newest stats sample in the window
 	AvgCPUPct      float64
 	MemUsedPct     float64
 	Disks          json.RawMessage // latest sample's [{mount, used, total}]
@@ -399,7 +400,7 @@ func collectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration, on
 
 	since := time.Now().Add(-window)
 	srows, err := tx.Query(ctx, `
-		SELECT device_id, avg(cpu_pct),
+		SELECT device_id, avg(cpu_pct), max(ts),
 		       (array_agg(mem_used ORDER BY ts DESC))[1],
 		       (array_agg(mem_total ORDER BY ts DESC))[1],
 		       (array_agg(disks ORDER BY ts DESC))[1]
@@ -411,13 +412,15 @@ func collectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration, on
 	for srows.Next() {
 		var deviceID uuid.UUID
 		var avgCPU float64
+		var statsAt time.Time
 		var memUsed, memTotal int64
 		var disks json.RawMessage
-		if err := srows.Scan(&deviceID, &avgCPU, &memUsed, &memTotal, &disks); err != nil {
+		if err := srows.Scan(&deviceID, &avgCPU, &statsAt, &memUsed, &memTotal, &disks); err != nil {
 			return nil, err
 		}
 		if i, ok := idx[deviceID]; ok {
 			out[i].HasRecentStats = true
+			out[i].StatsAt = &statsAt
 			out[i].AvgCPUPct = avgCPU
 			if memTotal > 0 {
 				out[i].MemUsedPct = float64(memUsed) / float64(memTotal) * 100

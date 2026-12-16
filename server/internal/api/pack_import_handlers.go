@@ -84,8 +84,17 @@ func readManifest(w http.ResponseWriter, r *http.Request) (*packs.Pack, json.Raw
 func manifestInput(pk *packs.Pack, manifest json.RawMessage) store.ImportedPackInput {
 	return store.ImportedPackInput{
 		PackID: pk.ID, Name: pk.Name, Version: pk.Version, Kind: pk.Kind,
-		Manifest: manifest, Digest: pk.Digest(), HasScripts: pk.HasScripts(),
+		Manifest: manifest, Digest: pk.Digest(), HasScripts: pk.HasScripts(), GrantsTags: len(pk.Tags) > 0,
 	}
+}
+
+// tagNames lists the tags a pack grants (for audit details).
+func tagNames(p *packs.Pack) []string {
+	out := []string{}
+	for _, t := range p.Tags {
+		out = append(out, t.Tag)
+	}
+	return out
 }
 
 func isDryRun(r *http.Request) bool { return r.URL.Query().Get("dry_run") == "true" }
@@ -113,8 +122,8 @@ func (s *Server) handleImportPack(w http.ResponseWriter, r *http.Request) {
 		in := manifestInput(pk, manifest)
 		if dry {
 			row := store.ImportedPack{PackID: pk.ID, Digest: in.Digest, HasScripts: in.HasScripts,
-				Approval: store.PackApprovalNotRequired}
-			if in.HasScripts {
+				GrantsTags: in.GrantsTags, Approval: store.PackApprovalNotRequired}
+			if in.NeedsApproval() {
 				row.Approval = store.PackApprovalPending
 			}
 			out = toPackJSON(pk, &row, 0)
@@ -131,7 +140,7 @@ func (s *Server) handleImportPack(w http.ResponseWriter, r *http.Request) {
 		out = toPackJSON(pk, &row, 0)
 		return recordAudit(ctx, tx, "pack.import", "monitoring_pack", row.ID, map[string]any{
 			"pack_id": pk.ID, "version": pk.Version, "digest": row.Digest,
-			"has_scripts": row.HasScripts, "approval": row.Approval})
+			"has_scripts": row.HasScripts, "tags": tagNames(pk), "approval": row.Approval})
 	})
 	if err != nil {
 		writePackWriteError(w, err)
@@ -171,9 +180,19 @@ func upgradeWarnings(old *packs.Pack, row store.ImportedPack, next *packs.Pack, 
 	assignments []store.PackAssignment) []string {
 	warnings := []string{}
 	if row.Approval == store.PackApprovalApproved && approval != store.PackApprovalApproved {
-		warnings = append(warnings, "The pack's scripts changed: it stops running until a person approves the new version.")
+		warnings = append(warnings, "The pack changed: it stops running (and granting tags) until a person approves the new version.")
 	}
 	if old != nil {
+		for _, t := range old.Tags {
+			if !next.Grants(t.Tag) {
+				warnings = append(warnings, fmt.Sprintf("Tag %s is no longer granted: it is removed from the devices this pack gave it to (unless set by hand or granted by another pack).", t.Tag))
+			}
+		}
+		for _, t := range next.Tags {
+			if !old.Grants(t.Tag) {
+				warnings = append(warnings, fmt.Sprintf("New automatic tag %s: once approved, the pack adds it to every device where its condition holds; whatever targets this tag then covers them.", t.Tag))
+			}
+		}
 		var removed []string
 		for _, ru := range old.Rules {
 			if next.Rule(ru.ID) == nil {
@@ -250,11 +269,11 @@ func (s *Server) handleUpdatePack(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		in := manifestInput(pk, manifest)
-		approval := store.NextApproval(old, in.Digest, in.HasScripts)
+		approval := store.NextApproval(old, in.Digest, in.NeedsApproval())
 		warnings = upgradeWarnings(oldPack, old, pk, approval, assignments)
 		row := old
 		if dry {
-			row.Digest, row.HasScripts, row.Approval = in.Digest, in.HasScripts, approval
+			row.Digest, row.HasScripts, row.GrantsTags, row.Approval = in.Digest, in.HasScripts, in.GrantsTags, approval
 			if approval != store.PackApprovalApproved {
 				row.ApprovedBy, row.ApprovedAt = nil, nil
 			}
@@ -265,7 +284,7 @@ func (s *Server) handleUpdatePack(w http.ResponseWriter, r *http.Request) {
 			if err := recordAudit(ctx, tx, "pack.update", "monitoring_pack", row.ID, map[string]any{
 				"pack_id": id, "from_version": old.Version, "version": pk.Version,
 				"from_digest": old.Digest, "digest": row.Digest, "approval": row.Approval,
-				"warnings": len(warnings)}); err != nil {
+				"tags": tagNames(pk), "warnings": len(warnings)}); err != nil {
 				return err
 			}
 		}
@@ -350,8 +369,8 @@ func (s *Server) handleApprovePack(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !row.HasScripts {
-			return errPackConflict{msg: "the pack has no scripts; it needs no approval"}
+		if !row.HasScripts && !row.GrantsTags {
+			return errPackConflict{msg: "the pack has no scripts and grants no tags; it needs no approval"}
 		}
 		if row.Digest != req.Digest {
 			return errPackConflict{msg: "the pack changed since it was reviewed; review the current version and approve again"}
@@ -362,8 +381,12 @@ func (s *Server) handleApprovePack(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
+		var tags []string
+		if pk, err := packs.ParseStored(row.Manifest); err == nil {
+			tags = tagNames(pk)
+		}
 		if err := recordAudit(ctx, tx, "pack.approve", "monitoring_pack", row.ID,
-			map[string]any{"pack_id": id, "version": row.Version, "digest": row.Digest}); err != nil {
+			map[string]any{"pack_id": id, "version": row.Version, "digest": row.Digest, "tags": tags}); err != nil {
 			return err
 		}
 		out, err = packAfterDecision(ctx, tx, id)
@@ -396,13 +419,13 @@ func (s *Server) handleRejectPack(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if !row.HasScripts {
-			return errPackConflict{msg: "the pack has no scripts; there is nothing to reject"}
+		if !row.HasScripts && !row.GrantsTags {
+			return errPackConflict{msg: "the pack has no scripts and grants no tags; there is nothing to reject"}
 		}
 		prev := row.Approval
 		if row, err = store.RejectImportedPack(ctx, tx, id, p.UserID); err != nil {
 			if errors.Is(err, store.ErrConflict) {
-				return errPackConflict{msg: "the pack has no scripts; there is nothing to reject"}
+				return errPackConflict{msg: "the pack has no scripts and grants no tags; there is nothing to reject"}
 			}
 			return err
 		}

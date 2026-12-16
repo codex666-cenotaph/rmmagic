@@ -75,23 +75,54 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
+		settings, err := store.GetPackSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var grants map[uuid.UUID][]store.TagGrant
+		var suppressed map[uuid.UUID]map[string]bool
+		if settings.AutoTagging {
+			if grants, err = store.ListTagGrants(ctx, tx); err != nil {
+				return err
+			}
+			if suppressed, err = store.ListTagSuppressions(ctx, tx); err != nil {
+				return err
+			}
+		}
+		healthStates, err := store.ListPackHealthStates(ctx, tx)
+		if err != nil {
+			return err
+		}
 
 		digests := usableDigests(set.Usable)
 		// Value history is sampled at most every packs.SampleEvery per
 		// tenant (the store also refuses samples closer than that).
 		sample, sampled := w.valueSampleDue(tenantID, now), false
 		for _, dev := range devices {
-			eff := packs.Merge(set.Usable, scopedAssignments(w.Log, assignments, dev))
 			st := evalState(now, dev)
 			st.Detections, st.ScriptResults = agentState(now, digests, agentDets[dev.DeviceID], agentResults[dev.DeviceID])
+			if settings.AutoTagging {
+				// Tags first: a tag applied now already selects the
+				// device's tag-scoped assignments in this pass.
+				tags, err := w.autoTag(ctx, tx, tenantID, now, set.Usable, dev, st, grants[dev.DeviceID], suppressed[dev.DeviceID])
+				if err != nil {
+					return err
+				}
+				dev.Tags = tags
+			}
+			eff := packs.Merge(set.Usable, scopedAssignments(w.Log, assignments, dev))
 			res := packs.Evaluate(now, eff, st)
 			if err := w.applyFindings(ctx, tx, tenantID, dev, eff, res, firingByDevice[dev.DeviceID]); err != nil {
 				return err
 			}
-			if err := storeDeviceHealth(ctx, tx, tenantID, dev.DeviceID, now, res, ruleStates[dev.DeviceID]); err != nil {
+			view := deviceView(now, dev, eff, res, healthStates[dev.DeviceID])
+			if err := storeDeviceHealth(ctx, tx, tenantID, dev.DeviceID, now, view, ruleStates[dev.DeviceID]); err != nil {
 				return err
 			}
-			if err := w.storeHistory(ctx, tx, tenantID, dev.DeviceID, now, res, ruleStates[dev.DeviceID]); err != nil {
+			if err := storeAway(ctx, tx, tenantID, dev.DeviceID, now, view, healthStates[dev.DeviceID]); err != nil {
+				return err
+			}
+			if err := w.storeHistory(ctx, tx, tenantID, dev.DeviceID, now, view.Rules, ruleStates[dev.DeviceID]); err != nil {
 				return err
 			}
 			if sample {
@@ -193,20 +224,110 @@ func (w *Worker) applyFindings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 	return nil
 }
 
+// healthView is what is stored and shown for a device: the evaluated
+// result, or for an away device its last known tree (packs.KeepTree).
+type healthView struct {
+	Tree       packs.Node
+	Rules      []packs.RuleResult
+	Detections json.RawMessage
+	// AwaySince is set while the device is away (the time it was last
+	// seen before it went); BackAt while it is back but its fresh data
+	// has not arrived yet; TreeAsOf is when the shown tree was computed.
+	AwaySince *time.Time
+	BackAt    *time.Time
+	TreeAsOf  time.Time
+}
+
+// backRefreshFor bounds how long a device that reconnected keeps its
+// kept tree while waiting for fresh stats (agents send them right after
+// connecting; older ones within a minute).
+const backRefreshFor = 3 * time.Minute
+
+// deviceView decides what to store for a device. An away device
+// (packs.Away: silent and not running the offline rule) keeps its last
+// known tree with the Agent pack's node evaluated live, so its other
+// rules neither turn unknown nor record a change while it is away. When
+// it reconnects, the kept tree stays until stats newer than its
+// departure arrive (at most backRefreshFor), so the return does not
+// record a spurious "unknown" either.
+func deviceView(now time.Time, dev store.EvalDevice, eff packs.Effective, res packs.Result, prev store.PackHealthState) healthView {
+	dets, _ := json.Marshal(res.Detections)
+	view := healthView{Tree: res.Tree, Rules: res.Rules, Detections: dets, TreeAsOf: now}
+	switch {
+	case packs.Away(now, dev.LastSeenAt, eff):
+		since := *dev.LastSeenAt
+		if prev.AwaySince != nil && prev.BackAt == nil {
+			since = *prev.AwaySince
+		}
+		view.AwaySince = &since
+	case prev.AwaySince != nil && !eff.Configured(packs.CoreAgent, packs.RuleOffline):
+		back := now
+		if prev.BackAt != nil {
+			back = *prev.BackAt
+		}
+		fresh := dev.StatsAt != nil && dev.StatsAt.After(*prev.AwaySince)
+		if fresh || now.Sub(back) >= backRefreshFor {
+			return view
+		}
+		since := *prev.AwaySince
+		view.AwaySince, view.BackAt = &since, &back
+	default:
+		return view
+	}
+	if len(prev.Tree) == 0 {
+		return view // never evaluated: nothing to keep
+	}
+	var old packs.Node
+	if json.Unmarshal(prev.Tree, &old) != nil {
+		return view
+	}
+	view.Tree, view.Rules = packs.KeepTree(old, res, eff)
+	if len(prev.Detections) > 0 {
+		view.Detections = prev.Detections
+	}
+	view.TreeAsOf = prev.EvaluatedAt
+	if prev.AwaySince != nil && prev.TreeAsOf != nil {
+		view.TreeAsOf = *prev.TreeAsOf
+	}
+	return view
+}
+
+// storeAway records the away state and the device's offline periods: a
+// period opens at the time the device was last seen and closes at the
+// pass that sees it back.
+func storeAway(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, now time.Time, view healthView, prev store.PackHealthState) error {
+	asOf := view.TreeAsOf
+	if err := store.SetPackHealthAway(ctx, tx, deviceID, view.AwaySince, view.BackAt, &asOf); err != nil {
+		return err
+	}
+	wasAway := prev.AwaySince != nil && prev.BackAt == nil
+	isAway := view.AwaySince != nil && view.BackAt == nil
+	switch {
+	case isAway && !wasAway:
+		return store.OpenAwayPeriod(ctx, tx, tenantID, deviceID, *view.AwaySince)
+	case !isAway && wasAway:
+		end := now
+		if view.BackAt != nil {
+			end = *view.BackAt
+		}
+		return store.CloseAwayPeriod(ctx, tx, deviceID, end)
+	}
+	return nil
+}
+
 // storeDeviceHealth writes the device's health tree (every pass, so
 // evaluated_at is current) and syncs its rule states.
 func storeDeviceHealth(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, now time.Time,
-	res packs.Result, existing map[store.RuleStateKey]store.RuleState) error {
-	tree, err := json.Marshal(res.Tree)
+	view healthView, existing map[store.RuleStateKey]store.RuleState) error {
+	tree, err := json.Marshal(view.Tree)
 	if err != nil {
 		return err
 	}
-	detections, _ := json.Marshal(res.Detections)
-	if err := store.UpsertDevicePackHealth(ctx, tx, tenantID, deviceID, string(res.Tree.State), tree, detections, now); err != nil {
+	if err := store.UpsertDevicePackHealth(ctx, tx, tenantID, deviceID, string(view.Tree.State), tree, view.Detections, now); err != nil {
 		return err
 	}
-	rows := make([]store.RuleState, 0, len(res.Rules))
-	for _, r := range res.Rules {
+	rows := make([]store.RuleState, 0, len(view.Rules))
+	for _, r := range view.Rules {
 		row := store.RuleState{PackID: r.PackID, RuleID: r.RuleID, Instance: r.Instance, State: string(r.State),
 			Message: r.Message, Evaluated: r.Evaluated}
 		if r.Value != nil {
@@ -226,12 +347,12 @@ func storeDeviceHealth(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.U
 // pass. Only results of assigned, detected packs exist, so nothing else
 // is recorded.
 func (w *Worker) storeHistory(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, now time.Time,
-	res packs.Result, existing map[store.RuleStateKey]store.RuleState) error {
+	results []packs.RuleResult, existing map[store.RuleStateKey]store.RuleState) error {
 	old := make(map[packs.ResultKey]string, len(existing))
 	for k, r := range existing {
 		old[packs.ResultKey{PackID: k.PackID, RuleID: k.RuleID, Instance: k.Instance}] = r.State
 	}
-	trans, dropped := packs.RuleTransitions(old, res.Rules)
+	trans, dropped := packs.RuleTransitions(old, results)
 	if dropped > 0 {
 		w.Log.Warn("pack history: too many state changes in one pass; some not recorded",
 			"tenant_id", tenantID, "device_id", deviceID, "dropped", dropped)
@@ -316,6 +437,7 @@ func evalState(now time.Time, dev store.EvalDevice) packs.DeviceState {
 	}
 	st.Software = softwareState(now, dev)
 	st.Hardware = hardwareState(dev)
+	st.Facts = deviceFacts(dev.Facts)
 	return st
 }
 
@@ -369,7 +491,7 @@ func agentState(now time.Time, digests map[string]string, dets []store.PackDetec
 func usableDigests(reg *packs.Registry) map[string]string {
 	out := map[string]string{}
 	for _, p := range reg.List() {
-		if packs.NeedsAgent(p) {
+		if packs.NeedsAgent(p) || packs.NeedsAgentForTags(p) {
 			out[p.ID] = p.Digest()
 		}
 	}
