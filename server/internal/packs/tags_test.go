@@ -70,17 +70,17 @@ func TestTagValidation(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		`[{"tag":"docker host"}]`:                     "invalid",
-		`[{"tag":"Docker"}]`:                          "invalid",
-		`[{"tag":""}]`:                                "invalid",
-		`[{"tag":"a"},{"tag":"a"}]`:                   "duplicate",
-		`[{"tag":"x","unknown":1}]`:                   "unknown field",
-		`[{"tag":"x","condition":{"probes":[]}}]`:     "probes: 1-20",
-		`[{"tag":"x","condition":{"probes":[{"type":"device_role","role":"laptop"}]}}]`: "device_role",
-		`[{"tag":"x","condition":{"probes":[{"type":"chassis","chassis":["tower"]}]}}]`: "unknown chassis",
-		`[{"tag":"x","condition":{"probes":[{"type":"os_name","match":"("}]}}]`:         "os_name match",
+		`[{"tag":"docker host"}]`:                 "invalid",
+		`[{"tag":"Docker"}]`:                      "invalid",
+		`[{"tag":""}]`:                            "invalid",
+		`[{"tag":"a"},{"tag":"a"}]`:               "duplicate",
+		`[{"tag":"x","unknown":1}]`:               "unknown field",
+		`[{"tag":"x","condition":{"probes":[]}}]`: "probes: 1-20",
+		`[{"tag":"x","condition":{"probes":[{"type":"device_role","role":"laptop"}]}}]`:       "device_role",
+		`[{"tag":"x","condition":{"probes":[{"type":"chassis","chassis":["tower"]}]}}]`:       "unknown chassis",
+		`[{"tag":"x","condition":{"probes":[{"type":"os_name","match":"("}]}}]`:               "os_name match",
 		`[{"tag":"x","condition":{"probes":[{"type":"os","os":["linux"],"role":"server"}]}}]`: "takes no chassis or role",
-		`[{"tag":"x","description":"` + strings.Repeat("d", 301) + `"}]`:                     "description",
+		`[{"tag":"x","description":"` + strings.Repeat("d", 301) + `"}]`:                      "description",
 	}
 	for s, want := range bad {
 		if _, err := tagPack(t, s); err == nil || !strings.Contains(err.Error(), want) {

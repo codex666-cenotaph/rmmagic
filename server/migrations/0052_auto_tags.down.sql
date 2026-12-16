@@ -14,6 +14,11 @@ ALTER TABLE monitoring_packs ADD CONSTRAINT monitoring_packs_check1
     CHECK ((approval = 'not_required') = (NOT has_scripts));
 ALTER TABLE monitoring_packs DROP COLUMN grants_tags;
 
+DELETE FROM device_pack_detections WHERE probe_index >= 100;
+ALTER TABLE device_pack_detections DROP CONSTRAINT device_pack_detections_probe_index_check;
+ALTER TABLE device_pack_detections ADD CONSTRAINT device_pack_detections_probe_index_check
+    CHECK (probe_index BETWEEN 0 AND 19);
+
 DROP TABLE pack_settings;
 DROP TABLE device_tag_suppressions;
 DROP TABLE device_tag_grants;

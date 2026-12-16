@@ -240,6 +240,8 @@ export const STATE_COLOR: Record<string, string> = {
   critical: "var(--error)",
   unknown: "var(--text-faint)",
   none: "var(--track)",
+  // An end-user device was offline: no data, not counted.
+  offline: "repeating-linear-gradient(135deg, var(--track) 0 4px, transparent 4px 8px)",
 };
 
 export const STATE_LABEL: Record<string, string> = {
@@ -248,6 +250,7 @@ export const STATE_LABEL: Record<string, string> = {
   critical: "Critical",
   unknown: "Unknown",
   none: "Not monitored",
+  offline: "Offline (not counted)",
 };
 
 function fmtSpan(s: number): string {
@@ -297,6 +300,12 @@ export function StateSecondsBar({
               {STATE_LABEL[p.k]} {fmtSpan(p.v)}
             </span>
           ))}
+          {(seconds as { offline?: number }).offline ? (
+            <span title="An end-user device was offline: no data, left out of the percentages">
+              <i style={{ background: STATE_COLOR.offline }} />
+              {STATE_LABEL.offline} {fmtSpan((seconds as { offline?: number }).offline ?? 0)}
+            </span>
+          ) : null}
         </div>
       )}
     </div>

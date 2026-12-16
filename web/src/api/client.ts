@@ -137,7 +137,10 @@ export interface Device {
   arch: string;
   agent_version: string;
   status: DeviceStatus;
+  /** Effective tags: manual and automatic (what every targeting feature reads). */
   tags: string[];
+  /** The tags in `tags` that no person set: granted by monitoring packs. */
+  auto_tags?: string[];
   update_channel: ReleaseChannel;
   online: boolean;
   health: HealthStatus;
@@ -148,6 +151,16 @@ export interface Device {
   screenconnect: "installed" | "missing" | "unknown";
   last_seen_at: string | null;
   created_at: string;
+  /** Offline and allowed to be (does not run the Agent pack's offline
+   * rule): `health` is the last known state, as of `as_of`. */
+  away?: AwayInfo | null;
+}
+
+export interface AwayInfo {
+  /** Last seen. */
+  since: string;
+  /** When the kept health tree was computed. */
+  as_of: string;
 }
 
 export type HealthStatus = "healthy" | "warning" | "critical" | "unknown";
@@ -358,7 +371,8 @@ export type DeviceState =
   | "critical"
   | "warning"
   | "outdated"
-  | "decommissioned";
+  | "decommissioned"
+  | "away";
 
 export type DeviceSort = "hostname" | "customer" | "os" | "agent" | "status" | "health" | "last_seen";
 
@@ -367,6 +381,8 @@ export interface DeviceSearchParams {
   state?: DeviceState | "";
   customer_id?: string;
   os?: string;
+  /** Exact tag, manual or automatic. */
+  tag?: string;
   sort?: DeviceSort | `-${DeviceSort}`;
   page?: number; // 0-based
   limit?: number; // max 250
@@ -458,8 +474,50 @@ export const getFleetSummary = (range: FleetRange, customerId?: string) => {
   return request<FleetSummary>("GET", `/dashboard/fleet?${q}`);
 };
 
+export interface TagGrant {
+  pack_id: string;
+  pack_name: string;
+  reason: string;
+  since: string;
+  granted: boolean;
+  observed: "positive" | "negative" | "unknown";
+  streak: number;
+  /** A streak towards a change (hysteresis). */
+  pending?: "add" | "remove";
+}
+
+export interface TagDetail {
+  tag: string;
+  /** In the device's effective tags. */
+  applied: boolean;
+  manual: boolean;
+  /** At least one pack grants it now. */
+  automatic: boolean;
+  suppressed: boolean;
+  blocked?: "suppressed" | "role_conflict";
+  grants: TagGrant[];
+}
+
+export interface DeviceTags {
+  tags: string[];
+  manual_tags: string[];
+  auto_tagging: boolean;
+  details: TagDetail[];
+}
+
+export const getDeviceTags = (id: string) => request<DeviceTags>("GET", `/devices/${id}/tags`);
+
+/** Set the tags the device should show: left-out automatic tags are
+ * suppressed on the device, new tags become manual. */
 export const setDeviceTags = (id: string, tags: string[]) =>
-  request<{ tags: string[] }>("PUT", `/devices/${id}/tags`, { tags });
+  request<DeviceTags>("PUT", `/devices/${id}/tags`, { tags });
+
+const tagPath = (id: string, tag: string, what: string) =>
+  `/devices/${id}/tags/${encodeURIComponent(tag)}/${what}`;
+export const suppressDeviceTag = (id: string, tag: string) => request<DeviceTags>("POST", tagPath(id, tag, "suppress"));
+export const restoreDeviceTag = (id: string, tag: string) => request<DeviceTags>("DELETE", tagPath(id, tag, "suppress"));
+export const addManualTag = (id: string, tag: string) => request<DeviceTags>("POST", tagPath(id, tag, "manual"));
+export const removeManualTag = (id: string, tag: string) => request<DeviceTags>("DELETE", tagPath(id, tag, "manual"));
 
 export const decommissionDevice = (id: string) =>
   request<Record<string, never>>("POST", `/devices/${id}/decommission`);
@@ -704,6 +762,9 @@ export interface DeviceHealth {
   tree: HealthNode | null;
   tree_state: PackState | null;
   evaluated_at: string | null;
+  /** The tree is the last known one of a device that is offline (or
+   * just back and not refreshed yet). */
+  away?: AwayInfo | null;
 }
 
 export const getDeviceHealth = (deviceId: string) =>
@@ -1018,15 +1079,37 @@ export interface PackScript {
 }
 
 export interface PackProbe {
-  type: "always" | "os" | "software" | "bmc" | "service" | "file" | "registry" | "process" | "script";
+  type:
+    | "always"
+    | "os"
+    | "software"
+    | "bmc"
+    | "service"
+    | "file"
+    | "registry"
+    | "process"
+    | "script"
+    | "os_name"
+    | "chassis"
+    | "device_role";
   os?: string[];
   name?: string;
   path?: string;
   key?: string;
   value?: string;
-  /** registry: regular expression the value's data must match. */
+  /** registry: regular expression the value's data must match; os_name: on the OS product name. */
   match?: string;
   scripts?: PackScript[];
+  chassis?: string[];
+  role?: "server" | "workstation";
+}
+
+/** A tag a pack grants automatically. */
+export interface PackTagGrant {
+  tag: string;
+  description?: string;
+  /** Own condition; absent = the pack's detection. */
+  condition?: PackDetection | null;
 }
 
 export interface PackDetection {
@@ -1118,6 +1201,8 @@ export interface StateSeconds {
   warning: number;
   critical: number;
   unknown: number;
+  /** Offline time of end-user devices: no data, not counted. */
+  offline?: number;
 }
 
 export interface StateSummaryRow {
@@ -1340,7 +1425,69 @@ export interface Pack {
   reports: PackReport[] | null;
   /** Report entries of a stored manifest that do not match the report format (ignored). */
   invalid_reports?: string[] | null;
+  /** Tags the pack grants automatically. */
+  tags?: PackTagGrant[] | null;
+  grants_tags?: boolean;
+  /** Imported pack with scripts or tags: used only at an approved digest. */
+  needs_approval?: boolean;
 }
+
+export interface TagCoverage {
+  tag: string;
+  granted: number;
+  applied: number;
+  suppressed: number;
+  role_conflict: number;
+  pending: number;
+  manual: number;
+}
+
+export interface TagTarget {
+  kind: "pack_assignment" | "schedule" | "deployment_rule" | "os_update_policy";
+  id: string;
+  name: string;
+  enabled: boolean;
+  detail?: string;
+}
+
+export interface PackTags {
+  pack_id: string;
+  auto_tagging: boolean;
+  active: boolean;
+  tags: (PackTagGrant & { coverage: TagCoverage; targeted_by: TagTarget[] })[];
+}
+
+export const getPackTags = (packId: string) =>
+  request<PackTags>("GET", `/packs/${encodeURIComponent(packId)}/tags`);
+
+export interface PackSettings {
+  auto_tagging: boolean;
+  updated_at: string | null;
+}
+export const getPackSettings = () => request<PackSettings>("GET", "/settings/packs");
+export const updatePackSettings = (s: { auto_tagging: boolean }) =>
+  request<PackSettings>("PUT", "/settings/packs", s);
+
+export interface RecommendedSetup {
+  applied: boolean;
+  auto_tagging: boolean;
+  devices: { server: number; workstation: number; untagged: number };
+  steps: {
+    key: string;
+    name: string;
+    pack_id: string;
+    scope_type: "tag";
+    scope_tag: string;
+    overrides: Record<string, RuleOverride>;
+    description: string;
+    existing_assignment_id: string | null;
+  }[];
+  effects: { key: string; devices: number; text: string }[];
+  created?: string[];
+}
+export const getRecommendedSetup = () => request<RecommendedSetup>("GET", "/packs/recommended-setup");
+export const applyRecommendedSetup = (channelIds: string[] = []) =>
+  request<RecommendedSetup>("POST", "/packs/recommended-setup", { channel_ids: channelIds });
 
 /** Built-in and imported packs, in tree order. */
 export const listPacks = () => request<{ packs: Pack[] }>("GET", "/packs");

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../api/client";
 import { ErrorText, Modal } from "./ui";
-import { KIND_LABEL } from "./packs";
+import { KIND_LABEL, tagConditionText } from "./packs";
 
 // Import or update a monitoring pack from a manifest (docs/PACKS.md
 // "Manifest format"): upload a file or paste the JSON, check it (a dry run
@@ -215,6 +215,7 @@ function PackPreview({
             {p.monitors.length} monitor{p.monitors.length === 1 ? "" : "s"}, {p.rules.length} rule
             {p.rules.length === 1 ? "" : "s"}
             {scripts > 0 ? `, ${scripts} script${scripts === 1 ? "" : "s"}` : ""}
+            {(p.tags ?? []).length > 0 ? `, ${(p.tags ?? []).length} automatic tag${(p.tags ?? []).length === 1 ? "" : "s"}` : ""}
           </dd>
         </div>
         {p.vendor && (
@@ -233,10 +234,37 @@ function PackPreview({
           </li>
         ))}
       </ul>
-      {p.has_scripts && p.approval === "pending" && (
+      {(p.tags ?? []).length > 0 && (
+        <div className="notice warn pack-import-tags">
+          <strong>
+            Automatic tags: this pack adds {(p.tags ?? []).length === 1 ? "a tag" : `${(p.tags ?? []).length} tags`} to
+            devices
+          </strong>
+          <p>
+            Evaluated on every device, assigned or not. Whatever targets these tags (tag-scoped assignments, script
+            schedules, OS update policies, deployments) then covers the tagged devices.
+          </p>
+          <ul className="tag-sources">
+            {(p.tags ?? []).map((t) => (
+              <li key={t.tag}>
+                <span className="badge badge-auto">
+                  {t.tag}
+                  <span className="auto-mark">auto</span>
+                </span>
+                <span>where {tagConditionText(t)}</span>
+                {t.description && <span className="muted">— {t.description}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {p.approval === "pending" && (p.has_scripts || p.grants_tags) && (
         <p className="notice warn">
-          This pack contains scripts that would run on devices. It does nothing — not even its other rules — until a
-          person with scripts.manage reviews and approves the scripts on the pack page.
+          {p.has_scripts
+            ? "This pack contains scripts that would run on devices"
+            : "This pack grants tags, which change what is targeted"}
+          {p.has_scripts && p.grants_tags ? " and grants tags" : ""}. It does nothing — not even its other rules — until a
+          person with scripts.manage reviews and approves it on the pack page.
         </p>
       )}
       {warnings.length > 0 && (

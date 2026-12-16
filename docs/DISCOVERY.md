@@ -163,3 +163,18 @@ Return an error only when the software itself is unhealthy — that becomes a
 (`packs.BuiltinMonitors`), an evaluator next to `docker`/`kubernetes` in
 `server/internal/packs/software.go`, and a built-in pack manifest in
 `server/internal/packs/builtin/` (docs/PACKS.md).
+
+## Discovery and automatic tags
+
+Discovery results also feed the monitoring packs' automatic tags
+(docs/PACKS.md "Automatic tags"): the Docker pack tags servers where
+discovery found Docker `docker-host` (not laptops or desktops with Docker:
+the device must also be a server), the Kubernetes pack tags hosts with
+Kubernetes `kubernetes-node`, and Kubernetes (or Docker on a virtual
+machine) counts as evidence that a Linux device is a server
+(docs/PACKS.md "Server or workstation"). As for alerts, a tag changes only
+on what the last discovery pass checked: software discovery has not
+checked for is unknown and changes no tag. The role facts themselves come
+from the hardware inventory: Windows agents report `product_type`
+(WinNT / ServerNT / LanmanNT), Linux agents the SMBIOS `chassis_type` and
+whether the systemd default target is graphical (`graphical`).

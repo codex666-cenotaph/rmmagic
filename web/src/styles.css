@@ -1531,6 +1531,77 @@ button.tag-remove {
   color: var(--red);
 }
 
+/* Automatic tags (granted by monitoring packs): outlined in the accent
+   colour with a small "auto" mark, so they read differently from tags a
+   person set. */
+.badge.badge-auto {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+}
+button.badge.tag-filter {
+  cursor: pointer;
+  min-height: 0;
+  box-shadow: none;
+}
+.badge .auto-mark {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+.badge.badge-suppressed {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+.badge.badge-offline {
+  background: var(--inset);
+  color: var(--text-dim);
+  border: 1px solid var(--border-soft);
+}
+.badge.badge-offline::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  box-sizing: border-box;
+}
+.last-known {
+  opacity: 0.72;
+}
+.tag-sources {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.tag-sources li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: baseline;
+}
+.tag-sources .actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+.offline-banner {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  font-size: 13px;
+}
+
 .tag-add {
   display: flex;
   gap: 6px;
@@ -8607,4 +8678,28 @@ pre.script-run-output {
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 600;
+}
+
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  font-size: 12.5px;
+}
+.pack-approval-tags h3 {
+  font-size: 13px;
+  margin: 8px 0 2px;
+}
+
+.recommended-setup .card-header .link-btn {
+  font-size: inherit;
+}
+.setup-steps,
+.setup-effects {
+  margin: 6px 0 14px;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
 }

@@ -2,6 +2,7 @@ package packbundle
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -130,5 +131,35 @@ func TestOpenRefuses(t *testing.T) {
 		if _, err := Open(env, pub, dev, 0, now); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func TestTagProbesValidation(t *testing.T) {
+	base := func() Payload {
+		return Payload{Packs: []Pack{{PackID: "acme.x", Digest: strings.Repeat("a", 64),
+			Probes: []Probe{{Index: 0, Type: ProbeAlways}}}}}
+	}
+	ok := base()
+	ok.Packs[0].TagProbes = []Probe{{Index: 100, Type: ProbeFile, Path: "/x"}, {Index: 299, Type: ProbeRegistry, Key: `HKLM\X`}}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid tag probes refused: %v", err)
+	}
+	for name, pr := range map[string]Probe{
+		"index in detection range": {Index: 5, Type: ProbeFile, Path: "/x"},
+		"index too high":           {Index: 300, Type: ProbeFile, Path: "/x"},
+		"server-side type":         {Index: 100, Type: ProbeOS, OS: []string{"linux"}},
+		"unknown type":             {Index: 100, Type: "device_role"},
+	} {
+		p := base()
+		p.Packs[0].TagProbes = []Probe{pr}
+		if err := p.Validate(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// Old agents decode the payload without the field: it is optional
+	// and omitted when empty, so bundles without tags are unchanged.
+	raw, _ := json.Marshal(base())
+	if strings.Contains(string(raw), "tag_probes") {
+		t.Fatal("tag_probes serialised when empty")
 	}
 }

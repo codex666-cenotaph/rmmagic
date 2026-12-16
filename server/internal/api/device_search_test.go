@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -84,4 +86,27 @@ func hosts(ds []deviceJSON) []string {
 		out[i] = d.Hostname
 	}
 	return out
+}
+
+// Workstations that are switched off (away) have their own filter and
+// are not counted as offline; the tag filter matches automatic tags too.
+func TestSearchDevicesAwayAndTag(t *testing.T) {
+	now := time.Now()
+	ago := now.Add(-2 * time.Hour)
+	all := []deviceJSON{
+		{Hostname: "srv", Status: "active", LastSeenAt: &ago, Tags: []string{"server"}, Health: "critical"},
+		{Hostname: "laptop", Status: "active", LastSeenAt: &ago, Tags: []string{"workstation"}, AutoTags: []string{"workstation"},
+			Health: "warning", Away: &store.AwayInfo{Since: ago, AsOf: ago}},
+		{Hostname: "desk", Status: "active", Online: true, LastSeenAt: &now, Tags: []string{"workstation"}, Health: "healthy"},
+	}
+	res := searchDevices(all, deviceSearchQuery{Limit: 50}, now)
+	if res.Counts.Away != 1 || res.Counts.Offline != 1 || res.Counts.Online != 1 {
+		t.Fatalf("counts: %+v", res.Counts)
+	}
+	if r := searchDevices(all, deviceSearchQuery{State: "away", Limit: 50}, now); r.Total != 1 || r.Devices[0].Hostname != "laptop" {
+		t.Fatalf("away: %+v", r.Devices)
+	}
+	if r := searchDevices(all, deviceSearchQuery{Tag: "workstation", Limit: 50}, now); r.Total != 2 {
+		t.Fatalf("tag: %+v", r.Devices)
+	}
 }

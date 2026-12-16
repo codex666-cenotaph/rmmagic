@@ -61,9 +61,14 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
       <div className="card health-tree-card">
         <div className="card-header">
           <strong>Monitoring packs</strong>
+          {h.away && <span className="badge badge-offline">offline</span>}
           {h.tree_state && <StateBadge state={h.tree_state} />}
           <span className="muted">
-            {h.evaluated_at ? `Evaluated ${fmtRelative(h.evaluated_at)}` : "Not evaluated yet"}
+            {h.away
+              ? `Last known, as of ${fmtRelative(h.away.as_of)}`
+              : h.evaluated_at
+                ? `Evaluated ${fmtRelative(h.evaluated_at)}`
+                : "Not evaluated yet"}
           </span>
           {canPolicies && (
             <Link className="btn btn-sm card-header-link" to="/packs">
@@ -71,6 +76,23 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
             </Link>
           )}
         </div>
+        {h.away && (
+          <div className="offline-banner" role="status">
+            <span className="badge badge-offline">offline</span>
+            <span>
+              {device.online ? (
+                <>Back online; refreshing. Showing the health as of {fmtRelative(h.away.as_of)} until fresh data arrives.</>
+              ) : (
+                <>
+                  Offline since {fmtRelative(h.away.since)} ({new Date(h.away.since).toLocaleString()}). This device is
+                  allowed to be offline (it does not run the Agent pack's offline rule), so it keeps its{" "}
+                  <strong>last known health, as of {fmtRelative(h.away.as_of)}</strong>. Open alerts stay as they are
+                  until it reports again; the Agent pack's "Not seen for weeks" rule is evaluated live.
+                </>
+              )}
+            </span>
+          </div>
+        )}
         {packNodes.length === 0 ? (
           <p className="muted">
             No monitoring packs apply to this device{h.tree ? "" : " yet"}. Packs run where an assignment covers the

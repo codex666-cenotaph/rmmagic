@@ -118,7 +118,13 @@ export function DeviceDetailPage() {
             <span className={`status-dot ${dotClass}`} aria-hidden="true" />
             <h1>{d.hostname}</h1>
             <DeviceStatusBadge status={d.status} online={d.online} />
-            <HealthBadge status={d.health} reason={d.health_reason} />
+            {d.away ? (
+              <span className="last-known" title={`Last known health, as of ${fmtRelative(d.away.as_of)}`}>
+                <HealthBadge status={d.health} reason={d.health_reason} />
+              </span>
+            ) : (
+              <HealthBadge status={d.health} reason={d.health_reason} />
+            )}
           </div>
           <div className="hero-meta">
             <MetaItem label="Customer" value={d.customer_name} />
@@ -246,26 +252,55 @@ function TagsEditor({
 }) {
   const qc = useQueryClient();
   const [input, setInput] = useState("");
-  const tags = device.tags ?? [];
-  const isServer = tags.includes(SERVER_TAG);
-
-  const mut = useMutation({
-    mutationFn: (next: string[]) => api.setDeviceTags(device.id, next),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["devices"] });
-      void qc.invalidateQueries({ queryKey: ["devices", device.id] });
-      setInput("");
-    },
+  const tagsQ = useQuery({
+    queryKey: ["devices", device.id, "tags"],
+    queryFn: () => api.getDeviceTags(device.id),
   });
+  const tags = tagsQ.data?.tags ?? device.tags ?? [];
+  const details = tagsQ.data?.details ?? [];
+  const detail = (t: string) => details.find((x) => x.tag === t);
+  const isServer = tags.includes(SERVER_TAG);
+  const serverDetail = detail(SERVER_TAG);
+
+  const done = () => {
+    void qc.invalidateQueries({ queryKey: ["devices"] });
+    void qc.invalidateQueries({ queryKey: ["devices", device.id] });
+    setInput("");
+  };
+  const mut = useMutation({ mutationFn: (next: string[]) => api.setDeviceTags(device.id, next), onSuccess: done });
+  const action = useMutation({
+    mutationFn: ({ kind, tag }: { kind: "suppress" | "restore" | "pin" | "unpin"; tag: string }) =>
+      kind === "suppress"
+        ? api.suppressDeviceTag(device.id, tag)
+        : kind === "restore"
+          ? api.restoreDeviceTag(device.id, tag)
+          : kind === "pin"
+            ? api.addManualTag(device.id, tag)
+            : api.removeManualTag(device.id, tag),
+    onSuccess: done,
+  });
+  const busy = mut.isPending || action.isPending;
 
   function save(next: string[]) {
     // De-dupe and normalize client-side; the server validates again.
+    // Leaving out an automatic tag suppresses it on this device.
     const seen = new Set<string>();
     const cleaned = next
       .map((t) => t.trim().toLowerCase())
       .filter((t) => t && !seen.has(t) && (seen.add(t), true));
     mut.mutate(cleaned);
   }
+
+  const autoOnly = (t: string) => {
+    const d = detail(t);
+    return !!d && d.automatic && !d.manual;
+  };
+  const sources = (d: api.TagDetail | undefined) =>
+    (d?.grants ?? []).filter((g) => g.granted).map((g) => g.pack_name).join(", ");
+  const suppressed = details.filter((d) => d.suppressed && d.grants.some((g) => g.granted));
+  const pending = details.filter((d) => !d.applied && !d.suppressed && d.grants.some((g) => g.pending === "add"));
+  const conflicts = details.filter((d) => d.blocked === "role_conflict");
+  const automatic = details.filter((d) => d.applied && d.automatic);
 
   return (
     <div className="card">
@@ -275,14 +310,14 @@ function TagsEditor({
           <button
             type="button"
             className="btn-sm"
-            disabled={mut.isPending}
-            title="Servers run 24/7; tag them so the Agent pack assigned to the server tag alerts when they drop off."
+            disabled={busy}
+            title={
+              isServer && autoOnly(SERVER_TAG)
+                ? "Remove the automatic server tag from this device; the OS pack will not add it again until you restore it."
+                : "Servers run 24/7; the recommended Agent setup alerts on servers that drop off."
+            }
             onClick={() =>
-              save(
-                isServer
-                  ? tags.filter((t) => t !== SERVER_TAG)
-                  : [...tags, SERVER_TAG],
-              )
+              save(isServer ? tags.filter((t) => t !== SERVER_TAG) : [...tags, SERVER_TAG])
             }
           >
             {isServer ? "Unmark as server" : "Mark as server"}
@@ -292,23 +327,101 @@ function TagsEditor({
       <div className="card-body">
         <div className="tag-row">
           {tags.length === 0 && <span className="muted">No tags.</span>}
-          {tags.map((t) => (
-            <span key={t} className={t === SERVER_TAG ? "badge badge-ok" : "badge"}>
-              {t}
-              {canManage && (
-                <button
-                  type="button"
-                  className="tag-remove"
-                  aria-label={`Remove tag ${t}`}
-                  disabled={mut.isPending}
-                  onClick={() => save(tags.filter((x) => x !== t))}
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          ))}
+          {tags.map((t) => {
+            const auto = autoOnly(t);
+            const cls = auto ? "badge badge-auto" : t === SERVER_TAG ? "badge badge-ok" : "badge";
+            return (
+              <span
+                key={t}
+                className={cls}
+                title={auto ? `Automatic: added by ${sources(detail(t))}` : "Set by a person"}
+              >
+                {t}
+                {auto && <span className="auto-mark">auto</span>}
+                {canManage && (
+                  <button
+                    type="button"
+                    className="tag-remove"
+                    aria-label={auto ? `Remove automatic tag ${t} from this device` : `Remove tag ${t}`}
+                    title={auto ? "Remove from this device (stays off until restored)" : "Remove tag"}
+                    disabled={busy}
+                    onClick={() => save(tags.filter((x) => x !== t))}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            );
+          })}
         </div>
+        {(automatic.length > 0 || suppressed.length > 0 || pending.length > 0 || conflicts.length > 0) && (
+          <ul className="tag-sources">
+            {automatic.map((d) => (
+              <li key={"a" + d.tag}>
+                <span className="badge badge-auto">{d.tag}</span>
+                <span className="muted">
+                  {d.manual ? "also set by hand; " : ""}added by{" "}
+                  {d.grants
+                    .filter((g) => g.granted)
+                    .map((g) => `${g.pack_name}: ${g.reason}`)
+                    .join("; ")}{" "}
+                  · since {fmtRelative(d.grants.find((g) => g.granted)?.since ?? null)}
+                  {d.grants.some((g) => g.pending === "remove") && " · condition no longer holds, removal pending"}
+                </span>
+                {canManage && (
+                  <span className="actions">
+                    {d.manual ? (
+                      <button type="button" className="btn-sm" disabled={busy} onClick={() => action.mutate({ kind: "unpin", tag: d.tag })}>
+                        Drop manual tag
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={busy}
+                        title="Keep the tag even when no pack grants it any more"
+                        onClick={() => action.mutate({ kind: "pin", tag: d.tag })}
+                      >
+                        Keep as manual tag
+                      </button>
+                    )}
+                  </span>
+                )}
+              </li>
+            ))}
+            {suppressed.map((d) => (
+              <li key={"s" + d.tag}>
+                <span className="badge badge-suppressed">{d.tag}</span>
+                <span className="muted">removed from this device by a person; {sources(d)} would add it</span>
+                {canManage && (
+                  <span className="actions">
+                    <button type="button" className="btn-sm" disabled={busy} onClick={() => action.mutate({ kind: "restore", tag: d.tag })}>
+                      Restore
+                    </button>
+                  </span>
+                )}
+              </li>
+            ))}
+            {pending.map((d) => (
+              <li key={"p" + d.tag}>
+                <span className="badge">{d.tag}</span>
+                <span className="muted">
+                  will be added by {d.grants.filter((g) => g.pending === "add").map((g) => g.pack_name).join(", ")} once its
+                  condition holds a few minutes ({d.grants.find((g) => g.pending === "add")?.reason})
+                </span>
+              </li>
+            ))}
+            {conflicts.map((d) => (
+              <li key={"c" + d.tag}>
+                <span className="badge badge-suppressed">{d.tag}</span>
+                <span className="muted">
+                  not applied: a device is never tagged both server and workstation (the other role is set by hand or also
+                  detected)
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
         {canManage && (
           <form
             className="tag-add"
@@ -323,17 +436,21 @@ function TagsEditor({
               placeholder="Add a tag…"
               maxLength={32}
             />
-            <button type="submit" disabled={mut.isPending || !input.trim()}>
+            <button type="submit" disabled={busy || !input.trim()}>
               Add
             </button>
           </form>
         )}
-        <ErrorText error={mut.error} />
+        <ErrorText error={mut.error ?? action.error} />
         {isServer && (
           <p className="muted">
-            Tagged <code>server</code>. With the Agent pack assigned to the{" "}
-            <code>server</code> tag, this device alerts when it goes offline.
+            Tagged <code>server</code>
+            {serverDetail && autoOnly(SERVER_TAG) ? " automatically by the OS pack" : ""}. With the Agent pack assigned to the{" "}
+            <code>server</code> tag (the recommended setup on the Packs page), this device alerts when it goes offline.
           </p>
+        )}
+        {tagsQ.data && !tagsQ.data.auto_tagging && (
+          <p className="muted">Automatic tagging is switched off for this tenant (Packs page).</p>
         )}
       </div>
     </div>

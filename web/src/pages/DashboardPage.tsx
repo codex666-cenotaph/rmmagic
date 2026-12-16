@@ -253,7 +253,10 @@ function classify(d: Device, m: FleetMetric | undefined, failed: number, outdate
   const issues: Issue[] = [];
   const seen = d.last_seen_at ? Date.parse(d.last_seen_at) : null;
   if (d.health === "critical") issues.push("critical");
-  if (!d.online) {
+  // Offline is normal for a device that is allowed to be offline
+  // (workstations: no offline rule); it keeps its last known health and
+  // its "not seen for weeks" rule alerts when it stays away too long.
+  if (!d.online && !d.away) {
     if (seen === null) issues.push("never");
     else if (now - seen > DAY) issues.push("offline_long");
     else issues.push("offline_recent");
@@ -899,7 +902,10 @@ export function DashboardPage() {
   /* ---- headline numbers ---- */
   const total = rows.length;
   const online = rows.filter((r) => r.d.online).length;
-  const offline = total - online;
+  // Workstations that are off: not counted as offline endpoints.
+  const away = rows.filter((r) => !r.d.online && r.d.away).length;
+  const offline = total - online - away;
+  const expected = total - away;
   const critical = issueCount("critical");
   // Health warnings, pending reboots included, so the health counts add up.
   const warning = issueCount("warning") + issueCount("pending_reboot");
@@ -1202,16 +1208,17 @@ export function DashboardPage() {
         {canDevices && (
           <Kpi
             label="Endpoints online"
-            value={total ? fmtPct(pct(online, total), 1) : "—"}
-            tone={!total ? undefined : online === total ? "ok" : pct(online, total)! >= 95 ? "warn" : "err"}
-            sub={`${fmtN(online)} of ${fmtN(total)} · ${fmtN(offline)} offline`}
+            value={expected ? fmtPct(pct(online, expected), 1) : "—"}
+            tone={!expected ? undefined : online === expected ? "ok" : pct(online, expected)! >= 95 ? "warn" : "err"}
+            sub={`${fmtN(online)} of ${fmtN(expected)} · ${fmtN(offline)} offline${away ? ` · ${fmtN(away)} workstations off` : ""}`}
             to={`/devices${customer ? `?customer=${customer}` : ""}`}
           >
             <Meter
-              label={`${online} online, ${offline} offline`}
+              label={`${online} online, ${offline} offline, ${away} workstations off`}
               parts={[
                 { value: online, color: "var(--green)" },
                 { value: offline, color: "var(--red)" },
+                { value: away, color: "var(--track)" },
               ]}
             />
           </Kpi>

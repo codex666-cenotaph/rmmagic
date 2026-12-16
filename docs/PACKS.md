@@ -13,6 +13,7 @@ everything needed to monitor it:
 | **rules** | Turn monitor values into `healthy` / `warning` / `critical`: a generic `threshold` rule, or a named `builtin` Go evaluator (Docker, Kubernetes, hardware, service state). |
 | **knowledge** | Markdown per rule: what the alert means and what to do, for the technician and the AI assistant. |
 | **reports** | Declarative report definitions (sections such as availability, time per state, top instances, value trends, alerts), run over the history the worker records. See [Reports](#reports). |
+| **tags** | Device tags the pack adds automatically where a condition holds (the OS pack tags `server` / `workstation`), evaluated on every device whether or not the pack is assigned there. See [Automatic tags](#automatic-tags). |
 
 **Assignments** enable a pack for a scope (tenant, customer, site, tag,
 device) with per-rule overrides and notification channels — the successor of
@@ -36,7 +37,9 @@ Contents: [Model and tree](#model-and-tree) ·
 [Health tree](#health-tree) · [Go API](#go-api-of-the-packs-package) ·
 [Database schema](#database-schema) · [Data migration](#data-migration) ·
 [REST API](#rest-api) · [Reports](#reports) · [History](#history) · [Assistant and MCP](#assistant-and-mcp-tools) ·
-[Agent phase](#agent-phase-script-monitors) · [Open points](#open-points-and-risks)
+[Agent phase](#agent-phase-script-monitors) · [Automatic tags](#automatic-tags) ·
+[Server or workstation](#server-or-workstation) · [Offline devices](#offline-devices) ·
+[Open points](#open-points-and-risks)
 
 ---
 
@@ -82,6 +85,7 @@ mention policies).
 | Pack | Rule | Kind | Detection | Monitor | Defaults | Replaces |
 |---|---|---|---|---|---|---|
 | `core.agent` Agent | `offline` | threshold `offline_s >=` | always | server `agent.heartbeat` | warning 300 s, critical 1800 s (90–604800) | `offline` |
+| | `not_seen` (off by default) | threshold `offline_s >=` | | | warning 14 d, critical 30 d (3600 s–180 d) | – |
 | `core.os` Operating system | `service_down` | builtin `service_state` | always | builtin `services` | `{services: [], severity: warning}` | `service_down` |
 | `core.cpu` CPU | `usage` | threshold `usage_pct >=` | always | builtin `stats.cpu` | warning 90, critical 98 (0–100) | `cpu_pct` |
 | `core.memory` Memory | `usage` | threshold `usage_pct >=` | always | builtin `stats.memory` | warning 90, critical 97 (0–100) | `mem_pct` |
@@ -93,7 +97,9 @@ mention policies).
 The Docker, Kubernetes and hardware evaluators are the alerts package's
 logic moved unchanged (restart policies and clean exit codes, partial
 evaluation, "daemon down holds container alerts", BMC staleness). Alert messages
-of all built-in rules are identical to the policy alerts' messages. The
+of all built-in rules are identical to the policy alerts' messages (one
+exception since 1.2.0: durations of 8 days and more read as days and
+hours, "20d 0h", where the policy alerts wrote "480h0m0s"). The
 texts of rules that are **not** firing describe the good state instead
 (0.1.1): `healthy_message` on threshold rules ("Device online, last seen
 20s ago" for `core.agent`; durations under a minute in seconds there), and
@@ -102,6 +108,15 @@ summaries of builtin rules in words ("All 3 watched services running",
 "Kubelet healthy, 3 nodes Ready", "All 12 components OK"); per-instance
 threshold summaries read "All 3 mounts OK" or "<rule>: 1 of 3 mounts with
 a problem". Every built-in pack has at least one report (version 1.1.0).
+
+Version 1.2.0 (automatic tags, offline workstations): `core.os` grants
+`server` and `workstation`, `core.docker` grants `docker-host` (Docker on a
+server, not on a laptop), `core.kubernetes` grants `kubernetes-node`,
+`core.hardware` grants `bmc-managed`; `core.agent` gains the `not_seen`
+rule (off by default, so existing assignments raise no new alerts) and a
+"Workstations not seen" report, and its availability report is labelled
+for servers. See [Automatic tags](#automatic-tags) and
+[Offline devices](#offline-devices).
 
 ## Manifest format
 
@@ -215,6 +230,7 @@ evaluate it.
 | `monitors` | 1–50, unique `id` (`^[a-z][a-z0-9_]*$`, max 64). See [Monitors](#monitors). |
 | `rules` | 1–100, unique `id` (same syntax). See [Rules](#rules). |
 | `reports` | Optional, at most 50 report definitions, unique `id` (local id syntax). See [Reports](#reports). Kept as written (raw JSON) for the digest and the export; parsed and validated strictly by `packs.Parse`. |
+| `tags` | Optional, at most 10 `{tag, description?, condition?}`: device tags the pack grants. `tag` follows the device tag rule (1–32 chars of `a-z 0-9 - _`, starting with a letter or digit; no spaces: `docker-host`), unique in the pack; `description` ≤ 300; `condition` is a detection block (`match`, 1–20 probes, any probe type). Without `condition` the tag follows the pack's detection. See [Automatic tags](#automatic-tags). |
 
 A pack's **digest** (`Pack.Digest()`) is the SHA-256 of its canonical JSON:
 `json.Marshal` of the parsed pack, normalized once more through a generic
@@ -233,9 +249,16 @@ is refused on import (`core.` is reserved) until it gets an id of your
 own, e.g. `acme.disk` (the agent kind and `core.os`'s `parent: device` stay
 reserved too).
 
+The fields added after 0.1.1 (`tags`, the probe fields `role` and
+`chassis`) are omitted from the canonical form when absent, so the digest
+of a pack that does not use them is what it was (tested against the
+digest the earlier server computed); `format_version` stays 1.
+
 A pack **has scripts** (`Pack.HasScripts()`) when it contains a `script`
-monitor or a `script` probe. Imported packs with scripts need approval (see
-[Database schema](#database-schema)).
+monitor or a `script` probe (in its detection or in a tag condition). An
+imported pack **needs approval** (`Pack.NeedsApproval()`) when it has
+scripts **or grants tags** (see [Database schema](#database-schema) and
+[Automatic tags](#automatic-tags)).
 
 ## Detection
 
@@ -260,9 +283,13 @@ if one is unknown, else positive.
 | `registry` | `key` (`HKLM\…`, `HKU\…`, `HKCC\…`, `HKCR\…` or the long hive names; not HKCU), optional `value`, optional `match` (RE2 on the value's data as text; needs `value`) | agent | key (and value, and match) found / not found, and always negative off Windows / the registry read failed otherwise |
 | `process` | `name` | agent | a process with that name runs / none / process list unreadable |
 | `script` | `scripts` (one per OS, see monitors) | agent | exit 0 / non-zero exit or no variant for the device OS / timeout (60 s) or could not start; needs approval |
+| `os_name` | `match` (RE2, case-insensitive) | server | the OS product name (inventory platform, e.g. "Microsoft Windows Server 2022 Datacenter", "ubuntu 22.04"; else the name an OS update scan reported) matches / does not / no name reported |
+| `chassis` | `chassis: [portable\|desktop\|server\|virtual\|other]` | server | the device's chassis class (a hypervisor guest is `virtual`; else the SMBIOS chassis type Linux agents report) is listed / is not / unknown |
+| `device_role` | `role: server\|workstation` | server | [Server or workstation](#server-or-workstation) decides that role / the other role / undecided |
 
 Agent-side probe results are keyed `ProbeKey(pack_id, index)` =
-`"<pack id>#<index in probes>"`. Until the agent reports a probe (or when
+`"<pack id>#<index in probes>"` (probes of tag conditions: index
+`100 + tag × 20 + probe`, see [Automatic tags](#automatic-tags)). Until the agent reports a probe (or when
 its report is older than an hour, or the agent says unknown), it is
 unknown. The agent also evaluates the server-side probe types itself
 (`bmc` as unknown) only to decide whether to run the pack's monitors; the
@@ -505,7 +532,8 @@ only when the checks explain the result: the tree state is strictly better
 than the checks' (an equal tree state is a second cause, so the reason is
 dropped). Implemented by `store.CombineHealth`, used by the device list,
 search, detail, health endpoint and service reports
-(`store.DeviceHealthMap`).
+(`store.DeviceHealthMap`). For an away device the tree is its last known
+one ([Offline devices](#offline-devices)).
 
 ## Health tree
 
@@ -753,11 +781,17 @@ END
 $$;
 ```
 
+Migration `0052_auto_tags` (see [Automatic tags](#automatic-tags)) adds
+`monitoring_packs.grants_tags` and widens the second check to
+`(approval = 'not_required') = (NOT has_scripts AND NOT grants_tags)`;
+existing rows grant no tags, so their approval state is unchanged.
+
 Storage rules for the worker:
 
 - An imported pack is in the tenant's registry only when `approval` is
   `not_required` or `approved` (approved digest = current digest). Before
-  that, its assignments can be created but have no effect.
+  that, its assignments can be created but have no effect, and it grants
+  no tags.
 - `device_rule_states`: upsert the rows of `Result.Rules`; set
   `state_since = now()` only when `state` changed; delete rows of the device
   not in the result (pack unassigned/undetected). Skip writes when nothing
@@ -919,7 +953,7 @@ migration now).
 ### Packs
 
 `Pack` (list/get) =
-`{id, name, version, kind, parent, description, vendor, source: "builtin"|"imported", digest, has_scripts, approval: "not_required"|"pending"|"approved"|"rejected", approved_by, approved_at, imported_at, assignment_count, detection, monitors: [{id, name, source, builtin, instances_label, interval_s, values: [{name, type, unit, decimals, format}]}], rules: [{id, name, kind, monitor, enabled, value, operator, warning, critical, min, max, evaluator, params, has_knowledge}], reports: [Report], invalid_reports: [string]}`
+`{id, name, version, kind, parent, description, vendor, source: "builtin"|"imported", digest, has_scripts, approval: "not_required"|"pending"|"approved"|"rejected", approved_by, approved_at, imported_at, assignment_count, detection, monitors: [{id, name, source, builtin, instances_label, interval_s, values: [{name, type, unit, decimals, format}]}], rules: [{id, name, kind, monitor, enabled, value, operator, warning, critical, min, max, evaluator, params, has_knowledge}], reports: [Report], invalid_reports: [string], tags: [{tag, description, condition}], grants_tags, needs_approval}`
 (`monitors[].values` filled from the catalogue for builtin/server monitors;
 built-in packs: `approval: "not_required"`, `imported_at`/`approved_*` null).
 
@@ -941,7 +975,7 @@ of the list (and logged by the worker).
 | GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` (note: `version` here, `pack_version` in the alert knowledge endpoint) |
 | POST /packs | policies.manage (tenant-wide) | body: manifest JSON (`application/json`, else 415; at most 1 MiB, the body is read up to that limit, not the 64 KiB of other requests) → 201 `{pack: Pack}`. 400 on validation errors (message from `packs.Parse`; also `\u0000`, which `jsonb` cannot store), 409 if the id exists. `approval` = `not_required` without scripts, else `pending`. `?dry_run=true` validates and answers 200 `{pack, warnings: []}` without storing. The manifest is stored as sent (`jsonb`). Audit `pack.import` (pack id, version, digest, has_scripts, approval). |
 | PUT /packs/{pack_id} | policies.manage (tenant-wide) | body: new manifest (same `id`, else 400) → 200 `{pack, warnings: [string]}`; 404 for an id that is not imported. Approval follows `store.NextApproval`: no scripts → `not_required`; same digest → the decision stays (approved or rejected); any other change of a pack with scripts → `pending`, and `approved_digest/by/at` are cleared. `warnings`: the approval reset (when it was approved), rules that disappear (their open alerts close on the next pass), and per rule each assignment whose override no longer validates (`packs.ValidateOverrides`; kept and held, rule unknown). `?dry_run=true` answers the same without storing, so the dashboard shows the warnings before saving. Built-in ids → 400. Audit `pack.update` (from/to version and digest, approval, warning count). |
-| POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`; the handler also refuses API tokens and assistant calls with 403) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise; the update is conditional on the digest, so a concurrent change cannot slip through) → 200 `{pack}`. 409 for a pack without scripts, 400 for built-in ids, 404 for unknown ones. Audit `pack.approve` with the digest. |
+| POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`; the handler also refuses API tokens and assistant calls with 403) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise; the update is conditional on the digest, so a concurrent change cannot slip through) → 200 `{pack}`. 409 for a pack that needs no approval (no scripts, no tags), 400 for built-in ids, 404 for unknown ones. Audit `pack.approve` with the digest and the tags. |
 | POST /packs/{pack_id}/reject | idem | `{}` (or no body) → 200 `{pack}`; also revokes an approval. 409 for a pack without scripts. `approved_by`/`approved_at` then name who rejected and when. Audit `pack.reject` (with the previous state). |
 | DELETE /packs/{pack_id} | policies.manage (tenant-wide) | 204. 409 `{error, assignment_count}` while assignments exist unless `?force=true`, which deletes them in the same transaction. Open alerts of the pack close as "rule removed" on the next pass. Built-in → 400. Audit `pack.delete` (with the number of assignments deleted). |
 | GET /packs/{pack_id}/reports | policies.read | `{reports: [Report], invalid_reports: [string]}` — the definitions as parsed (see [Reports](#reports)) |
@@ -1286,7 +1320,10 @@ requests/min per device) answers `{payload, signature}` (base64;
   (so the agent can combine `match` like the server; a script probe only
   with the variant for the device OS) and the script monitors an enabled
   rule reads, for the device OS. No rules, thresholds, knowledge or
-  secrets. An empty bundle means "run nothing".
+  secrets. An empty bundle means "run nothing". With automatic tagging
+  on, packs also carry `tag_probes` — and usable packs whose tags need
+  agent-side probes are delivered as probe-only entries to devices where
+  they are not assigned ([Automatic tags](#automatic-tags)).
 - **Signature:** Ed25519 with the server's command-signing key (derived
   from the master key; the key agents pin from HelloAck;
   `gateway.CommandSigningKey`) over
@@ -1365,7 +1402,8 @@ of the agent-side probes are reported (`state` + `reason`) every pass.
 ```
 
 - Every entry must be in the bundle the device **last fetched**
-  (`device_pack_bundles`: pack, digest, agent-side probe index, monitor id)
+  (`device_pack_bundles`: pack, digest, agent-side probe index — detection
+  0–19 or tag probe 100–299 — monitor id)
   and the digest must still be the pack's usable digest; anything else is
   ignored (counted in the `202 {accepted, ignored}` answer and logged).
 - The server judges each run: timed out, could not run, no exit code,
@@ -1416,6 +1454,330 @@ of the agent-side probes are reported (`state` + `reason`) every pass.
 - Windows: write `powershell` variants; every run starts PowerShell, so
   keep `interval_s` generous; registry probes read the 64-bit view of the
   machine hives.
+
+## Automatic tags
+
+Tags label devices by role (`server`, `docker-host`, …) independent of
+their org placement, and much targets them: tag-scoped pack assignments,
+script jobs and schedules with a tag target, OS update policies (their
+device class reads the `server` / `workstation` tags), deployment rules
+with tag filters, the device search. With thousands of endpoints nobody
+tags by hand, so packs add tags themselves.
+
+### Manifest
+
+```json
+"tags": [
+  {"tag": "server", "description": "Servers …",
+   "condition": {"probes": [{"type": "device_role", "role": "server"}]}},
+  {"tag": "kubernetes-node", "description": "Hosts where discovery found Kubernetes."}
+]
+```
+
+A tag with a `condition` applies where the condition is positive (same
+probe types and three-valued `any` / `all` semantics as detection); a tag
+without one applies where the pack's detection is positive. Validation:
+see [Fields](#fields).
+
+### When tags are evaluated
+
+Every worker pass (30 s), for **every active device** and **every usable
+pack** of the tenant — independent of assignments. Packs are assigned by
+tag, so tagging that depended on assignment would never start. Rules and
+alerts still run only where a pack is assigned and detected. The pass
+tags first and then merges the device's assignments, so a tag applied in
+a pass already pulls the device into tag-scoped assignments in that pass
+(and a removed tag takes it out).
+
+Inputs are the facts the server has: OS, inventory (OS product name,
+Windows product type, SMBIOS chassis type, hypervisor role, Linux
+graphical target), the last OS update scan, software discovery and the
+BMC link — so it works for existing agents at once — plus agent-side
+probe results where a tag condition uses `file`, `registry`, `process`
+or `script` probes.
+
+**Agent-side probes.** For a usable pack whose tags need agent-side
+results, the bundle (`POST /agent/v1/packs`) carries those probes as
+`tag_probes` (index `100 + tag × 20 + probe`, 100–299) — also on devices
+where the pack is **not** assigned. Such an entry carries no monitors: only
+the probes (the detection probes when a tag without its own condition
+needs them, else a placeholder `{"index": 0, "type": "always"}`, which
+agents require). Script monitors still reach a device only where the pack
+is assigned and approved, and a pack with scripts or tags reaches no
+agent before approval. Agents run tag probes like detection probes (a
+script probe result is reused 30 minutes) and report them with
+`pack-results`, but never combine them with the detection or let them
+start monitors. Agents built before automatic tags ignore `tag_probes`
+(unknown JSON fields are skipped): conditions that need them stay
+unknown there. Inventory probes (`os_name`, `chassis`, `device_role`) in
+a *delivered detection* are resolved by the server when it issues the
+bundle (positive → `always`, negative → an `os` probe with no OS,
+unknown → `bmc`), because agents do not know these types and older
+agents refuse unknown ones. `device_pack_detections.probe_index` accepts
+0–19 and 100–299.
+
+**Untrusted input.** Everything a device reports (inventory, discovery,
+probe results) is signed with that device's key and only ever feeds that
+device's own tags; a result for a probe that is not in the bundle the
+device last fetched is ignored.
+
+### Ownership
+
+```
+devices.manual_tags      the tags people set (PUT /devices/{id}/tags)
+device_tag_grants        (device, pack, tag): granted, hysteresis state, reason
+device_tag_suppressions  (device, tag): a person removed an automatic tag
+devices.tags             = manual ∪ (granted − suppressed), never both role tags
+```
+
+`devices.tags` stays the effective set, so every feature that targets
+tags reads automatic tags without change. `packs.EffectiveTags`:
+
+- A manual tag is always kept. Adding a tag that a pack also grants by
+  hand ("Keep as manual tag") keeps it regardless of packs.
+- A tag stays while **any** pack grants it.
+- A suppressed tag is not applied, whatever grants it, until the
+  suppression is lifted. Removing an automatic tag from a device
+  (`PUT /devices/{id}/tags` without it, "Unmark as server", or
+  `POST …/tags/{tag}/suppress`) suppresses it; restoring it is
+  `DELETE …/suppress` or adding it back.
+- **Never both roles.** A granted `server` is not applied when
+  `workstation` is set by hand or granted (and not suppressed) as well,
+  and vice versa: a conflict leaves both off until the evidence agrees.
+  Two manual role tags are a person's choice and stay.
+
+### Hysteresis
+
+A grant changes only when the opposite observation holds on consecutive
+passes for a minimum time (`packs.DefaultTagHysteresis`): **add** after 3
+consecutive positive passes spanning at least 5 minutes, **remove** after
+3 consecutive negative passes spanning at least 15 minutes. An unknown
+observation (stale data, an old agent, missing facts) breaks a streak and
+never changes a grant: an automatic tag is removed when its condition
+turns negative, never when it is unknown. A flapping probe therefore
+never flips targeting. A grant ends at once (without hysteresis) when a
+person changed the pack: deleted, approval revoked, a new version
+pending approval, or the tag no longer declared.
+
+### Audit
+
+Every change of a grant or of a device's effective tags writes one audit
+entry on that device: actor `system`, action `device.tags.auto`, details
+`{added, removed, tags, grants: [{pack_id, tag, change, reason}],
+hostname}`. On an upgrade that is one entry per tagged device (3000 for
+3000 devices, once), each traceable per device. Manual changes are
+`device.tags`, `device.tag.suppress|restore|manual_add|manual_remove`;
+the switch is `pack_settings.update`.
+
+### Approval of imported packs
+
+A tag changes what tag-scoped assignments, schedules, OS update policies
+and deployments target — it widens blast radius like a script. So an
+imported pack that grants tags **needs approval even without scripts**
+(`monitoring_packs.grants_tags`, approval `pending` until a person with
+policies.manage and scripts.manage approves its digest on the pack page).
+Packs that grant no tags keep their digest and approval state. The import
+preview, the pack detail (an "Automatic tags" section with fleet
+coverage and what targets each tag) and the approval card show the tags
+and their conditions; the approval card says that they are evaluated on
+every device and that their agent-side probes reach every agent. Update
+warnings name tags that are added or no longer granted.
+
+### Tenant switch
+
+`GET/PUT /settings/packs` `{auto_tagging}`, default on (also for
+tenants that existed before; see the release notes). Off removes every
+automatic grant at once — devices keep their manual tags, each changed
+device is audited — and stops tag probes in bundles. On starts over: tags
+need the hysteresis again.
+
+### Database (migration 0052_auto_tags)
+
+`devices.manual_tags` (filled from `tags`: every existing tag is manual),
+`device_tag_grants`, `device_tag_suppressions`, `pack_settings`,
+`monitoring_packs.grants_tags`, the `probe_index` range of
+`device_pack_detections`, and for [offline devices](#offline-devices)
+`device_pack_health.away_since/back_at/tree_as_of` and
+`device_away_periods`. New tables follow the 0049 RLS convention
+(`FORCE ROW LEVEL SECURITY`, `tenant_isolation TO rmm_app` comparing with
+`(SELECT current_tenant_id())`, grants to `rmm_app`). The down migration
+restores `tags = manual_tags` (automatic tags disappear), returns
+imported packs without scripts to `not_required` and drops the rest;
+imported packs that declare `tags` no longer parse on the older server
+(skipped and logged there until updated).
+
+### REST, dashboard, assistant
+
+REST: `GET/PUT /devices/{id}/tags`, `POST/DELETE
+/devices/{id}/tags/{tag}/suppress|manual`, `GET /packs/{pack_id}/tags`,
+`GET/PUT /settings/packs`; devices carry `auto_tags`; `GET
+/devices/search?tag=` (docs/API.md). Dashboard: automatic tags are dashed
+"auto" badges in the device list (click filters by the tag) and on the
+device page, which says which pack added each tag and why, offers
+"Remove" (suppress), "Restore" and "Keep as manual tag", and shows
+pending tags and role conflicts; the pack detail lists the tags with the
+number of devices and everything that targets them. Assistant:
+`get_device_tags` (read); `set_device_tags` follows the PUT semantics.
+MCP: `rmm_get_device_tags`, `rmm_get_pack_tags` (read-only).
+
+### Every place an automatic tag changes targeting
+
+1. Tag-scoped pack assignments (`scope_type: tag`): which packs and
+   rules run, which alerts fire, which channels hear about them.
+2. Script jobs and schedules with a `{"tag": …}` target: which devices a
+   (scheduled) script runs on.
+3. OS update policies with device class `server` / `workstation`
+   (`osupdate.EffectiveClass` reads the role tags before the scan's
+   detected class).
+4. Deployment rules with `filters.tags`: which devices get software
+   installed automatically.
+5. Device search / list filters by tag, and reports that list device
+   tags (display only).
+
+## Server or workstation
+
+`packs.DeviceRole` decides the role the `device_role` probe tests (and
+the OS pack's `server` / `workstation` tags). Unknown is better than
+wrong: the role tags drive alerting and patching.
+
+**Windows** (reliable): the product type decides — `WinNT` (client
+editions: Windows 10/11, IoT Enterprise, LTSC) is a workstation,
+`ServerNT` / `LanmanNT` (domain controller) a server. Agents with
+automatic tags send it in inventory (`product_type`, from the OS's
+product type, the same value as the registry
+`HKLM\SYSTEM\CurrentControlSet\Control\ProductOptions\ProductType`, which
+an imported pack may also test with a `registry` probe). Older agents:
+the last OS update scan's installation type, else the product name in
+inventory ("… Server …" → server; "Windows 7/8/10/11" → workstation).
+Wrong where: a client edition used as a server (a Windows 11 box running a
+line-of-business service) is a workstation; suppress or tag it by hand.
+
+**macOS**: workstation. Wrong for a Mac mini used as a build server.
+
+**Linux** has no server edition. In order:
+
+1. SMBIOS chassis "server" (main server chassis, rack mount, blade,
+   multi-system) → server.
+2. A linked BMC → server.
+3. A portable chassis (laptop, notebook, convertible, tablet) →
+   workstation, even with Docker.
+4. Kubernetes found by discovery → server.
+5. No graphical default target (`systemctl get-default` is not
+   `graphical.target`: agents report `graphical`; older agents: the OS
+   update scan's class, which uses the same test) → server.
+6. A graphical target on a virtual machine → **unknown** (a virtual
+   desktop or a server with a desktop installed).
+7. A graphical target otherwise (desktop chassis or chassis unknown) →
+   workstation.
+8. Docker on a virtual machine (graphical target unknown) → server.
+9. Anything else → unknown (e.g. an old agent that reports neither a
+   graphical target nor a chassis, and no OS update scan ran).
+
+Wrong where: a headless Raspberry Pi or kiosk counts as a server (rule
+5); a physical tower server with a desktop installed and a "Desktop" or
+"Tower" chassis type counts as a workstation (rule 7); hypervisors report
+arbitrary chassis types, so virtual machines are classed by their
+hypervisor role first. Linux agents built before automatic tags have no
+chassis or graphical facts: their role is decided only by an OS update
+scan, a BMC link, Kubernetes, or Docker on a VM — otherwise they get
+neither tag until the agent is updated.
+
+`workstation` is granted only on positive evidence (rules above), never
+because a device is "not a server"; a device never gets both; unknown
+evidence gives neither.
+
+## Offline devices
+
+Offline is normal for end-user computers. The dividing line is the
+Agent pack's `offline` rule: a device that runs it must stay online
+(servers); a device that does not is allowed to be offline
+(workstations).
+
+### Two rules, mapped to roles by assignment
+
+| Rule | Defaults | Meant for |
+|---|---|---|
+| `offline` | warning 5 min, critical 30 min (max 7 days) | servers: an outage |
+| `not_seen` (off by default) | warning 14 days, critical 30 days (max 180 days) | workstations: lost, retired, broken or reinstalled without the agent |
+
+The roles map through ordinary tag-scoped assignments, no negative
+scopes: the **recommended setup** creates
+
+- "Servers: offline alerts" — Agent pack, tag `server`, overrides
+  `{offline: {enabled: true}, not_seen: {enabled: false}}`;
+- "Workstations: not seen for weeks" — Agent pack, tag `workstation`,
+  overrides `{offline: {enabled: false}, not_seen: {enabled: true}}`.
+
+A tag assignment is nearer than tenant, customer or site, so the second
+also turns a tenant-wide offline rule off for workstations only, and the
+first turns it on for servers that had none. An existing Agent pack
+assignment for one of the tags is left as it is (that step is skipped).
+**Nothing is created on upgrade**: `not_seen` is off by default, so
+existing assignments raise no new alerts, and the Packs page offers the
+setup with a preview (`GET /packs/recommended-setup`: the assignments and
+what they change on today's devices — how many start or stop alerting
+when offline, how many get the not-seen rule) and one click (`POST`).
+Bootstrap does not seed it either: bootstrap creates no monitoring
+configuration at all (no assignments of any pack), and the card is on
+the Packs page of every tenant.
+
+### Last known health
+
+A device is **away** (`packs.Away`) when it has not been seen for 3
+minutes (`AwayAfter`, shorter than the 5-minute services window minus one
+stats interval, so the tree it keeps was computed on fresh data) **and**
+the `offline` rule is not configured for it. Then the worker:
+
+- evaluates and alerts exactly as before: stale data never fires or
+  resolves, so open alerts stay held (a disk warning alert stays open);
+  the Agent pack's `not_seen` rule is current and fires after 14 days;
+- stores the **last known tree** instead of the stale one
+  (`packs.KeepTree`): the packs of the tree from the last pass that saw
+  the device online, minus packs no longer assigned, with the Agent
+  pack's node evaluated live; rule states (`device_rule_states`) keep
+  their last known values, so fleet views and history record no change;
+- marks it: `device_pack_health.away_since` (the time last seen) and
+  `tree_as_of` (when the kept tree was computed).
+
+The API returns `away: {since, as_of}` on devices and the health
+endpoint; `health` stays the last known state (a laptop closed at disk
+warning still shows warning). The devices list shows "offline" next to
+the dimmed last known health and has a "Workstations off" filter
+(`state=away`); the dashboard counts them neither as offline endpoints
+nor as unknown ("N workstations off"); the device health tab says
+"offline since …, last known health as of …".
+
+When the device is back (seen again), the kept tree stays until stats
+newer than its departure arrive (at most 3 minutes, `backRefreshFor`),
+so the return records no spurious "unknown" either; then it is evaluated
+normally.
+
+### History and reports
+
+The worker records each away period exactly in `device_away_periods`
+(`started_at` = last seen, `ended_at` = the pass that sees it back).
+Reports and the device rule history count rule time inside these periods
+as `offline` — no data: not healthy, bad or unknown, left out of
+time-in-state percentages and availability, which are computed over
+online time (`StateSeconds.offline` shows how much was left out). The
+Agent pack is exempt: its rules measure being offline. The Agent
+availability report covers devices that run the `offline` rule, i.e.
+servers in the recommended setup ("Agent availability (servers)"); the
+"Workstations not seen" report covers the `not_seen` rule. Away periods
+are pruned with the pack history retention.
+
+### Agent on reconnect
+
+When an agent connects (also after a reconnect), or notices that the
+wall clock jumped by more than 90 s (the machine slept: timers use the
+monotonic clock, which stops during suspend), it sends stats and services
+and its discovery-monitor snapshots at once (at most every 2 minutes),
+fetches the pack bundle, re-runs pack detection, and lets each pack
+monitor whose interval has passed by the wall clock run **once** after
+2 s plus a jitter of up to 30 s; monitors that are not due keep their
+schedule, and missed runs are not caught up. The tree is current again
+within about a minute. Older agents keep working: they send stats on
+their 60-second tick and run monitors on their timers.
 
 ## Open points and risks
 
@@ -1506,3 +1868,27 @@ of the agent-side probes are reported (`state` + `reason`) every pass.
     every device in scope runs the rule with the same levels; otherwise
     the pack defaults (marked). Per-device threshold lines are on the
     device health history.
+23. **Automatic tags widen targeting on upgrade.** Automatic tagging is on
+    by default, also for existing tenants: within minutes of the upgrade
+    the OS pack tags every device whose role is decided, and whatever
+    already targets `server` (or the other granted tags) covers the newly
+    tagged devices — tag-scoped Agent assignments start offline alerts on
+    servers nobody tagged, schedules and deployment rules on those tags
+    reach more devices, OS update policies of class server / workstation
+    follow the tags. The pack detail shows per tag what targets it; the
+    switch on the Packs page turns tagging off at once. Release note.
+24. **Tag hysteresis vs. reaction time.** A new server is tagged (and
+    alerted on) about 5 minutes after its first inventory; a role change
+    removes the old role tag after 15 minutes, and during that window
+    both role grants exist, so neither role tag is applied (the role
+    rule). Tunable in code (`DefaultTagHysteresis`), not per tenant.
+25. **Probe-only delivery widens where approved detection scripts run.**
+    An approved pack whose tag conditions (or, for tags without a
+    condition, its detection) use agent-side probes has those probes run
+    on every device of the tenant, not only where it is assigned. The
+    approval card says so.
+26. **New agents against old servers.** The inventory upload is decoded
+    strictly; a new agent's role facts (`product_type`, `chassis_type`,
+    `graphical`) are refused by a server built before automatic tags
+    (inventory 400). Agents are updated by their server, so this only
+    happens when an agent is installed ahead of its server.

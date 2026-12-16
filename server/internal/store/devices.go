@@ -10,16 +10,16 @@ import (
 )
 
 type Device struct {
-	ID            uuid.UUID
-	SiteID        uuid.UUID
-	CustomerID    uuid.UUID // joined from sites for scope checks/UI
-	SiteName      string
-	CustomerName  string
-	Hostname      string
-	OS            string
-	Arch          string
-	AgentVersion  string
-	Status        string
+	ID           uuid.UUID
+	SiteID       uuid.UUID
+	CustomerID   uuid.UUID // joined from sites for scope checks/UI
+	SiteName     string
+	CustomerName string
+	Hostname     string
+	OS           string
+	Arch         string
+	AgentVersion string
+	Status       string
 	// Tags is the effective tag set (manual and automatic); ManualTags
 	// the tags people set (docs/PACKS.md "Automatic tags").
 	Tags          []string

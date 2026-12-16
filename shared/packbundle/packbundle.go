@@ -50,12 +50,12 @@ const (
 	// clock). Device-signed requests already need clocks within 5 min.
 	MaxClockSkew = 10 * time.Minute
 
-	MaxPacks           = 200
-	MaxProbes          = 20
+	MaxPacks  = 200
+	MaxProbes = 20
 	// TagProbeMin / TagProbeMax bound the indexes of tag probes (the
 	// server numbers them 100 + tag*20 + probe for at most 10 tags).
-	TagProbeMin = 100
-	TagProbeMax = 300
+	TagProbeMin        = 100
+	TagProbeMax        = 300
 	MaxMonitors        = 50
 	MaxScriptBytes     = 64 << 10
 	MinIntervalS       = 60

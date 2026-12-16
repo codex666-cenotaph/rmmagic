@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,7 @@ const (
 // deviceStates are the quick filters; "" means no state filter.
 var deviceStates = map[string]bool{
 	"": true, "online": true, "offline": true, "stale": true, "never": true,
-	"critical": true, "warning": true, "outdated": true, "decommissioned": true,
+	"critical": true, "warning": true, "outdated": true, "decommissioned": true, "away": true,
 }
 
 // compareVersions orders agent versions. Build versions (releases, betas,
@@ -75,6 +76,9 @@ type deviceSearchCounts struct {
 	Warning        int `json:"warning"`
 	Outdated       int `json:"outdated"`
 	Decommissioned int `json:"decommissioned"`
+	// Away: offline and allowed to be (workstations): shown with their
+	// last known health, never as unknown (docs/PACKS.md "Offline devices").
+	Away int `json:"away"`
 }
 
 type deviceSearchResult struct {
@@ -91,6 +95,7 @@ type deviceSearchQuery struct {
 	State      string
 	CustomerID *uuid.UUID
 	OS         string
+	Tag        string // exact tag (manual or automatic)
 	Sort       string // field, "-" prefix for descending
 	Page       int
 	Limit      int
@@ -120,15 +125,19 @@ func searchDevices(all []deviceJSON, q deviceSearchQuery, now time.Time) deviceS
 		case "online":
 			return live && d.Online
 		case "offline":
-			return live && !d.Online
+			// Workstations that are switched off (away) are allowed to
+			// be offline: they have their own filter.
+			return live && !d.Online && d.Away == nil
 		case "stale":
-			return live && !d.Online && d.LastSeenAt != nil && now.Sub(*d.LastSeenAt) > staleAfter
+			return live && !d.Online && d.Away == nil && d.LastSeenAt != nil && now.Sub(*d.LastSeenAt) > staleAfter
 		case "never":
 			return live && d.LastSeenAt == nil
 		case "critical", "warning":
 			return live && d.Health == s
 		case "outdated":
 			return isOutdated(d)
+		case "away":
+			return live && d.Away != nil
 		case "decommissioned":
 			return !live
 		}
@@ -145,6 +154,9 @@ func searchDevices(all []deviceJSON, q deviceSearchQuery, now time.Time) deviceS
 		if q.OS != "" && d.OS != q.OS {
 			continue
 		}
+		if q.Tag != "" && !slices.Contains(d.Tags, q.Tag) {
+			continue
+		}
 		if needle != "" {
 			hay := strings.ToLower(strings.Join(append([]string{
 				d.Hostname, d.CustomerName, d.SiteName, d.OS, d.AgentVersion,
@@ -158,7 +170,7 @@ func searchDevices(all []deviceJSON, q deviceSearchQuery, now time.Time) deviceS
 		for s, n := range map[string]*int{
 			"online": &c.Online, "offline": &c.Offline, "stale": &c.Stale, "never": &c.Never,
 			"critical": &c.Critical, "warning": &c.Warning, "outdated": &c.Outdated,
-			"decommissioned": &c.Decommissioned,
+			"decommissioned": &c.Decommissioned, "away": &c.Away,
 		} {
 			if inState(d, s) {
 				*n++
@@ -232,7 +244,7 @@ func (s *Server) handleSearchDevices(w http.ResponseWriter, r *http.Request) {
 	v := r.URL.Query()
 
 	q := deviceSearchQuery{
-		Q: v.Get("q"), State: v.Get("state"), OS: v.Get("os"), Sort: v.Get("sort"),
+		Q: v.Get("q"), State: v.Get("state"), OS: v.Get("os"), Sort: v.Get("sort"), Tag: v.Get("tag"),
 		Limit: deviceSearchDefaultLimit,
 	}
 	if !deviceStates[q.State] {
@@ -274,10 +286,18 @@ func (s *Server) handleSearchDevices(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		away, err := store.AwayDevices(ctx, tx)
+		if err != nil {
+			return err
+		}
 		for _, d := range visibleDevices(ctx, tx, p, devices) {
 			j := toDeviceJSON(d, health[d.ID])
 			if st, ok := sc[j.ID]; ok {
 				j.ScreenConnect = st
+			}
+			if a, ok := away[j.ID]; ok && !j.Online && j.Status == "active" {
+				a := a
+				j.Away = &a
 			}
 			all = append(all, j)
 		}

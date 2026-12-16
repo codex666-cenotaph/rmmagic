@@ -51,6 +51,12 @@ CREATE TABLE pack_settings (
     updated_at   timestamptz NOT NULL DEFAULT now()
 );
 
+-- Agent-side probes of tag conditions report under indexes 100-299
+-- (packs.TagProbeIndex) next to the detection probes (0-19).
+ALTER TABLE device_pack_detections DROP CONSTRAINT device_pack_detections_probe_index_check;
+ALTER TABLE device_pack_detections ADD CONSTRAINT device_pack_detections_probe_index_check
+    CHECK (probe_index BETWEEN 0 AND 19 OR probe_index BETWEEN 100 AND 299);
+
 -- 2. Imported packs that grant tags change targeting, so they need a
 --    person's approval like packs with scripts. Existing rows grant none:
 --    their approval state does not change.

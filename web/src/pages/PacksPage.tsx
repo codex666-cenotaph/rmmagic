@@ -9,6 +9,7 @@ import {
   IconActions,
   IconButton,
   IconLink,
+  Modal,
   PageHeader,
   SectionHeader,
 } from "../components/ui";
@@ -17,6 +18,7 @@ import {
   detectionText,
   KIND_LABEL,
   overrideText,
+  PackTagBadges,
   SCOPE_LABEL,
   SCOPE_RANK,
   useScopeNames,
@@ -90,10 +92,151 @@ export function PacksPage() {
           </button>
         ))}
       </div>
+      {tab === "assignments" && <RecommendedSetupCard canManage={canManage} />}
       {tab === "assignments" && <AssignmentsTab canManage={canManage} />}
       {tab === "catalogue" && <CatalogueTab canManage={canManage} />}
       {tab === "channels" && <ChannelsTab canManage={canManage} />}
     </div>
+  );
+}
+
+// ---- recommended setup ----
+
+/**
+ * The role-based Agent setup, offered (never applied on upgrade): the
+ * offline rule for devices tagged server, the "not seen for weeks" rule
+ * instead of it for devices tagged workstation. Shows what it creates and
+ * what it changes on today's devices before anything happens.
+ */
+function RecommendedSetupCard({ canManage }: { canManage: boolean }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const plan = useQuery({ queryKey: ["recommended-setup"], queryFn: api.getRecommendedSetup });
+  const settings = useQuery({ queryKey: ["pack-settings"], queryFn: api.getPackSettings });
+  const apply = useMutation({
+    mutationFn: () => api.applyRecommendedSetup(),
+    onSuccess: () => {
+      setOpen(false);
+      void qc.invalidateQueries({ queryKey: ["recommended-setup"] });
+      void qc.invalidateQueries({ queryKey: ["pack-assignments"] });
+      void qc.invalidateQueries({ queryKey: ["packs"] });
+    },
+  });
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => api.updatePackSettings({ auto_tagging: on }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["pack-settings"] });
+      void qc.invalidateQueries({ queryKey: ["recommended-setup"] });
+      void qc.invalidateQueries({ queryKey: ["devices"] });
+    },
+  });
+  const p = plan.data;
+  const autoTagging = settings.data?.auto_tagging ?? true;
+  return (
+    <>
+      <div className="card recommended-setup">
+        <div className="card-header">
+          <strong>Servers and workstations</strong>
+          {p?.applied ? (
+            <span className="badge badge-ok">recommended setup in place</span>
+          ) : (
+            <span className="badge badge-warn">recommended</span>
+          )}
+          <span className="muted">
+            {autoTagging ? "Automatic tagging on" : "Automatic tagging off"}
+            {canManage && (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={toggle.isPending}
+                  onClick={() => {
+                    if (
+                      !autoTagging ||
+                      confirm(
+                        "Switch automatic tagging off? Every automatic tag (server, workstation, docker-host, …) is removed from all devices at once; tags set by hand stay. Whatever targets those tags then covers fewer devices.",
+                      )
+                    )
+                      toggle.mutate(!autoTagging);
+                  }}
+                >
+                  {autoTagging ? "switch off" : "switch on"}
+                </button>
+              </>
+            )}
+          </span>
+        </div>
+        <p className="card-desc">
+          The Operating system pack tags every device <code>server</code> or <code>workstation</code> automatically
+          {p ? (
+            <>
+              {" "}
+              (now: <Link to="/devices?tag=server">{p.devices.server} servers</Link>,{" "}
+              <Link to="/devices?tag=workstation">{p.devices.workstation} workstations</Link>, {p.devices.untagged} not
+              decided)
+            </>
+          ) : null}
+          . Offline is normal for workstations: they should not alert when switched off, but should when they have not
+          been seen for weeks. {p?.applied ? "Both Agent pack assignments exist." : "One click sets that up with two Agent pack assignments."}
+        </p>
+        {canManage && p && !p.applied && (
+          <div className="row-actions">
+            <button type="button" className="primary" onClick={() => setOpen(true)}>
+              Review recommended setup…
+            </button>
+          </div>
+        )}
+        <ErrorText error={plan.error || toggle.error} />
+      </div>
+      {open && p && (
+        <Modal title="Recommended setup: servers and workstations" onClose={() => setOpen(false)}>
+          <p>This creates the following assignments of the Agent pack. Existing assignments are not changed.</p>
+          <ul className="setup-steps">
+            {p.steps.map((st) => (
+              <li key={st.key}>
+                <div>
+                  <strong>{st.name}</strong> <span className="muted">— Agent pack, tag</span>{" "}
+                  <code>{st.scope_tag}</code>
+                  {st.existing_assignment_id && <span className="badge"> exists already: skipped</span>}
+                </div>
+                <div className="muted">{st.description}</div>
+                <div className="muted cell-sub">
+                  Rules:{" "}
+                  {Object.entries(st.overrides)
+                    .map(([id, o]) => `${id === "offline" ? "Device offline" : "Not seen for weeks"} ${o.enabled ? "on" : "off"}`)
+                    .join(", ")}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <h3>What changes on today's devices</h3>
+          <ul className="setup-effects">
+            {p.effects.map((e) => (
+              <li key={e.key} className={e.devices ? "" : "muted"}>
+                <strong>{e.devices}</strong> {e.text}
+              </li>
+            ))}
+          </ul>
+          {!autoTagging && (
+            <p className="notice warn">Automatic tagging is off: only devices tagged by hand are covered.</p>
+          )}
+          <p className="muted">
+            No notification channel is attached; alerts show on the Alerts page. Add channels to the new assignments
+            afterwards if wanted.
+          </p>
+          <ErrorText error={apply.error} />
+          <div className="row-actions">
+            <button type="button" className="primary" disabled={apply.isPending} onClick={() => apply.mutate()}>
+              {apply.isPending ? "Creating…" : "Create the assignments"}
+            </button>
+            <button type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 
@@ -138,7 +281,8 @@ function AssignmentsTab({ canManage }: { canManage: boolean }) {
           }
         >
           Nothing is monitored until a pack is assigned. A typical start: CPU, Memory, Disks and Operating system for
-          all devices, and Agent (offline) for the <code>server</code> tag.
+          all devices, and the recommended Agent setup above (offline alerts for the <code>server</code> tag, "not seen
+          for weeks" for the <code>workstation</code> tag).
         </EmptyState>
       )}
       {list.length > 0 && <AssignmentGroups assignments={list} packs={packs.data?.packs ?? []} canManage={canManage} />}
@@ -322,7 +466,7 @@ export function SourceBadge({ pack }: { pack: api.Pack }) {
       <span className="badge">imported</span>
       {pack.approval === "pending" && <span className="badge badge-warn">{APPROVAL_LABEL.pending}</span>}
       {pack.approval === "rejected" && <span className="badge badge-crit">{APPROVAL_LABEL.rejected}</span>}
-      {pack.approval === "approved" && <span className="badge badge-ok">scripts {APPROVAL_LABEL.approved}</span>}
+      {pack.approval === "approved" && <span className="badge badge-ok">{APPROVAL_LABEL.approved}</span>}
     </>
   );
 }
@@ -358,9 +502,9 @@ function CatalogueTab({ canManage }: { canManage: boolean }) {
       {pending > 0 && (
         <p className="notice warn">
           {pending === 1
-            ? "One imported pack is waiting for script approval and does nothing until it is approved."
-            : `${pending} imported packs are waiting for script approval and do nothing until they are approved.`}{" "}
-          Open the pack to review its scripts.
+            ? "One imported pack is waiting for approval and does nothing until it is approved."
+            : `${pending} imported packs are waiting for approval and do nothing until they are approved.`}{" "}
+          Open the pack to review its scripts and the tags it grants.
         </p>
       )}
       <ErrorText error={packs.error} />
@@ -392,7 +536,14 @@ function CatalogueTab({ canManage }: { canManage: boolean }) {
                     {KIND_LABEL[p.kind] ?? p.kind}
                     <div className="muted cell-sub">{p.parent === "os" ? "under the OS" : "device level"}</div>
                   </td>
-                  <td className="muted">{detectionText(p.detection)}</td>
+                  <td className="muted">
+                    {detectionText(p.detection)}
+                    {(p.tags ?? []).length > 0 && (
+                      <div className="cell-sub">
+                        adds <PackTagBadges pack={p} />
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {p.rules.map((r) => r.name).join(", ")}
                     <div className="muted cell-sub">

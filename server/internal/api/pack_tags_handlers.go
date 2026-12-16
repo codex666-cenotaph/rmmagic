@@ -194,10 +194,10 @@ func boolp(b bool) *bool { return &b }
 func recommendedSteps() []recommendedStep {
 	return []recommendedStep{
 		{Key: "servers", Name: "Servers: offline alerts", PackID: packs.CoreAgent, ScopeType: "tag", ScopeTag: packs.TagServer,
-			Overrides: map[string]packs.Override{packs.RuleOffline: {Enabled: boolp(true)}, packs.RuleNotSeen: {Enabled: boolp(false)}},
+			Overrides:   map[string]packs.Override{packs.RuleOffline: {Enabled: boolp(true)}, packs.RuleNotSeen: {Enabled: boolp(false)}},
 			Description: "Devices tagged server alert when the agent has been offline for 5 minutes (warning) or 30 minutes (critical)."},
 		{Key: "workstations", Name: "Workstations: not seen for weeks", PackID: packs.CoreAgent, ScopeType: "tag", ScopeTag: packs.TagWorkstation,
-			Overrides: map[string]packs.Override{packs.RuleOffline: {Enabled: boolp(false)}, packs.RuleNotSeen: {Enabled: boolp(true)}},
+			Overrides:   map[string]packs.Override{packs.RuleOffline: {Enabled: boolp(false)}, packs.RuleNotSeen: {Enabled: boolp(true)}},
 			Description: "Devices tagged workstation do not alert when they are switched off; they alert when they have not been seen for 14 days (warning) or 30 days (critical): lost, retired or broken machines. While offline they keep their last known health."},
 	}
 }

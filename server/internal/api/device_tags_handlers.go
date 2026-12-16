@@ -354,4 +354,3 @@ func autoOnlyTags(d store.Device) []string {
 	}
 	return out
 }
-

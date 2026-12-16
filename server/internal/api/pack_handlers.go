@@ -94,7 +94,7 @@ func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
 		HasScripts: p.HasScripts(), Approval: store.PackApprovalNotRequired, AssignmentCount: count,
 		Detection: p.Detection, Monitors: []packMonitorJSON{}, Rules: []packRuleJSON{}, Reports: reportDefs(p),
 		InvalidReports: append([]string{}, p.InvalidReports()...),
-		Tags: append([]packs.TagGrant{}, p.Tags...), GrantsTags: len(p.Tags) > 0,
+		Tags:           append([]packs.TagGrant{}, p.Tags...), GrantsTags: len(p.Tags) > 0,
 		NeedsApproval: !p.Builtin() && p.NeedsApproval(),
 	}
 	if row != nil {

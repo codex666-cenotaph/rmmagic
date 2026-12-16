@@ -28,6 +28,7 @@ import { EnrollWizard } from "../components/EnrollWizard";
 const STATES: { key: DeviceState; label: string }[] = [
   { key: "online", label: "Online" },
   { key: "offline", label: "Offline" },
+  { key: "away", label: "Workstations off" },
   { key: "stale", label: "Offline > 24h" },
   { key: "never", label: "Never seen" },
   { key: "critical", label: "Critical" },
@@ -91,7 +92,9 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
   const osById = new Map((osQ.data?.devices ?? []).map((x) => [x.device_id, x]));
 
   const online = active.filter((d) => d.online).length;
-  const offline = active.length - online;
+  // Workstations that are switched off are allowed to be: not "offline".
+  const away = active.filter((d) => !d.online && d.away).length;
+  const offline = active.length - online - away;
   const decom = all.length - active.length;
 
   // Customers: device count and how many have something offline.
@@ -99,7 +102,7 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
   for (const d of active) {
     const c = byCustomer.get(d.customer_id) ?? { id: d.customer_id, name: d.customer_name, total: 0, offline: 0 };
     c.total++;
-    if (!d.online) c.offline++;
+    if (!d.online && !d.away) c.offline++;
     byCustomer.set(d.customer_id, c);
   }
   const customers = [...byCustomer.values()].sort((a, b) => b.offline - a.offline || b.total - a.total);
@@ -141,10 +144,20 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
           segments={[
             { label: "Online", value: online, color: CHART.online },
             { label: "Offline", value: offline, color: CHART.offline },
+            ...(away > 0 ? [{ label: "Workstations off", value: away, color: CHART.decommissioned }] : []),
             ...(decom > 0 ? [{ label: "Decommissioned", value: decom, color: CHART.decommissioned }] : []),
           ]}
           onSegmentClick={(seg) =>
-            onFilter({ state: seg.label === "Online" ? "online" : seg.label === "Offline" ? "offline" : "decommissioned" })
+            onFilter({
+              state:
+                seg.label === "Online"
+                  ? "online"
+                  : seg.label === "Offline"
+                    ? "offline"
+                    : seg.label === "Workstations off"
+                      ? "away"
+                      : "decommissioned",
+            })
           }
         />
       </div>
@@ -241,6 +254,7 @@ export function DevicesPage() {
   const state = (STATE_KEYS.has(stateParam) ? stateParam : "") as DeviceState | "";
   const customer = params.get("customer") ?? "";
   const os = params.get("os") ?? "";
+  const tag = params.get("tag") ?? "";
   const sortParam = params.get("sort") ?? "";
   const sort = (SORTS.has(sortParam.replace(/^-/, "")) ? sortParam : "hostname") as DeviceSort | `-${DeviceSort}`;
   const page = Math.max(0, (parseInt(params.get("page") ?? "1", 10) || 1) - 1);
@@ -248,7 +262,7 @@ export function DevicesPage() {
   const [adding, setAdding] = useState(params.get("add") === "1");
   // The device list is rolled up by default; any filter (from a link or
   // a card) opens it.
-  const hasFilter = !!(q || stateParam || params.get("customer") || params.get("os") || params.get("page"));
+  const hasFilter = !!(q || stateParam || params.get("customer") || params.get("os") || tag || params.get("page"));
   const [listOpen, setListOpen] = useState(hasFilter);
   useEffect(() => {
     if (hasFilter) setListOpen(true);
@@ -276,9 +290,9 @@ export function DevicesPage() {
   }, [text]);
 
   const result = useQuery({
-    queryKey: ["devices-search", { q, state, customer, os, sort, page, pageSize }],
+    queryKey: ["devices-search", { q, state, customer, os, tag, sort, page, pageSize }],
     queryFn: () =>
-      api.searchDevices({ q, state, customer_id: customer, os, sort, page, limit: pageSize }),
+      api.searchDevices({ q, state, customer_id: customer, os, tag, sort, page, limit: pageSize }),
     refetchInterval: 15_000,
     placeholderData: keepPreviousData,
   });
@@ -299,7 +313,7 @@ export function DevicesPage() {
 
   const data = result.data;
   const counts = data?.counts;
-  const filtered = !!(q || customer || os);
+  const filtered = !!(q || customer || os || tag);
 
   if (result.isLoading) return <p>Loading devices…</p>;
   if (result.error && !data)
@@ -425,6 +439,14 @@ export function DevicesPage() {
               <option value="linux">Linux</option>
               <option value="darwin">macOS</option>
             </select>
+            {tag && (
+              <span className="badge badge-auto" title="Devices with this tag (manual or automatic)">
+                tag: {tag}
+                <button type="button" className="tag-remove" aria-label="Clear the tag filter" onClick={() => update({ tag: "" })}>
+                  ×
+                </button>
+              </span>
+            )}
             {(filtered || state) && (
               <button
                 type="button"
@@ -432,7 +454,7 @@ export function DevicesPage() {
                 onClick={() => {
                   setText("");
                   setCustomerText("");
-                  update({ q: "", state: "", customer: "", os: "" });
+                  update({ q: "", state: "", customer: "", os: "", tag: "" });
                 }}
               >
                 Clear filters
@@ -497,11 +519,21 @@ export function DevicesPage() {
                         </Link>
                         {(d.tags ?? []).length > 0 && (
                           <span className="tag-row inline">
-                            {d.tags.map((t) => (
-                              <span key={t} className={t === "server" ? "badge badge-ok" : "badge"}>
-                                {t}
-                              </span>
-                            ))}
+                            {d.tags.map((t) => {
+                              const auto = (d.auto_tags ?? []).includes(t);
+                              return (
+                                <button
+                                  key={t}
+                                  type="button"
+                                  className={`badge tag-filter ${auto ? "badge-auto" : t === "server" ? "badge-ok" : ""}`}
+                                  title={auto ? `Automatic tag (monitoring pack) · show devices tagged ${t}` : `Show devices tagged ${t}`}
+                                  onClick={() => update({ tag: tag === t ? "" : t })}
+                                >
+                                  {t}
+                                  {auto && <span className="auto-mark">auto</span>}
+                                </button>
+                              );
+                            })}
                           </span>
                         )}
                       </td>
@@ -534,7 +566,16 @@ export function DevicesPage() {
                         </span>
                       </td>
                       <td>
-                        <HealthBadge status={d.health} reason={d.health_reason} />
+                        {d.away && d.status !== "decommissioned" ? (
+                          <span className="status-cell" title={`Offline since ${fmtRelative(d.away.since)}; last known health as of ${fmtRelative(d.away.as_of)}`}>
+                            <span className="badge badge-offline">offline</span>
+                            <span className="last-known">
+                              <HealthBadge status={d.health} reason={d.health_reason} />
+                            </span>
+                          </span>
+                        ) : (
+                          <HealthBadge status={d.health} reason={d.health_reason} />
+                        )}
                       </td>
                       <td className="muted">{fmtRelative(d.last_seen_at)}</td>
                       <td>

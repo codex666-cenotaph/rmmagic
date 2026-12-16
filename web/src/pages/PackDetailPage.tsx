@@ -15,6 +15,7 @@ import {
   ruleDefaultText,
   ruleMonitor,
   StateBadge,
+  tagConditionText,
 } from "../components/packs";
 import { AssignmentGroups, newAssignmentUrl, PACKS_BASE, SourceBadge } from "./PacksPage";
 import { PackReports, SECTION_LABEL } from "../components/packReport";
@@ -119,7 +120,9 @@ export function PackDetailPage() {
           onDone={() => setUpdating(false)}
         />
       )}
-      {pack.source === "imported" && pack.has_scripts && <PackApproval pack={pack} manifest={q.data!.manifest} />}
+      {pack.source === "imported" && (pack.needs_approval ?? pack.has_scripts) && (
+        <PackApproval pack={pack} manifest={q.data!.manifest} />
+      )}
 
       <div className="tabs" role="tablist" aria-label="Pack views">
         {(
@@ -218,6 +221,8 @@ function PackOverview({
           </div>
         </dl>
       </div>
+
+      {(pack.tags ?? []).length > 0 && <PackTagsSection pack={pack} canDevices={canDevices} />}
 
       <div className="pack-detail-grid">
         <div className="card">
@@ -323,6 +328,106 @@ function PackOverview({
 
       {canDevices && <FleetStates pack={pack} />}
     </>
+  );
+}
+
+const TARGET_LABEL: Record<api.TagTarget["kind"], string> = {
+  pack_assignment: "Pack assignment",
+  schedule: "Script schedule",
+  deployment_rule: "Deployment rule",
+  os_update_policy: "OS update policy",
+};
+
+/**
+ * The tags a pack grants automatically, with the fleet view: on how many
+ * devices each is applied, pending, suppressed, and what targets devices
+ * by that tag (what a new automatic tag widens).
+ */
+function PackTagsSection({ pack, canDevices }: { pack: api.Pack; canDevices: boolean }) {
+  const q = useQuery({ queryKey: ["pack-tags", pack.id], queryFn: () => api.getPackTags(pack.id), refetchInterval: 30_000 });
+  const byTag = new Map((q.data?.tags ?? []).map((t) => [t.tag, t]));
+  return (
+    <section className="page-section">
+      <SectionHeader
+        title="Automatic tags"
+        description="Tags this pack adds to devices where their condition holds — on every device, whether or not the pack is assigned there. A change needs the condition to hold for a few minutes; a person can remove a tag from one device and it stays off."
+      />
+      {q.data && !q.data.auto_tagging && (
+        <p className="warn-text">Automatic tagging is switched off for this organization (Packs page): no tags are added.</p>
+      )}
+      {q.data && q.data.auto_tagging && !q.data.active && (
+        <p className="warn-text">The pack is not approved: it adds no tags until a person approves it.</p>
+      )}
+      <ErrorText error={q.error} />
+      <div className="card table-card">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Tag</th>
+              <th>Condition</th>
+              {canDevices && <th>Devices</th>}
+              <th>Targeted by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(pack.tags ?? []).map((t) => {
+              const row = byTag.get(t.tag);
+              const c = row?.coverage;
+              return (
+                <tr key={t.tag}>
+                  <td>
+                    <span className="badge badge-auto">
+                      {t.tag}
+                      <span className="auto-mark">auto</span>
+                    </span>
+                    {t.description && <div className="muted cell-sub">{t.description}</div>}
+                  </td>
+                  <td>{tagConditionText(t)}</td>
+                  {canDevices && (
+                    <td>
+                      {c ? (
+                        <>
+                          <Link to={`/devices?tag=${encodeURIComponent(t.tag)}`}>
+                            <strong>{c.applied}</strong> tagged
+                          </Link>
+                          <div className="muted cell-sub">
+                            {[
+                              c.manual ? `${c.manual} also by hand` : "",
+                              c.pending ? `${c.pending} pending` : "",
+                              c.suppressed ? `${c.suppressed} removed by a person` : "",
+                              c.role_conflict ? `${c.role_conflict} role conflict` : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "—"}
+                          </div>
+                        </>
+                      ) : (
+                        "…"
+                      )}
+                    </td>
+                  )}
+                  <td>
+                    {(row?.targeted_by ?? []).length === 0 ? (
+                      <span className="muted">Nothing targets this tag yet</span>
+                    ) : (
+                      <ul className="plain-list">
+                        {row!.targeted_by.map((x) => (
+                          <li key={x.kind + x.id}>
+                            <span className="muted">{TARGET_LABEL[x.kind]}:</span> {x.name}
+                            {x.kind === "pack_assignment" && x.detail ? <span className="muted"> ({x.detail})</span> : null}
+                            {!x.enabled && <span className="muted"> · disabled</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
@@ -504,6 +609,9 @@ function PackApproval({ pack, manifest }: { pack: api.Pack; manifest: unknown })
   const canDecide = hasTenantWide("policies.manage") && hasTenantWide("scripts.manage");
   const [reviewed, setReviewed] = useState(false);
   const scripts = manifestScripts(manifest);
+  const tags = pack.tags ?? [];
+  const what =
+    scripts.length > 0 && tags.length > 0 ? "scripts and tags" : tags.length > 0 ? "tags" : "scripts";
   const users = useQuery({
     queryKey: ["users"],
     queryFn: api.listUsers,
@@ -531,7 +639,7 @@ function PackApproval({ pack, manifest }: { pack: api.Pack; manifest: unknown })
   return (
     <div className={`card pack-approval pack-approval-${pack.approval}`}>
       <div className="card-header">
-        <strong>Script approval</strong>
+        <strong>{tags.length > 0 ? (scripts.length > 0 ? "Script and tag approval" : "Tag approval") : "Script approval"}</strong>
         {state}
         {pack.approved_at && (
           <span className="muted">
@@ -542,11 +650,36 @@ function PackApproval({ pack, manifest }: { pack: api.Pack; manifest: unknown })
       </div>
       <p className="card-desc">
         {pack.approval === "approved"
-          ? "These scripts are approved at this exact version. Any change to the pack needs a new approval."
+          ? `These ${what} are approved at this exact version. Any change to the pack needs a new approval.`
           : pack.approval === "rejected"
-            ? "The scripts were rejected: the pack does nothing on any device. Approve them to turn it on, or delete the pack."
-            : "This pack runs the scripts below on devices, as root or SYSTEM. Until a person approves them, the pack does nothing — not even its rules without scripts."}
+            ? `The ${what} were rejected: the pack does nothing on any device. Approve to turn it on, or delete the pack.`
+            : tags.length > 0 && scripts.length === 0
+              ? "This pack adds tags to devices automatically. Tags decide what tag-scoped assignments, script schedules, OS update policies and deployments target, so a person approves them first. Until then the pack does nothing."
+              : tags.length > 0
+                ? "This pack runs the scripts below on devices, as root or SYSTEM, and adds tags to devices automatically (tags decide what tag-scoped assignments, schedules, OS update policies and deployments target). Until a person approves both, the pack does nothing — not even its rules without scripts."
+                : "This pack runs the scripts below on devices, as root or SYSTEM. Until a person approves them, the pack does nothing — not even its rules without scripts."}
       </p>
+      {tags.length > 0 && (
+        <div className="pack-approval-tags">
+          <h3>Automatic tags</h3>
+          <p className="muted">
+            Evaluated on <strong>every device</strong> of the organization, assigned or not; agent-side probes of these
+            conditions are sent to every agent.
+          </p>
+          <ul className="tag-sources">
+            {tags.map((t) => (
+              <li key={t.tag}>
+                <span className="badge badge-auto">
+                  {t.tag}
+                  <span className="auto-mark">auto</span>
+                </span>
+                <span>where {tagConditionText(t)}</span>
+                {t.description && <span className="muted">— {t.description}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="pack-approval-scripts">
         {scripts.map((sc, i) => (
           <div key={i} className="pack-approval-script">
@@ -570,10 +703,16 @@ function PackApproval({ pack, manifest }: { pack: api.Pack; manifest: unknown })
             <>
               <label className="checkbox-inline">
                 <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
-                I have reviewed {scripts.length === 1 ? "this script" : `all ${scripts.length} scripts`}
+                I have reviewed{" "}
+                {[
+                  scripts.length === 0 ? "" : scripts.length === 1 ? "this script" : `all ${scripts.length} scripts`,
+                  tags.length === 0 ? "" : tags.length === 1 ? "the tag it grants" : `the ${tags.length} tags it grants`,
+                ]
+                  .filter(Boolean)
+                  .join(" and ")}
               </label>
               <button type="button" className="primary" disabled={!reviewed || busy} onClick={() => approve.mutate()}>
-                Approve scripts
+                Approve {what}
               </button>
             </>
           )}

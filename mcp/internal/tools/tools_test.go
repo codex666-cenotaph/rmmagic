@@ -38,7 +38,7 @@ func TestRegisterAdvertisesToolsOverProtocol(t *testing.T) {
 		"rmm_list_packs", "rmm_get_pack", "rmm_get_pack_knowledge", "rmm_list_pack_assignments",
 		"rmm_get_pack_assignment", "rmm_create_pack_assignment", "rmm_update_pack_assignment",
 		"rmm_delete_pack_assignment", "rmm_get_effective_packs", "rmm_get_device_health", "rmm_get_alert_knowledge",
-		"rmm_list_pack_reports", "rmm_run_pack_report", "rmm_get_rule_history",
+		"rmm_list_pack_reports", "rmm_run_pack_report", "rmm_get_rule_history", "rmm_get_device_tags", "rmm_get_pack_tags",
 	} {
 		if !strings.Contains(out.String(), `"`+want+`"`) {
 			t.Errorf("tools/list missing %s", want)

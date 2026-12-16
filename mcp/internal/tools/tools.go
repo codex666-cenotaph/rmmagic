@@ -116,7 +116,25 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			return r.do(ctx, "GET", "/api/v1/devices/"+id+"/health", nil, nil)
 		})
-	r.write("rmm_set_device_tags", "Replace the tag set on a device (lower-case, 1-32 chars of a-z/0-9/-/_, max 20). Requires devices.manage.",
+	r.read("rmm_get_device_tags", "Get a device's tags and where each comes from: manual (set by a person) or automatic (added by a monitoring pack such as the OS pack's server/workstation tags, with the pack and the reason), plus automatic tags a person suppressed on the device.",
+		props{"device_id": strProp("Device UUID.")}, []string{"device_id"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.uuid("device_id")
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "GET", "/api/v1/devices/"+id+"/tags", nil, nil)
+		})
+	r.read("rmm_get_pack_tags", "Get the tags a monitoring pack adds to devices automatically, with how many devices each covers and what targets that tag (tag-scoped pack assignments, script schedules, deployment rules, OS update policies).",
+		props{"pack_id": strProp("Pack id, e.g. core.os.")}, []string{"pack_id"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.packID("pack_id")
+			if err != nil {
+				return nil, err
+			}
+			return r.do(ctx, "GET", "/api/v1/packs/"+id+"/tags", nil, nil)
+		})
+	r.write("rmm_set_device_tags", "Set the tags a device should show (lower-case, 1-32 chars of a-z/0-9/-/_, at most 20 manual tags). New tags become manual; leaving out a tag a monitoring pack added automatically suppresses it on this device. Requires devices.manage.",
 		props{
 			"device_id": strProp("Device UUID."),
 			"tags": map[string]any{

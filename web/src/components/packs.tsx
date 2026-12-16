@@ -76,9 +76,36 @@ export function probeText(p: api.PackProbe): string {
       return `Process ${p.name ?? ""} runs`;
     case "script":
       return "Detection script succeeds";
+    case "os_name":
+      return `OS name matches /${p.match ?? ""}/`;
+    case "chassis":
+      return `Chassis is ${(p.chassis ?? []).join(" or ")}`;
+    case "device_role":
+      return p.role === "server" ? "The device is a server" : "The device is a workstation (end-user computer)";
     default:
       return String((p as { type: string }).type);
   }
+}
+
+/** The condition of an automatic tag in words. */
+export function tagConditionText(t: api.PackTagGrant): string {
+  return t.condition ? detectionText(t.condition) : "the pack's detection is positive";
+}
+
+/** The tags a pack grants automatically, as badges (pack lists, import preview). */
+export function PackTagBadges({ pack }: { pack: Pick<api.Pack, "tags"> }) {
+  const tags = pack.tags ?? [];
+  if (tags.length === 0) return null;
+  return (
+    <span className="tag-row inline">
+      {tags.map((t) => (
+        <span key={t.tag} className="badge badge-auto" title={`Adds the tag ${t.tag} where ${tagConditionText(t)}`}>
+          {t.tag}
+          <span className="auto-mark">auto</span>
+        </span>
+      ))}
+    </span>
+  );
 }
 
 export function detectionText(d: api.PackDetection | null | undefined): string {

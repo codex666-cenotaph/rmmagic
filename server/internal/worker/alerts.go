@@ -285,7 +285,12 @@ func deviceView(now time.Time, dev store.EvalDevice, eff packs.Effective, res pa
 	if len(prev.Detections) > 0 {
 		view.Detections = prev.Detections
 	}
+	// The kept tree reflects data no newer than the moment the device
+	// was last seen, even when it was computed a little later.
 	view.TreeAsOf = prev.EvaluatedAt
+	if view.AwaySince.Before(view.TreeAsOf) {
+		view.TreeAsOf = *view.AwaySince
+	}
 	if prev.AwaySince != nil && prev.TreeAsOf != nil {
 		view.TreeAsOf = *prev.TreeAsOf
 	}

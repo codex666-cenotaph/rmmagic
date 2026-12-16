@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -423,3 +424,91 @@ func TestLocalManifestAndCheckOutput(t *testing.T) {
 		t.Error("non-zero exit accepted")
 	}
 }
+
+// Back from being away (reconnect, resume from sleep): a monitor whose
+// interval has passed by the wall clock runs once soon, one that is not
+// due keeps its schedule, and missed runs are not caught up.
+func TestResumeRunsDueMonitorsOnce(t *testing.T) {
+	h := newHarness(t, "")
+	var mu sync.Mutex
+	var offset time.Duration
+	h.r.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return time.Now().Add(offset)
+	}
+	pk := h.pack("acme.app")
+	// interval 3600 test units = 36 s: no second run on its own here.
+	pk.Monitors = []packbundle.Monitor{{MonitorID: "slow", IntervalS: 3600, TimeoutS: 30,
+		Script: packbundle.Script{Language: "bash", Body: "acme.app/slow"}}}
+	if err := h.r.Accept(h.bundle(pk)); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	waitFor(t, "the first run", 5*time.Second, func() bool { return h.exec.count("acme.app/slow") == 1 })
+	// Not due: a resume changes nothing.
+	h.r.Resume()
+	time.Sleep(600 * time.Millisecond)
+	if n := h.exec.count("acme.app/slow"); n != 1 {
+		t.Fatalf("a monitor that was not due ran on resume (%d runs)", n)
+	}
+	// The machine slept for two hours: the wall clock jumped, the
+	// monotonic timers did not. Resume: one run soon, no catch-up.
+	mu.Lock()
+	offset = 2 * time.Hour
+	mu.Unlock()
+	h.r.Resume()
+	waitFor(t, "the run after resume", 2*time.Second, func() bool { return h.exec.count("acme.app/slow") == 2 })
+	h.r.Resume() // just ran: not due again
+	time.Sleep(700 * time.Millisecond)
+	if n := h.exec.count("acme.app/slow"); n != 2 {
+		t.Fatalf("missed runs were caught up or the monitor re-ran: %d runs", n)
+	}
+}
+
+// Tag probes (automatic tags) are run and reported, but never combined
+// with the detection: a pack delivered only for its tags starts nothing,
+// and a negative tag probe does not stop a positive detection.
+func TestTagProbesReportedNotCombined(t *testing.T) {
+	h := newHarness(t, "")
+	pk := h.pack("acme.app", "mon")
+	pk.TagProbes = []packbundle.Probe{{Index: 100, Type: packbundle.ProbeFile, Path: h.marker + ".missing"},
+		{Index: 101, Type: packbundle.ProbeFile, Path: h.marker}}
+	tagOnly := packbundle.Pack{PackID: "acme.tags", Name: "t", Version: "1.0.0", Digest: strings.Repeat("b", 64),
+		Probes:    []packbundle.Probe{{Index: 0, Type: packbundle.ProbeAlways}},
+		TagProbes: []packbundle.Probe{{Index: 120, Type: packbundle.ProbeFile, Path: h.marker}}}
+	if err := h.r.Accept(h.bundle(pk, tagOnly)); err != nil {
+		t.Fatal(err)
+	}
+	out := h.r.Detect(context.Background())
+	if out["acme.app"] != discovery.Positive || out["acme.tags"] != discovery.Positive {
+		t.Fatalf("detection: %v", out)
+	}
+	got := map[string]string{}
+	h.sink.mu.Lock()
+	for _, d := range h.sink.dets {
+		got[d.PackID+"#"+strconvItoa(d.Index)] = d.State
+	}
+	h.sink.mu.Unlock()
+	want := map[string]string{"acme.app#0": "positive", "acme.app#100": "negative", "acme.app#101": "positive", "acme.tags#120": "positive"}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	if _, _, st := h.r.Status(); len(st) != 2 || len(st[1].Probes) != 2 || !st[1].Probes[1].Tag {
+		t.Fatalf("status: %+v", st)
+	}
+	// The tag-only pack has no monitors: nothing runs for it.
+	h.start()
+	waitFor(t, "the assigned pack's monitor", 5*time.Second, func() bool { return h.exec.count("acme.app/mon") >= 1 })
+	h.exec.mu.Lock()
+	defer h.exec.mu.Unlock()
+	for body := range h.exec.runs {
+		if strings.HasPrefix(body, "acme.tags") {
+			t.Fatalf("a probe-only pack ran %s", body)
+		}
+	}
+}
+
+func strconvItoa(i int) string { return strconv.Itoa(i) }

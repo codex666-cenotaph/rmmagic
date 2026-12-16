@@ -21,22 +21,22 @@ import (
 const onlineWindow = 90 * time.Second
 
 type deviceJSON struct {
-	ID            uuid.UUID `json:"id"`
-	SiteID        uuid.UUID `json:"site_id"`
-	SiteName      string    `json:"site_name"`
-	CustomerID    uuid.UUID `json:"customer_id"`
-	CustomerName  string    `json:"customer_name"`
-	Hostname      string    `json:"hostname"`
-	OS            string    `json:"os"`
-	Arch          string    `json:"arch"`
-	AgentVersion  string    `json:"agent_version"`
-	Status        string    `json:"status"`
-	Tags          []string  `json:"tags"`
+	ID           uuid.UUID `json:"id"`
+	SiteID       uuid.UUID `json:"site_id"`
+	SiteName     string    `json:"site_name"`
+	CustomerID   uuid.UUID `json:"customer_id"`
+	CustomerName string    `json:"customer_name"`
+	Hostname     string    `json:"hostname"`
+	OS           string    `json:"os"`
+	Arch         string    `json:"arch"`
+	AgentVersion string    `json:"agent_version"`
+	Status       string    `json:"status"`
+	Tags         []string  `json:"tags"`
 	// AutoTags are the tags in Tags that no person set (granted by
 	// monitoring packs, docs/PACKS.md "Automatic tags").
-	AutoTags      []string  `json:"auto_tags"`
-	UpdateChannel string    `json:"update_channel"`
-	Online        bool      `json:"online"`
+	AutoTags      []string `json:"auto_tags"`
+	UpdateChannel string   `json:"update_channel"`
+	Online        bool     `json:"online"`
 	// Health is the worst of the device's script health checks and its
 	// monitoring pack tree: healthy / warning / critical, or "unknown"
 	// when neither has reported.
