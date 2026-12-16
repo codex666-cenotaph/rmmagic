@@ -49,6 +49,15 @@ type Hardware struct {
 	SystemSerial string `json:"system_serial,omitempty"`
 	SystemUUID   string `json:"system_uuid,omitempty"`
 	MachineID    string `json:"machine_id,omitempty"`
+	// Role facts for the server's automatic server/workstation tags
+	// (docs/PACKS.md "Server or workstation"). Older servers ignore them.
+	// ProductType: Windows WinNT (client) / ServerNT / LanmanNT (domain
+	// controller). ChassisType: the SMBIOS chassis type number (Linux
+	// DMI). Graphical: Linux systemd default target is graphical.target;
+	// absent when there is no systemd default target to read.
+	ProductType string `json:"product_type,omitempty"`
+	ChassisType string `json:"chassis_type,omitempty"`
+	Graphical   *bool  `json:"graphical,omitempty"`
 }
 
 // Package and Service inventory comes from the OS-specific collectors in
@@ -69,6 +78,7 @@ func CollectHardware(ctx context.Context) (Hardware, error) {
 		hw.PlatformVersion = info.PlatformVersion
 		hw.KernelVersion = info.KernelVersion
 		hw.Virtualization = info.VirtualizationRole
+		hw.ProductType = productType(info.PlatformFamily)
 	}
 
 	if cpuInfos, err := cpu.InfoWithContext(ctx); err == nil && len(cpuInfos) > 0 {
@@ -148,6 +158,44 @@ func readIdentity(hw *Hardware, root string) {
 	hw.SystemSerial = read("sys/class/dmi/id/product_serial")
 	hw.SystemUUID = strings.ToLower(read("sys/class/dmi/id/product_uuid"))
 	hw.MachineID = read("etc/machine-id")
+	if t := read("sys/class/dmi/id/chassis_type"); t != "" && len(t) <= 3 {
+		hw.ChassisType = t
+	}
+	hw.Graphical = graphicalTarget(root)
+}
+
+// productType maps gopsutil's Windows platform family (from
+// RtlGetVersion's product type) to the registry ProductType names.
+func productType(family string) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	switch family {
+	case "Standalone Workstation":
+		return "WinNT"
+	case "Server":
+		return "ServerNT"
+	case "Server (Domain Controller)":
+		return "LanmanNT"
+	}
+	return ""
+}
+
+// graphicalTarget reports whether systemd's default target is
+// graphical.target (the same test the OS update scan uses), from the
+// default.target link: /etc overrides the distribution's default. nil
+// when neither exists (not systemd, other OSes).
+func graphicalTarget(root string) *bool {
+	for _, rel := range []string{"etc/systemd/system/default.target", "lib/systemd/system/default.target",
+		"usr/lib/systemd/system/default.target"} {
+		dst, err := os.Readlink(filepath.Join(root, rel))
+		if err != nil {
+			continue // missing, or not a link to a named target
+		}
+		g := filepath.Base(dst) == "graphical.target"
+		return &g
+	}
+	return nil
 }
 
 // CollectPackages reports installed software via the OS-specific collector

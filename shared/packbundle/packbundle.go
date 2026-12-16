@@ -52,6 +52,10 @@ const (
 
 	MaxPacks           = 200
 	MaxProbes          = 20
+	// TagProbeMin / TagProbeMax bound the indexes of tag probes (the
+	// server numbers them 100 + tag*20 + probe for at most 10 tags).
+	TagProbeMin = 100
+	TagProbeMax = 300
 	MaxMonitors        = 50
 	MaxScriptBytes     = 64 << 10
 	MinIntervalS       = 60
@@ -121,6 +125,13 @@ type Pack struct {
 	Match    string    `json:"match,omitempty"`
 	Probes   []Probe   `json:"probes"`
 	Monitors []Monitor `json:"monitors"`
+	// TagProbes are agent-side probes of the pack's automatic-tag
+	// conditions (docs/PACKS.md "Automatic tags"): the agent runs and
+	// reports them like detection probes but never combines them with
+	// the detection or lets them start monitors. Indexes are
+	// TagProbeMin..TagProbeMax-1. Agents built before automatic tags
+	// ignore the field (unknown JSON fields are skipped).
+	TagProbes []Probe `json:"tag_probes,omitempty"`
 }
 
 // Probe is one detection probe; Index is its position in the pack's
@@ -299,19 +310,23 @@ func (pk *Pack) validate() error {
 			return fmt.Errorf("probe index %d invalid or duplicate", pr.Index)
 		}
 		idx[pr.Index] = true
-		if !slices.Contains(probeTypes, pr.Type) {
-			return fmt.Errorf("probe %d: unknown type %q", pr.Index, pr.Type)
+		if err := pr.validate(); err != nil {
+			return err
 		}
-		if len(pr.Name) > 256 || len(pr.Path) > 1024 || len(pr.Key) > 1024 || len(pr.Value) > 256 || len(pr.Match) > 256 || len(pr.OS) > 3 {
-			return fmt.Errorf("probe %d: field too long", pr.Index)
+	}
+	if len(pk.TagProbes) > TagProbeMax-TagProbeMin {
+		return errors.New("too many tag probes")
+	}
+	for _, pr := range pk.TagProbes {
+		if pr.Index < TagProbeMin || pr.Index >= TagProbeMax || idx[pr.Index] {
+			return fmt.Errorf("tag probe index %d invalid or duplicate", pr.Index)
 		}
-		if pr.Script != nil {
-			if pr.Type != ProbeScript {
-				return fmt.Errorf("probe %d: only script probes carry a script", pr.Index)
-			}
-			if err := pr.Script.validate(); err != nil {
-				return fmt.Errorf("probe %d: %w", pr.Index, err)
-			}
+		idx[pr.Index] = true
+		if !AgentSide(pr.Type) {
+			return fmt.Errorf("tag probe %d: type %q is not run by the agent", pr.Index, pr.Type)
+		}
+		if err := pr.validate(); err != nil {
+			return err
 		}
 	}
 	if len(pk.Monitors) > MaxMonitors {
@@ -334,6 +349,24 @@ func (pk *Pack) validate() error {
 		}
 		if err := m.Script.validate(); err != nil {
 			return fmt.Errorf("monitor %q: %w", m.MonitorID, err)
+		}
+	}
+	return nil
+}
+
+func (pr *Probe) validate() error {
+	if !slices.Contains(probeTypes, pr.Type) {
+		return fmt.Errorf("probe %d: unknown type %q", pr.Index, pr.Type)
+	}
+	if len(pr.Name) > 256 || len(pr.Path) > 1024 || len(pr.Key) > 1024 || len(pr.Value) > 256 || len(pr.Match) > 256 || len(pr.OS) > 3 {
+		return fmt.Errorf("probe %d: field too long", pr.Index)
+	}
+	if pr.Script != nil {
+		if pr.Type != ProbeScript {
+			return fmt.Errorf("probe %d: only script probes carry a script", pr.Index)
+		}
+		if err := pr.Script.validate(); err != nil {
+			return fmt.Errorf("probe %d: %w", pr.Index, err)
 		}
 	}
 	return nil

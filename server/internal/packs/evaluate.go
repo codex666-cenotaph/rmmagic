@@ -164,68 +164,100 @@ func Evaluate(now time.Time, eff Effective, st DeviceState) Result {
 
 // detect evaluates a pack's detection probes (tri-state logic).
 func detect(p *Pack, st DeviceState) detection {
-	all := p.Detection.Match == "all"
+	d, _ := combine(p.ID, p.Detection, func(i int) int { return i }, st)
+	return d
+}
+
+// combine evaluates probes three-valued and combines them with match:
+// "any" is positive if one probe is, else unknown if one is, else
+// negative; "all" is negative if one probe is, else unknown if one is,
+// else positive. key maps a probe's position to the index its
+// agent-side result is reported under (ProbeKey). The reason names the
+// probe that decided (or the first unknown one).
+func combine(packID string, d Detection, key func(int) int, st DeviceState) (detection, string) {
+	all := d.Match == "all"
+	unknownReason := ""
 	sawUnknown := false
-	for i, pr := range p.Detection.Probes {
-		d := probe(p.ID, i, pr, st)
+	var reasons []string
+	for i, pr := range d.Probes {
+		r, why := probe(packID, key(i), pr, st)
 		switch {
-		case d == detectPositive && !all:
-			return detectPositive
-		case d == detectNegative && all:
-			return detectNegative
-		case d == detectUnknown:
+		case r == detectPositive && !all:
+			return detectPositive, why
+		case r == detectNegative && all:
+			return detectNegative, why
+		case r == detectUnknown:
+			if !sawUnknown {
+				unknownReason = why
+			}
 			sawUnknown = true
 		}
+		reasons = append(reasons, why)
 	}
 	switch {
 	case sawUnknown:
-		return detectUnknown
+		return detectUnknown, unknownReason
 	case all:
-		return detectPositive
+		return detectPositive, strings.Join(reasons, "; ")
 	}
-	return detectNegative
+	return detectNegative, strings.Join(reasons, "; ")
 }
 
-func probe(packID string, i int, pr Probe, st DeviceState) detection {
-	yes := func(b bool) detection {
+// probe evaluates one probe; index is the key of an agent-side result.
+func probe(packID string, index int, pr Probe, st DeviceState) (detection, string) {
+	yes := func(b bool, pos, neg string) (detection, string) {
 		if b {
-			return detectPositive
+			return detectPositive, pos
 		}
-		return detectNegative
+		return detectNegative, neg
 	}
 	switch pr.Type {
 	case ProbeAlways:
-		return detectPositive
+		return detectPositive, "always"
 	case ProbeOS:
 		if st.OS == "" {
-			return detectUnknown
+			return detectUnknown, "device OS not known yet"
 		}
-		return yes(slices.Contains(pr.OS, st.OS))
+		return yes(slices.Contains(pr.OS, st.OS), "OS is "+st.OS, "OS is "+st.OS)
 	case ProbeBMC:
-		return yes(st.Hardware != nil)
+		return yes(st.Hardware != nil, "a BMC is linked", "no BMC linked")
 	case ProbeService:
 		if !st.ServicesFresh {
-			return detectUnknown
+			return detectUnknown, "service list is not current"
 		}
 		_, ok := st.Services[pr.Name]
-		return yes(ok)
+		return yes(ok, "service "+pr.Name+" present", "service "+pr.Name+" not present")
 	case ProbeSoftware:
 		sw := st.Software
 		// A fresh monitor snapshot proves the software is there (the
 		// worker drops snapshots of software discovery no longer finds).
 		if (pr.Name == "docker" && sw.Docker != nil) || (pr.Name == "kubernetes" && sw.Kubernetes != nil) || sw.Installed[pr.Name] {
-			return detectPositive
+			return detectPositive, "software discovery found " + pr.Name
 		}
 		if sw.uninstalled(pr.Name) {
-			return detectNegative
+			return detectNegative, "software discovery did not find " + pr.Name
 		}
-		return detectUnknown
+		return detectUnknown, "software discovery has not checked for " + pr.Name
+	case ProbeOSName:
+		return osNameProbe(pr, st.Facts)
+	case ProbeChassis:
+		c, why := ChassisClass(st.Facts)
+		if c == "" {
+			return detectUnknown, why
+		}
+		return yes(slices.Contains(pr.Chassis, c), why, why)
+	case ProbeDeviceRole:
+		role, why := DeviceRole(st)
+		if role == "" {
+			return detectUnknown, why
+		}
+		return yes(role == pr.Role, why, why)
 	default: // agent-side probes
-		v, ok := st.Detections[ProbeKey(packID, i)]
+		v, ok := st.Detections[ProbeKey(packID, index)]
 		if !ok {
-			return detectUnknown
+			return detectUnknown, pr.Type + " probe: no current result from the agent"
 		}
-		return yes(v)
+		return yes(v, pr.Type+" probe positive on the agent", pr.Type+" probe negative on the agent")
 	}
 }
 

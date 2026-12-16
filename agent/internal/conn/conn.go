@@ -140,6 +140,13 @@ type Agent struct {
 	packUp   *packUploader
 	packSync chan struct{}
 
+	// statsNow / monitorsNow ask the stats and discovery-monitor loops to
+	// send right away (after a reconnect or a resume from sleep).
+	statsNow    chan struct{}
+	monitorsNow chan struct{}
+	refreshMu   sync.Mutex
+	lastRefresh time.Time
+
 	// live is the authenticated gateway connection, nil between
 	// connections. Results go to whichever connection is live when a
 	// command finishes, not the one it arrived on.
@@ -186,7 +193,9 @@ func NewAgent(id *identity.Identity, log *slog.Logger, journal *agentexec.Journa
 		Discovery:         discovery.NewEngine(log, stateDir),
 		DiscoveryInterval: DefaultDiscoveryInterval,
 		rediscover:        make(chan struct{}, 1),
-		packSync:          make(chan struct{}, 1)}
+		packSync:          make(chan struct{}, 1),
+		statsNow:          make(chan struct{}, 1),
+		monitorsNow:       make(chan struct{}, 1)}
 	a.Packs = a.newPackRunner()
 	return a, nil
 }
@@ -202,6 +211,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.monitorLoop(ctx)
 	}
 	a.startPacks(ctx)
+	go a.resumeWatch(ctx)
 
 	backoff := time.Second
 	for {
@@ -321,6 +331,9 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 
 	a.setLive(ws)
 	defer a.setLive(nil)
+	// Back after being away (or just started): send fresh telemetry now
+	// so the server's health tree is current within about a minute.
+	a.RefreshNow("connected")
 	// Results that finished while no connection was live (or whose send
 	// failed) go out first.
 	a.flushOutbox(ctx, ws)
@@ -377,15 +390,16 @@ func (a *Agent) statsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s, err := collect.Collect(ctx)
-			if err != nil {
-				a.Log.Error("collect failed", "error", err)
-				continue
-			}
-			svcs, _ := collect.CollectServices(ctx)
-			if err := a.postStats(ctx, []collect.Sample{s}, svcs); err != nil {
-				a.Log.Warn("stats upload failed", "error", err)
-			}
+		case <-a.statsNow:
+		}
+		s, err := collect.Collect(ctx)
+		if err != nil {
+			a.Log.Error("collect failed", "error", err)
+			continue
+		}
+		svcs, _ := collect.CollectServices(ctx)
+		if err := a.postStats(ctx, []collect.Sample{s}, svcs); err != nil {
+			a.Log.Warn("stats upload failed", "error", err)
 		}
 	}
 }

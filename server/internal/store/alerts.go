@@ -312,7 +312,8 @@ type EvalDevice struct {
 	DeviceID   uuid.UUID
 	SiteID     uuid.UUID
 	CustomerID uuid.UUID
-	Tags       []string
+	Tags       []string // effective tags
+	ManualTags []string
 	Hostname   string
 	OS         string // devices.os: linux, windows, darwin
 	LastSeenAt *time.Time
@@ -336,16 +337,48 @@ type EvalDevice struct {
 	// Hardware is the latest BMC snapshot of the target linked to the
 	// device (out-of-band monitoring), nil when there is none.
 	Hardware *EvalHardware
+
+	// Facts from inventory and the last OS update scan, for automatic
+	// tags (os_name, chassis, device_role probes).
+	Facts EvalFacts
+}
+
+// EvalFacts are a device's inventory facts (see packs.DeviceFacts).
+type EvalFacts struct {
+	Platform, PlatformVersion string
+	ProductType, ChassisType  string
+	Virtualization            string
+	SystemModel               string
+	Graphical                 *bool
+	OSStatusName              string // device_os_status.os_name
+	DetectedClass             string // device_os_status.detected_class
 }
 
 // CollectEvalDevices loads all active devices with recent stats
 // aggregates (window for CPU averaging) and latest service states, in
 // a few set-based queries instead of per-device round trips.
 func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([]EvalDevice, error) {
+	return collectEvalDevices(ctx, tx, window, nil)
+}
+
+// CollectEvalDevice loads one active device like CollectEvalDevices
+// (ErrNotFound when it is not active).
+func CollectEvalDevice(ctx context.Context, tx pgx.Tx, window time.Duration, id uuid.UUID) (EvalDevice, error) {
+	out, err := collectEvalDevices(ctx, tx, window, &id)
+	if err != nil {
+		return EvalDevice{}, err
+	}
+	if len(out) == 0 {
+		return EvalDevice{}, ErrNotFound
+	}
+	return out[0], nil
+}
+
+func collectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration, only *uuid.UUID) ([]EvalDevice, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT d.id, d.site_id, s.customer_id, d.tags, d.hostname, d.os, d.last_seen_at
+		SELECT d.id, d.site_id, s.customer_id, d.tags, d.manual_tags, d.hostname, d.os, d.last_seen_at
 		FROM devices d JOIN sites s ON s.id = d.site_id
-		WHERE d.status = 'active'`)
+		WHERE d.status = 'active' AND ($1::uuid IS NULL OR d.id = $1)`, only)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +387,7 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 	idx := map[uuid.UUID]int{}
 	for rows.Next() {
 		var d EvalDevice
-		if err := rows.Scan(&d.DeviceID, &d.SiteID, &d.CustomerID, &d.Tags, &d.Hostname, &d.OS, &d.LastSeenAt); err != nil {
+		if err := rows.Scan(&d.DeviceID, &d.SiteID, &d.CustomerID, &d.Tags, &d.ManualTags, &d.Hostname, &d.OS, &d.LastSeenAt); err != nil {
 			return nil, err
 		}
 		idx[d.DeviceID] = len(out)
@@ -370,7 +403,7 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 		       (array_agg(mem_used ORDER BY ts DESC))[1],
 		       (array_agg(mem_total ORDER BY ts DESC))[1],
 		       (array_agg(disks ORDER BY ts DESC))[1]
-		FROM device_stats WHERE ts >= $1 GROUP BY device_id`, since)
+		FROM device_stats WHERE ts >= $1 AND ($2::uuid IS NULL OR device_id = $2) GROUP BY device_id`, since, only)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +429,8 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 		return nil, err
 	}
 
-	svcRows, err := tx.Query(ctx, `SELECT device_id, services, updated_at FROM device_services`)
+	svcRows, err := tx.Query(ctx, `SELECT device_id, services, updated_at FROM device_services
+		WHERE $1::uuid IS NULL OR device_id = $1`, only)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +458,42 @@ func CollectEvalDevices(ctx context.Context, tx pgx.Tx, window time.Duration) ([
 	if err := loadEvalHardware(ctx, tx, out, idx); err != nil {
 		return nil, err
 	}
+	if err := loadEvalFacts(ctx, tx, out, idx, only); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// loadEvalFacts reads the role facts from inventory and the OS update
+// status.
+func loadEvalFacts(ctx context.Context, tx pgx.Tx, out []EvalDevice, idx map[uuid.UUID]int, only *uuid.UUID) error {
+	rows, err := tx.Query(ctx, `
+		SELECT d.id, coalesce(h.data->>'platform', ''), coalesce(h.data->>'platform_version', ''),
+		       coalesce(h.data->>'product_type', ''), coalesce(h.data->>'chassis_type', ''),
+		       coalesce(h.data->>'virtualization', ''), coalesce(h.data->>'system_model', ''),
+		       CASE jsonb_typeof(h.data->'graphical') WHEN 'boolean' THEN (h.data->>'graphical')::boolean END,
+		       coalesce(o.os_name, ''), coalesce(o.detected_class, '')
+		FROM devices d
+		LEFT JOIN inventory_hw h ON h.device_id = d.id
+		LEFT JOIN device_os_status o ON o.device_id = d.id
+		WHERE d.status = 'active' AND ($1::uuid IS NULL OR d.id = $1)
+		  AND (h.device_id IS NOT NULL OR o.device_id IS NOT NULL)`, only)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var f EvalFacts
+		if err := rows.Scan(&id, &f.Platform, &f.PlatformVersion, &f.ProductType, &f.ChassisType, &f.Virtualization,
+			&f.SystemModel, &f.Graphical, &f.OSStatusName, &f.DetectedClass); err != nil {
+			return err
+		}
+		if i, ok := idx[id]; ok {
+			out[i].Facts = f
+		}
+	}
+	return rows.Err()
 }
 
 // --- notification outbox ---

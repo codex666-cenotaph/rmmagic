@@ -31,6 +31,11 @@ type Hardware struct {
 	SystemSerial string `json:"system_serial,omitempty"`
 	SystemUUID   string `json:"system_uuid,omitempty"`
 	MachineID    string `json:"machine_id,omitempty"`
+	// Role facts for automatic server/workstation tags (docs/PACKS.md
+	// "Server or workstation"); agents before automatic tags omit them.
+	ProductType string `json:"product_type,omitempty"` // Windows: WinNT, ServerNT, LanmanNT
+	ChassisType string `json:"chassis_type,omitempty"` // SMBIOS chassis type number (Linux)
+	Graphical   *bool  `json:"graphical,omitempty"`    // Linux: default target is graphical.target
 }
 
 type HardwareDisk struct {

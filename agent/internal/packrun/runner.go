@@ -111,6 +111,7 @@ type Runner struct {
 	running     bool
 	runCtx      context.Context
 	wake        chan struct{}
+	resumeCh    chan struct{} // closed and replaced by Resume (broadcast)
 	sem         chan struct{}
 	initOnce    sync.Once
 }
@@ -158,6 +159,7 @@ func (r *Runner) init() {
 		r.lastRun = map[string]time.Time{}
 		r.scriptProbe = map[string]cachedProbe{}
 		r.wake = make(chan struct{}, 1)
+		r.resumeCh = make(chan struct{})
 		r.sem = make(chan struct{}, r.MaxConcurrent)
 	})
 }
@@ -249,7 +251,7 @@ func (r *Runner) apply(p *packbundle.Payload) {
 // samePack: the server may change what it delivers of a pack without a
 // digest change (another enabled rule set changes the monitors in use).
 func samePack(a, b packbundle.Pack) bool {
-	if len(a.Monitors) != len(b.Monitors) || len(a.Probes) != len(b.Probes) {
+	if len(a.Monitors) != len(b.Monitors) || len(a.Probes) != len(b.Probes) || len(a.TagProbes) != len(b.TagProbes) {
 		return false
 	}
 	for i := range a.Monitors {
@@ -267,6 +269,45 @@ func (r *Runner) Wake() {
 	case r.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Resume is called when the agent is back after being away (reconnect,
+// resume from sleep): detection runs now, and every monitor whose
+// interval has passed by the wall clock runs once soon (a short delay
+// plus jitter); monitors that are not due keep their schedule. Missed
+// runs are not caught up.
+func (r *Runner) Resume() {
+	r.init()
+	r.mu.Lock()
+	close(r.resumeCh)
+	r.resumeCh = make(chan struct{})
+	r.mu.Unlock()
+	r.Wake()
+}
+
+func (r *Runner) resumeSignal() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.resumeCh
+}
+
+// resumeDelay is a monitor's next delay after a Resume: soon (2 s plus
+// jitter of up to 30 s) when its interval has passed since its last
+// start by the wall clock (timers, on the monotonic clock, do not count
+// suspended time), else the rest of the interval.
+func (r *Runner) resumeDelay(key string, interval time.Duration) time.Duration {
+	soon := 2*r.unit + jitter(min(interval, 30*r.unit))
+	r.mu.Lock()
+	last, ok := r.lastRun[key]
+	r.mu.Unlock()
+	if !ok {
+		return soon
+	}
+	elapsed := r.Now().Round(0).Sub(last.Round(0))
+	if elapsed >= interval {
+		return soon
+	}
+	return interval - elapsed
 }
 
 // Run evaluates detection every DetectInterval (and on Wake) and starts
@@ -340,6 +381,17 @@ func (r *Runner) Detect(ctx context.Context) map[string]discovery.Outcome {
 		}
 		outcome := Combine(pk.Match, pk.Probes, results)
 		out[pk.PackID] = outcome
+		// Tag probes are reported for the server's automatic tags only:
+		// never combined with the detection, never starting monitors.
+		for _, pr := range pk.TagProbes {
+			if !packbundle.AgentSide(pr.Type) {
+				continue
+			}
+			res := r.probe(ctx, checker, pk, pr)
+			results[pr.Index] = res
+			reports = append(reports, DetectionReport{PackID: pk.PackID, Digest: pk.Digest, Index: pr.Index,
+				State: res.Outcome.String(), Reason: res.Detail})
+		}
 		if r.Sink != nil && len(reports) > 0 {
 			r.Sink.Detections(pk.PackID, reports)
 		}
@@ -514,11 +566,16 @@ func (r *Runner) monitorLoop(ctx context.Context, pk packbundle.Pack, m packbund
 	r.mu.Unlock()
 	for {
 		t := time.NewTimer(delay)
+		resumed := r.resumeSignal()
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return
 		case <-t.C:
+		case <-resumed:
+			t.Stop()
+			delay = r.resumeDelay(key, interval)
+			continue
 		}
 		select {
 		case r.sem <- struct{}{}:
@@ -593,6 +650,8 @@ type ProbeStatus struct {
 	Type   string `json:"type"`
 	State  string `json:"state"`
 	Reason string `json:"reason"`
+	// Tag: a probe of an automatic-tag condition (not part of detection).
+	Tag bool `json:"tag,omitempty"`
 }
 
 // MonitorStatusReport is one monitor's schedule.
@@ -617,13 +676,14 @@ func (r *Runner) Status() (issued, expires *time.Time, packs []PackStatus) {
 	for _, ps := range r.packs {
 		st := PackStatus{PackID: ps.pack.PackID, Name: ps.pack.Name, Version: ps.pack.Version, Digest: ps.pack.Digest,
 			Detection: ps.outcome.String()}
-		for _, pr := range ps.pack.Probes {
+		for _, pr := range append(slices.Clone(ps.pack.Probes), ps.pack.TagProbes...) {
 			res, ok := ps.probes[pr.Index]
 			state := res.Outcome.String()
 			if !ok {
 				state = "pending"
 			}
-			st.Probes = append(st.Probes, ProbeStatus{Index: pr.Index, Type: pr.Type, State: state, Reason: res.Detail})
+			st.Probes = append(st.Probes, ProbeStatus{Index: pr.Index, Type: pr.Type, State: state, Reason: res.Detail,
+				Tag: pr.Index >= packbundle.TagProbeMin})
 		}
 		for _, m := range ps.pack.Monitors {
 			ms := MonitorStatusReport{MonitorID: m.MonitorID, IntervalS: m.IntervalS, TimeoutS: m.TimeoutS,

@@ -55,7 +55,37 @@ func TestReadIdentity(t *testing.T) {
 	}
 	var empty Hardware
 	readIdentity(&empty, t.TempDir())
-	if empty.SystemSerial != "" || empty.MachineID != "" {
+	if empty.SystemSerial != "" || empty.MachineID != "" || empty.ChassisType != "" || empty.Graphical != nil {
 		t.Fatalf("missing files should leave fields empty: %+v", empty)
+	}
+}
+
+func TestReadRoleFacts(t *testing.T) {
+	root := t.TempDir()
+	mk := func(rel string) string {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if err := os.WriteFile(mk("sys/class/dmi/id/chassis_type"), []byte("10\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// The distribution default is multi-user; /etc overrides it.
+	if err := os.Symlink("/lib/systemd/system/multi-user.target", mk("lib/systemd/system/default.target")); err != nil {
+		t.Fatal(err)
+	}
+	var hw Hardware
+	readIdentity(&hw, root)
+	if hw.ChassisType != "10" || hw.Graphical == nil || *hw.Graphical {
+		t.Fatalf("chassis=%q graphical=%v", hw.ChassisType, hw.Graphical)
+	}
+	if err := os.Symlink("/lib/systemd/system/graphical.target", mk("etc/systemd/system/default.target")); err != nil {
+		t.Fatal(err)
+	}
+	readIdentity(&hw, root)
+	if hw.Graphical == nil || !*hw.Graphical {
+		t.Fatal("graphical.target in /etc not seen")
 	}
 }

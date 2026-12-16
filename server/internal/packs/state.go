@@ -47,6 +47,40 @@ type DeviceState struct {
 	// ScriptResults holds the latest script monitor results keyed by
 	// MonitorKey(packID, monitorID), from what the agent reported.
 	ScriptResults map[string]ScriptResult
+
+	// Facts are what the server knows about the machine from inventory
+	// and OS update scans, for the os_name, chassis and device_role
+	// probes (tags.go).
+	Facts DeviceFacts
+}
+
+// DeviceFacts are inventory facts about a device. Empty fields are
+// unknown (no inventory yet, or an agent too old to report them).
+type DeviceFacts struct {
+	// OSName is the OS product name: the inventory platform
+	// ("Microsoft Windows Server 2022 Datacenter", "ubuntu 22.04") or,
+	// without inventory, the name an OS update scan reported.
+	OSName string
+	// ProductType is the Windows product type (registry
+	// ProductOptions\ProductType): WinNT (client), ServerNT, LanmanNT
+	// (domain controller). Reported by agents from 0.1.1 builds with
+	// automatic tags; "" otherwise.
+	ProductType string
+	// ChassisType is the SMBIOS chassis type number as text ("10"),
+	// Linux agents with automatic tags; "" otherwise.
+	ChassisType string
+	// Virtualization is the hypervisor role gopsutil reports: "guest",
+	// "host" or "".
+	Virtualization string
+	// Graphical: Linux default systemd target is graphical.target
+	// (someone works at the machine); nil unknown.
+	Graphical *bool
+	// DetectedClass is what the last OS update scan reported: "server",
+	// "workstation" or "" (Windows InstallationType; Linux graphical
+	// target, the same test as Graphical).
+	DetectedClass string
+	// SystemModel is the DMI product name ("ThinkPad T14 Gen 3").
+	SystemModel string
 }
 
 // DiskUsage is the latest reported usage of one mount.

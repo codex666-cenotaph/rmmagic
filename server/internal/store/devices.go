@@ -20,7 +20,10 @@ type Device struct {
 	Arch          string
 	AgentVersion  string
 	Status        string
+	// Tags is the effective tag set (manual and automatic); ManualTags
+	// the tags people set (docs/PACKS.md "Automatic tags").
 	Tags          []string
+	ManualTags    []string
 	UpdateChannel string
 	LastSeenAt    *time.Time
 	CreatedAt     time.Time
@@ -28,7 +31,7 @@ type Device struct {
 
 const deviceSelect = `
 	SELECT d.id, d.site_id, s.customer_id, s.name, c.name,
-	       d.hostname, d.os, d.arch, d.agent_version, d.status, d.tags, d.update_channel, d.last_seen_at, d.created_at
+	       d.hostname, d.os, d.arch, d.agent_version, d.status, d.tags, d.manual_tags, d.update_channel, d.last_seen_at, d.created_at
 	FROM devices d
 	JOIN sites s ON s.id = d.site_id
 	JOIN customers c ON c.id = s.customer_id`
@@ -36,7 +39,7 @@ const deviceSelect = `
 func scanDevice(row pgx.Row) (Device, error) {
 	var d Device
 	err := row.Scan(&d.ID, &d.SiteID, &d.CustomerID, &d.SiteName, &d.CustomerName,
-		&d.Hostname, &d.OS, &d.Arch, &d.AgentVersion, &d.Status, &d.Tags, &d.UpdateChannel, &d.LastSeenAt, &d.CreatedAt)
+		&d.Hostname, &d.OS, &d.Arch, &d.AgentVersion, &d.Status, &d.Tags, &d.ManualTags, &d.UpdateChannel, &d.LastSeenAt, &d.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -80,21 +83,23 @@ func AddDeviceCredential(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid
 	return err
 }
 
-// SetDeviceTags replaces a device's tag set. Tags are validated and
-// normalized by the caller; the store just persists them.
+// SetDeviceTags replaces a device's manual tags and recomputes its
+// effective tags (manual plus the automatic tags packs grant, see
+// RecomputeDeviceTags). Tags are validated and normalized by the caller.
 func SetDeviceTags(ctx context.Context, tx pgx.Tx, id uuid.UUID, tags []string) error {
 	if tags == nil {
 		tags = []string{}
 	}
 	tag, err := tx.Exec(ctx, `
-		UPDATE devices SET tags = $2, updated_at = now() WHERE id = $1`, id, tags)
+		UPDATE devices SET manual_tags = $2, updated_at = now() WHERE id = $1`, id, tags)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	_, err = RecomputeDeviceTags(ctx, tx, id)
+	return err
 }
 
 // TouchDevice updates liveness metadata on heartbeat/hello.

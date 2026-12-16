@@ -39,23 +39,31 @@ type manifestScript struct {
 	Body     string `json:"body"`
 }
 
+type manifestProbe struct {
+	Type    string           `json:"type"`
+	OS      []string         `json:"os"`
+	Name    string           `json:"name"`
+	Path    string           `json:"path"`
+	Key     string           `json:"key"`
+	Value   string           `json:"value"`
+	Match   string           `json:"match"`
+	Scripts []manifestScript `json:"scripts"`
+}
+
 type localManifest struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	Detection struct {
-		Match  string `json:"match"`
-		Probes []struct {
-			Type    string           `json:"type"`
-			OS      []string         `json:"os"`
-			Name    string           `json:"name"`
-			Path    string           `json:"path"`
-			Key     string           `json:"key"`
-			Value   string           `json:"value"`
-			Match   string           `json:"match"`
-			Scripts []manifestScript `json:"scripts"`
-		} `json:"probes"`
+		Match  string          `json:"match"`
+		Probes []manifestProbe `json:"probes"`
 	} `json:"detection"`
+	Tags []struct {
+		Tag       string `json:"tag"`
+		Condition *struct {
+			Probes []manifestProbe `json:"probes"`
+		} `json:"condition"`
+	} `json:"tags"`
 	Monitors []struct {
 		ID        string           `json:"id"`
 		Name      string           `json:"name"`
@@ -90,13 +98,32 @@ func PackFromManifest(raw []byte, goos string) (packbundle.Pack, map[string]Loca
 		}
 		return nil
 	}
-	for i, pr := range m.Detection.Probes {
+	conv := func(i int, pr manifestProbe) packbundle.Probe {
 		bp := packbundle.Probe{Index: i, Type: pr.Type, OS: pr.OS, Name: pr.Name, Path: pr.Path, Key: pr.Key,
 			Value: pr.Value, Match: pr.Match}
-		if pr.Type == packbundle.ProbeScript {
+		switch pr.Type {
+		case packbundle.ProbeScript:
 			bp.Script = pick(pr.Scripts)
+		case "os_name", "chassis", "device_role":
+			// Judged by the server from inventory; unknown here.
+			bp = packbundle.Probe{Index: i, Type: packbundle.ProbeBMC}
 		}
-		pk.Probes = append(pk.Probes, bp)
+		return bp
+	}
+	for i, pr := range m.Detection.Probes {
+		pk.Probes = append(pk.Probes, conv(i, pr))
+	}
+	// Agent-side probes of tag conditions, numbered as the server does
+	// (100 + tag*20 + probe).
+	for i, t := range m.Tags {
+		if t.Condition == nil {
+			continue
+		}
+		for j, pr := range t.Condition.Probes {
+			if packbundle.AgentSide(pr.Type) {
+				pk.TagProbes = append(pk.TagProbes, conv(packbundle.TagProbeMin+i*20+j, pr))
+			}
+		}
 	}
 	decl := map[string]LocalMonitor{}
 	for _, mon := range m.Monitors {

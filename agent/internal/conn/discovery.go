@@ -100,6 +100,8 @@ func (a *Agent) monitorLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			a.uploadMonitors(ctx)
+		case <-a.monitorsNow:
+			a.uploadMonitors(ctx)
 		}
 	}
 }

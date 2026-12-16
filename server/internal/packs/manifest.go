@@ -72,6 +72,10 @@ type Pack struct {
 	// on how this server version models them; Validate parses them into
 	// ReportDefs.
 	Reports []json.RawMessage `json:"reports,omitempty"`
+	// Tags are device tags the pack grants automatically (tags.go,
+	// docs/PACKS.md "Automatic tags"). Absent in packs that grant none,
+	// so their canonical JSON and digest are unchanged.
+	Tags []TagGrant `json:"tags,omitempty"`
 
 	builtin bool
 	// lenientReports: invalid report entries are dropped (ParseStored)
@@ -89,9 +93,10 @@ type Detection struct {
 	Probes []Probe `json:"probes"`
 }
 
-// Probe types. always, os, software, bmc and service are judged by the
-// server from data it has; file, registry, process and script are run by
-// the agent and reported per probe (DeviceState.Detections).
+// Probe types. always, os, software, bmc, service, os_name, chassis and
+// device_role are judged by the server from data it has; file, registry,
+// process and script are run by the agent and reported per probe
+// (DeviceState.Detections).
 const (
 	ProbeAlways   = "always"
 	ProbeOS       = "os"
@@ -102,6 +107,12 @@ const (
 	ProbeRegistry = "registry"
 	ProbeProcess  = "process"
 	ProbeScript   = "script"
+	// Server-side probes over inventory facts (tags.go). Agents never
+	// see these types: a bundle carries their result instead
+	// (AgentPacks).
+	ProbeOSName     = "os_name"     // match: RE2 on the OS product name
+	ProbeChassis    = "chassis"     // chassis: [portable|desktop|server|virtual|other]
+	ProbeDeviceRole = "device_role" // role: server|workstation
 )
 
 // Probe is one detection test; which fields apply depends on Type.
@@ -123,6 +134,11 @@ type Probe struct {
 	Match string `json:"match,omitempty"`
 	// script: exit code 0 = detected; one variant per OS.
 	Scripts []Script `json:"scripts,omitempty"`
+	// os_name uses Match (RE2, case-insensitive) on the OS product name.
+	// chassis: the device's chassis class is one of these.
+	Chassis []string `json:"chassis,omitempty"`
+	// device_role: the role DeviceRole decides is this one.
+	Role string `json:"role,omitempty"`
 }
 
 // Script is the body of a script probe or monitor for one OS.
@@ -244,8 +260,24 @@ func (p *Pack) HasScripts() bool {
 			return true
 		}
 	}
+	for _, t := range p.Tags {
+		if t.Condition == nil {
+			continue
+		}
+		for _, pr := range t.Condition.Probes {
+			if pr.Type == ProbeScript {
+				return true
+			}
+		}
+	}
 	return false
 }
+
+// NeedsApproval reports whether an imported pack must be approved by a
+// person before it is used: it runs code on devices (HasScripts) or it
+// grants tags, which change what tag-scoped assignments, schedules, OS
+// update policies and deployments target.
+func (p *Pack) NeedsApproval() bool { return p.HasScripts() || len(p.Tags) > 0 }
 
 // Digest is the SHA-256 (hex) of the pack's canonical JSON. An approval
 // is bound to it: importing a changed manifest needs a new approval.
@@ -416,6 +448,9 @@ func (p *Pack) Validate() error {
 		}
 		seen[r.ID] = true
 	}
+	if err := p.validateTags(); err != nil {
+		return err
+	}
 	return p.validateReports()
 }
 
@@ -504,7 +539,34 @@ func (pr *Probe) validate() error {
 	if tooLong {
 		return errors.New("field too long")
 	}
+	chassis, role := len(pr.Chassis) > 0, pr.Role != ""
+	if pr.Type != ProbeChassis && chassis || pr.Type != ProbeDeviceRole && role {
+		return fmt.Errorf("%s takes no chassis or role", pr.Type)
+	}
 	switch pr.Type {
+	case ProbeOSName:
+		if pr.Match == "" || has(name, path, pr.Key != "" || pr.Value != "", scripts, oses) {
+			return errors.New("os_name needs match (a regular expression) only")
+		}
+		if _, err := regexp.Compile("(?i)" + pr.Match); err != nil {
+			return fmt.Errorf("os_name match: %w", err)
+		}
+	case ProbeChassis:
+		if !chassis || has(name, path, key, scripts, oses) {
+			return errors.New("chassis needs chassis: [portable|desktop|server|virtual|other] only")
+		}
+		if len(pr.Chassis) > len(ChassisClasses) {
+			return errors.New("chassis: too many entries")
+		}
+		for _, c := range pr.Chassis {
+			if !slices.Contains(ChassisClasses, c) {
+				return fmt.Errorf("unknown chassis %q", c)
+			}
+		}
+	case ProbeDeviceRole:
+		if has(name, path, key, scripts, oses) || (pr.Role != RoleServer && pr.Role != RoleWorkstation) {
+			return errors.New("device_role needs role: server or workstation only")
+		}
 	case ProbeAlways, ProbeBMC:
 		if has(name, path, key, scripts, oses) {
 			return fmt.Errorf("%s takes no fields", pr.Type)
