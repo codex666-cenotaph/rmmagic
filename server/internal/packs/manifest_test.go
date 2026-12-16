@@ -218,3 +218,61 @@ func TestWorst(t *testing.T) {
 		}
 	}
 }
+
+// The digest must not depend on how the free-form parts (params,
+// reports) are spelled: Postgres jsonb reorders keys and rewrites
+// numbers, and a stored pack must keep the digest it was approved at.
+func TestDigestIgnoresRawJSONSpelling(t *testing.T) {
+	const a = `{"format_version":1,"id":"acme.ntp","name":"NTP","version":"1.0.0","kind":"app","parent":"os",
+		"detection":{"probes":[{"type":"service","name":"chronyd"}]},
+		"monitors":[{"id":"services","source":"builtin","builtin":"services"}],
+		"rules":[{"id":"chrony","name":"chrony","kind":"builtin","evaluator":"service_state","monitor":"services",
+		          "params":{"severity":"critical","services":["chronyd"]}}],
+		"reports":[{"name":"Inventory","id":"inv","limit":1e2}]}`
+	const b = `{"format_version":1,"id":"acme.ntp","name":"NTP","version":"1.0.0","kind":"app","parent":"os",
+		"detection":{"probes":[{"type":"service","name":"chronyd"}]},
+		"monitors":[{"id":"services","source":"builtin","builtin":"services"}],
+		"rules":[{"id":"chrony","name":"chrony","kind":"builtin","evaluator":"service_state","monitor":"services",
+		          "params":{"services":["chronyd"], "severity":"critical"}}],
+		"reports":[{"id":"inv","limit":100,"name":"Inventory"}]}`
+	pa, err := Parse([]byte(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, err := Parse([]byte(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa.Digest() != pb.Digest() {
+		t.Fatal("digest depends on key order or number spelling of raw parts")
+	}
+	c := strings.Replace(b, `"critical"`, `"warning"`, 1)
+	pc, err := Parse([]byte(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.Digest() == pb.Digest() {
+		t.Fatal("a changed param must change the digest")
+	}
+}
+
+// A built-in pack exported as an example is refused on import because of
+// the reserved prefix, and imports once it is given its own id.
+func TestBuiltinExportNeedsNewID(t *testing.T) {
+	for _, p := range Builtin().List() {
+		out, err := json.MarshalIndent(p, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Parse(out); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("%s: import of a built-in export: %v", p.ID, err)
+		}
+		if p.Kind == KindAgent || p.ID == CoreOS {
+			continue // agent kind and the OS root are reserved as such
+		}
+		renamed := strings.Replace(string(out), `"id": "`+p.ID+`"`, `"id": "acme.`+strings.TrimPrefix(p.ID, BuiltinPrefix)+`"`, 1)
+		if _, err := Parse([]byte(renamed)); err != nil {
+			t.Fatalf("%s re-identified: %v", p.ID, err)
+		}
+	}
+}

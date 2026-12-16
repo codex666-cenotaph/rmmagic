@@ -259,11 +259,14 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 		})
 
 	// --- Monitoring packs ---
-	r.read("rmm_list_packs", "List the monitoring packs (built-in and imported) with their monitors, rules and assignment counts.",
+	// Read-only: importing, updating, deleting and especially approving
+	// packs (which lets their scripts run on devices) are dashboard
+	// actions; the server refuses approval to API tokens in any case.
+	r.read("rmm_list_packs", "List the monitoring packs (built-in and imported) with their monitors, rules and assignment counts. Imported packs carry source \"imported\", has_scripts and approval (not_required, pending, approved, rejected): a pack with scripts runs only once a person approved it in the dashboard; this server cannot import, change, approve or delete packs.",
 		nil, func(ctx context.Context, a args) (json.RawMessage, error) {
 			return r.do(ctx, "GET", "/api/v1/packs", nil, nil)
 		})
-	r.read("rmm_get_pack", "Get one monitoring pack and its full manifest.",
+	r.read("rmm_get_pack", "Get one monitoring pack (built-in or imported, with its approval state) and its full manifest, script bodies included.",
 		props{"pack_id": strProp("Pack id, e.g. core.disk.")}, []string{"pack_id"},
 		func(ctx context.Context, a args) (json.RawMessage, error) {
 			id, err := a.packID("pack_id")

@@ -17,8 +17,8 @@ import (
 )
 
 // Monitoring packs and their assignments (docs/PACKS.md, "REST API").
-// Packs are read-only here; import, update, approval and deletion of
-// imported packs come with the pack import work.
+// This file holds the read side and assignments; importing, updating,
+// approving and deleting imported packs is pack_import_handlers.go.
 
 // --- pack JSON ---
 
@@ -167,12 +167,12 @@ func (s *Server) handleListPacks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"packs": out})
 }
 
-// packManifest is the pack's manifest JSON: as imported for imported
-// packs, the canonical form for built-in packs.
-func packManifest(p *packs.Pack, row *store.ImportedPack) json.RawMessage {
-	if row != nil {
-		return row.Manifest
-	}
+// packManifest is the pack's manifest JSON in its canonical form
+// (json.Marshal of the parsed pack, fields in format order), for built-in
+// and imported packs alike. Parse refuses unknown fields, so nothing of
+// an imported manifest is lost, and the stored jsonb's key order does not
+// leak into exports. It re-imports with the same digest.
+func packManifest(p *packs.Pack, _ *store.ImportedPack) json.RawMessage {
 	b, _ := json.Marshal(p)
 	return b
 }

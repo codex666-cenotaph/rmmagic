@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "hardware",
   "parent": "device",
-  "description": "Usage of each mounted volume from the agent's stats. Replaces the policy rule disk_pct.",
+  "description": "Usage of each mounted volume from the agent's stats.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [

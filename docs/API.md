@@ -536,9 +536,14 @@ merge semantics, health tree, JSON shapes) is docs/PACKS.md.
 |---|---|---|
 | GET /packs | policies.read | `{packs: [Pack]}` built-in and imported, tree order |
 | GET /packs/{pack_id} | policies.read | `{pack: Pack, manifest}` |
-| GET /packs/{pack_id}/export | policies.read | the manifest as a JSON download (`<pack_id>-<version>.json`) |
+| GET /packs/{pack_id}/export | policies.read | the manifest (canonical form) as a JSON download (`<pack_id>-<version>.json`); re-imports with the same digest |
 | GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` |
 | GET /packs/{pack_id}/reports | policies.read | `{reports: [...]}` (reserved) |
+| POST /packs[?dry_run=true] | policies.manage (tenant-wide) | body: the manifest (`application/json`, at most 1 MiB) → 201 `{pack}`; 400 with the validation message (unknown fields, `core.` prefix reserved, size); 409 if the id is already imported. Packs with scripts start `approval: pending`. `dry_run=true` validates only → 200 `{pack, warnings: []}`. Audit `pack.import` |
+| PUT /packs/{pack_id}[?dry_run=true] | policies.manage (tenant-wide) | body: the new manifest (same id) → 200 `{pack, warnings: [string]}`; a content change of a pack with scripts resets approval to `pending`; `warnings`: approval reset, rules removed, assignments whose overrides no longer validate (kept, rule held). Built-in ids 400. `dry_run=true` stores nothing. Audit `pack.update` |
+| POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide); dashboard sessions only — API tokens and the assistant get 403 | `{digest}` (the digest that was reviewed) → 200 `{pack}`; 409 when the pack changed since or has no scripts. Audit `pack.approve` with the digest |
+| POST /packs/{pack_id}/reject | idem | `{}` → 200 `{pack}` (also revokes an approval); 409 for a pack without scripts. Audit `pack.reject` |
+| DELETE /packs/{pack_id}[?force=true] | policies.manage (tenant-wide) | 204; 409 `{error, assignment_count}` while assignments exist unless `force=true` (deletes them in the same transaction). Built-in ids 400. Audit `pack.delete` |
 | GET /pack-assignments?pack_id= | policies.read | `{assignments: [Assignment]}` oldest first |
 | GET /pack-assignments/{id} | policies.read | `Assignment` |
 | POST /pack-assignments | policies.manage (tenant-wide) | `{name?, pack_id, scope_type, scope_id?, scope_tag?, enabled?, overrides?, channel_ids?}` → 201 `{id}`; 400 on an unknown pack or invalid overrides |

@@ -277,6 +277,15 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/export", Perm: auth.PermPoliciesRead, Handler: s.handleExportPack},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/knowledge", Perm: auth.PermAlertsRead, Handler: s.handlePackKnowledge},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports", Perm: auth.PermPoliciesRead, Handler: s.handlePackReports},
+		// Imported packs: import, update, delete (tenant-wide
+		// policies.manage). Approving or rejecting a pack's scripts is a
+		// person's decision: HumanOnly, API tokens refused, and it also
+		// needs tenant-wide scripts.manage (checked in the handler).
+		{Method: "POST", Pattern: "/api/v1/packs", Perm: auth.PermPoliciesManage, Handler: s.handleImportPack},
+		{Method: "PUT", Pattern: "/api/v1/packs/{pack_id}", Perm: auth.PermPoliciesManage, Handler: s.handleUpdatePack},
+		{Method: "DELETE", Pattern: "/api/v1/packs/{pack_id}", Perm: auth.PermPoliciesManage, Handler: s.handleDeletePack},
+		{Method: "POST", Pattern: "/api/v1/packs/{pack_id}/approve", Perm: auth.PermPoliciesManage, Handler: s.handleApprovePack, HumanOnly: true},
+		{Method: "POST", Pattern: "/api/v1/packs/{pack_id}/reject", Perm: auth.PermPoliciesManage, Handler: s.handleRejectPack, HumanOnly: true},
 		{Method: "GET", Pattern: "/api/v1/pack-assignments", Perm: auth.PermPoliciesRead, Handler: s.handleListPackAssignments},
 		{Method: "POST", Pattern: "/api/v1/pack-assignments", Perm: auth.PermPoliciesManage, Handler: s.handleCreatePackAssignment},
 		{Method: "GET", Pattern: "/api/v1/pack-assignments/{id}", Perm: auth.PermPoliciesRead, Handler: s.handleGetPackAssignment},

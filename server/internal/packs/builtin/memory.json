@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "hardware",
   "parent": "device",
-  "description": "Memory usage from the agent's stats. Replaces the policy rule mem_pct.",
+  "description": "Memory usage from the agent's stats.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [

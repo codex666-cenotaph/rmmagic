@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import {
@@ -21,6 +21,7 @@ import {
   SCOPE_RANK,
   useScopeNames,
 } from "../components/packs";
+import { ImportPackDialog } from "../components/PackImport";
 
 // PacksPage is Monitoring › Packs (docs/PACKS.md): the assignments that
 // enable packs per scope (the successor of policies), the pack catalogue,
@@ -90,7 +91,7 @@ export function PacksPage() {
         ))}
       </div>
       {tab === "assignments" && <AssignmentsTab canManage={canManage} />}
-      {tab === "catalogue" && <CatalogueTab />}
+      {tab === "catalogue" && <CatalogueTab canManage={canManage} />}
       {tab === "channels" && <ChannelsTab canManage={canManage} />}
     </div>
   );
@@ -244,6 +245,12 @@ export function AssignmentGroups({
                         )}
                         {showPack && a.name && <div className="muted cell-sub">{a.name}</div>}
                         {!pack && packs.length > 0 && <div className="error cell-sub">Pack no longer exists</div>}
+                        {pack?.approval === "pending" && (
+                          <div className="warn-text cell-sub">Not running: the pack's scripts await approval</div>
+                        )}
+                        {pack?.approval === "rejected" && (
+                          <div className="error cell-sub">Not running: the pack's scripts were rejected</div>
+                        )}
                       </td>
                       <td>
                         {entries.length === 0 ? (
@@ -315,22 +322,47 @@ export function SourceBadge({ pack }: { pack: api.Pack }) {
       <span className="badge">imported</span>
       {pack.approval === "pending" && <span className="badge badge-warn">{APPROVAL_LABEL.pending}</span>}
       {pack.approval === "rejected" && <span className="badge badge-crit">{APPROVAL_LABEL.rejected}</span>}
+      {pack.approval === "approved" && <span className="badge badge-ok">scripts {APPROVAL_LABEL.approved}</span>}
     </>
   );
 }
 
-function CatalogueTab() {
+function CatalogueTab({ canManage }: { canManage: boolean }) {
+  const navigate = useNavigate();
+  const [importing, setImporting] = useState(false);
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.listPacks });
   const list = packs.data?.packs ?? [];
+  const pending = list.filter((p) => p.approval === "pending").length;
   return (
     <section className="page-section">
       <SectionHeader
         title="Pack catalogue"
-        description="Built-in packs ship with the server; imported packs are added by your organization."
-        // Import pack (upload a manifest, review scripts, approve) is added
-        // here in a later step: POST /packs, /approve, /reject, DELETE.
-        actions={null}
+        description="Built-in packs ship with the server; imported packs are added by your organization. Export any pack as a manifest to share it or to start your own."
+        actions={
+          canManage && (
+            <button type="button" className="primary" onClick={() => setImporting(true)}>
+              Import pack
+            </button>
+          )
+        }
       />
+      {importing && (
+        <ImportPackDialog
+          onClose={() => setImporting(false)}
+          onDone={(p) => {
+            setImporting(false);
+            navigate(`${PACKS_BASE}/${p.id}`);
+          }}
+        />
+      )}
+      {pending > 0 && (
+        <p className="notice warn">
+          {pending === 1
+            ? "One imported pack is waiting for script approval and does nothing until it is approved."
+            : `${pending} imported packs are waiting for script approval and do nothing until they are approved.`}{" "}
+          Open the pack to review its scripts.
+        </p>
+      )}
       <ErrorText error={packs.error} />
       {packs.isLoading && <p>Loading…</p>}
       {list.length > 0 && (

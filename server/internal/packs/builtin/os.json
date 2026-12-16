@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "os",
   "parent": "device",
-  "description": "The operating system and its services. Applications (Docker, Kubernetes, ...) are placed under it. Replaces the policy rule service_down.",
+  "description": "The operating system and its services. Applications (Docker, Kubernetes, ...) are placed under it.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [

@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
-import { EmptyState, ErrorText, fmtRelative, PageHeader, SectionHeader } from "../components/ui";
+import { EmptyState, ErrorText, fmtRelative, fmtTime, PageHeader, SectionHeader } from "../components/ui";
 import { DownloadIcon } from "../components/icons";
+import { ImportPackDialog } from "../components/PackImport";
 import {
   KIND_LABEL,
   KnowledgeBox,
@@ -24,14 +25,30 @@ export function PackDetailPage() {
   const { packId = "" } = useParams<{ packId: string }>();
   const { can, hasTenantWide } = useAuth();
   const canManage = hasTenantWide("policies.manage");
-  const q = useQuery({ queryKey: ["pack", packId], queryFn: () => api.getPack(packId) });
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [updating, setUpdating] = useState(false);
+  // Once deleted, the pack's own queries must not refetch (they would 404).
+  const [deleted, setDeleted] = useState(false);
+  const q = useQuery({ queryKey: ["pack", packId], queryFn: () => api.getPack(packId), enabled: !deleted });
+  const del = useMutation({
+    mutationFn: (force: boolean) => api.deletePack(packId, force),
+    onSuccess: () => {
+      setDeleted(true);
+      qc.removeQueries({ queryKey: ["pack", packId] });
+      qc.removeQueries({ queryKey: ["rule-states", packId] });
+      void qc.invalidateQueries({ queryKey: ["packs"] });
+      void qc.invalidateQueries({ queryKey: ["pack-assignments"] });
+      navigate(`${PACKS_BASE}?tab=catalogue`);
+    },
+  });
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.listPacks });
   const assignments = useQuery({
     queryKey: ["pack-assignments", packId],
     queryFn: () => api.listPackAssignments(packId),
   });
 
-  if (q.isLoading) return <p>Loading pack…</p>;
+  if (q.isLoading || (!q.data && !q.error)) return <p>Loading pack…</p>;
   if (q.error) {
     return (
       <div>
@@ -51,10 +68,31 @@ export function PackDetailPage() {
         description={pack.description || undefined}
         actions={
           <>
-            {/* Imported packs: approve / reject / update / delete go here (later step). */}
             <a className="btn" href={api.packExportUrl(pack.id)} download>
               <DownloadIcon size={14} /> Export
             </a>
+            {canManage && pack.source === "imported" && (
+              <>
+                <button type="button" onClick={() => setUpdating(true)}>
+                  Update
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={del.isPending}
+                  onClick={() => {
+                    const n = pack.assignment_count;
+                    const msg =
+                      n > 0
+                        ? `Delete ${pack.name}? Its ${n} assignment${n === 1 ? "" : "s"} will be deleted too, and its open alerts close on the next evaluation.`
+                        : `Delete ${pack.name}? Its open alerts close on the next evaluation.`;
+                    if (confirm(msg)) del.mutate(n > 0);
+                  }}
+                >
+                  Delete
+                </button>
+              </>
+            )}
             {canManage && (
               <Link className="btn primary" to={newAssignmentUrl({ pack_id: pack.id })}>
                 Assign
@@ -63,6 +101,16 @@ export function PackDetailPage() {
           </>
         }
       />
+
+      <ErrorText error={del.error} />
+      {updating && (
+        <ImportPackDialog
+          updateOf={pack}
+          onClose={() => setUpdating(false)}
+          onDone={() => setUpdating(false)}
+        />
+      )}
+      {pack.source === "imported" && pack.has_scripts && <PackApproval pack={pack} manifest={q.data!.manifest} />}
 
       <div className="card">
         <dl className="meta-grid">
@@ -333,5 +381,145 @@ function FleetStates({ pack }: { pack: api.Pack }) {
         </div>
       )}
     </section>
+  );
+}
+
+interface ReviewScript {
+  where: string;
+  os: string;
+  language: string;
+  body: string;
+  schedule?: string;
+}
+
+/** Every script of the manifest, as the agent would receive it. */
+function manifestScripts(manifest: unknown): ReviewScript[] {
+  const out: ReviewScript[] = [];
+  const m = manifest as {
+    detection?: { probes?: api.PackProbe[] };
+    monitors?: { id?: string; name?: string; source?: string; interval_s?: number; timeout_s?: number; scripts?: api.PackScript[] }[];
+  } | null;
+  (m?.detection?.probes ?? []).forEach((p, i) => {
+    if (p.type !== "script") return;
+    for (const sc of p.scripts ?? []) out.push({ where: `Detection probe ${i + 1}`, ...sc });
+  });
+  for (const mon of m?.monitors ?? []) {
+    if (mon.source !== "script") continue;
+    for (const sc of mon.scripts ?? []) {
+      out.push({
+        where: `Monitor ${mon.name || mon.id}`,
+        schedule: `every ${mon.interval_s ?? "?"} s, timeout ${mon.timeout_s ?? "?"} s`,
+        ...sc,
+      });
+    }
+  }
+  return out;
+}
+
+const OS_NAME: Record<string, string> = { linux: "Linux", windows: "Windows", darwin: "macOS" };
+
+/**
+ * Script review and approval of an imported pack. The scripts run as root
+ * / SYSTEM on every device the pack is assigned to, so they are shown in
+ * full, and the approval is bound to the digest of exactly what is shown:
+ * if the pack changed in the meantime the server refuses it (409).
+ */
+function PackApproval({ pack, manifest }: { pack: api.Pack; manifest: unknown }) {
+  const { hasTenantWide, can } = useAuth();
+  const qc = useQueryClient();
+  const canDecide = hasTenantWide("policies.manage") && hasTenantWide("scripts.manage");
+  const [reviewed, setReviewed] = useState(false);
+  const scripts = manifestScripts(manifest);
+  const users = useQuery({
+    queryKey: ["users"],
+    queryFn: api.listUsers,
+    enabled: !!pack.approved_by && can("users.read"),
+  });
+  const decidedBy = users.data?.users.find((u) => u.id === pack.approved_by)?.email;
+  const done = () => {
+    setReviewed(false);
+    void qc.invalidateQueries({ queryKey: ["pack", pack.id] });
+    void qc.invalidateQueries({ queryKey: ["packs"] });
+  };
+  const approve = useMutation({ mutationFn: () => api.approvePack(pack.id, pack.digest), onSuccess: done });
+  const reject = useMutation({ mutationFn: () => api.rejectPack(pack.id), onSuccess: done });
+  const busy = approve.isPending || reject.isPending;
+
+  const state =
+    pack.approval === "approved" ? (
+      <span className="badge badge-ok">approved</span>
+    ) : pack.approval === "rejected" ? (
+      <span className="badge badge-crit">rejected</span>
+    ) : (
+      <span className="badge badge-warn">approval pending</span>
+    );
+
+  return (
+    <div className={`card pack-approval pack-approval-${pack.approval}`}>
+      <div className="card-header">
+        <strong>Script approval</strong>
+        {state}
+        {pack.approved_at && (
+          <span className="muted">
+            {pack.approval === "approved" ? "approved" : "decided"} {fmtTime(pack.approved_at)}
+            {decidedBy ? ` by ${decidedBy}` : ""}
+          </span>
+        )}
+      </div>
+      <p className="card-desc">
+        {pack.approval === "approved"
+          ? "These scripts are approved at this exact version. Any change to the pack needs a new approval."
+          : pack.approval === "rejected"
+            ? "The scripts were rejected: the pack does nothing on any device. Approve them to turn it on, or delete the pack."
+            : "This pack runs the scripts below on devices, as root or SYSTEM. Until a person approves them, the pack does nothing — not even its rules without scripts."}
+      </p>
+      <div className="pack-approval-scripts">
+        {scripts.map((sc, i) => (
+          <div key={i} className="pack-approval-script">
+            <div className="pack-approval-script-head">
+              <strong>{sc.where}</strong>
+              <span className="badge">{OS_NAME[sc.os] ?? sc.os}</span>
+              <span className="badge">{sc.language}</span>
+              {sc.schedule && <span className="muted">{sc.schedule}</span>}
+            </div>
+            <pre className="details script-body">{sc.body}</pre>
+          </div>
+        ))}
+      </div>
+      <p className="muted pack-approval-digest">
+        Digest <span className="mono">{pack.digest}</span>
+      </p>
+      <ErrorText error={approve.error || reject.error} />
+      {canDecide ? (
+        <div className="row-actions pack-approval-actions">
+          {pack.approval !== "approved" && (
+            <>
+              <label className="checkbox-inline">
+                <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
+                I have reviewed {scripts.length === 1 ? "this script" : `all ${scripts.length} scripts`}
+              </label>
+              <button type="button" className="primary" disabled={!reviewed || busy} onClick={() => approve.mutate()}>
+                Approve scripts
+              </button>
+            </>
+          )}
+          {pack.approval !== "rejected" && (
+            <button
+              type="button"
+              className="danger"
+              disabled={busy}
+              onClick={() => {
+                if (pack.approval !== "approved" || confirm(`Revoke the approval of ${pack.name}? The pack stops running on every device.`))
+                  reject.mutate();
+              }}
+            >
+              {pack.approval === "approved" ? "Revoke approval" : "Reject"}
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="muted">Approving needs policies.manage and scripts.manage for the whole organization.</p>
+      )}
+    </div>
   );
 }

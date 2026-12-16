@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -50,7 +52,10 @@ func TestPolicyToolsRemoved(t *testing.T) {
 	if err := s.Serve(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, gone := range []string{"rmm_list_policies", "rmm_get_effective_policy"} {
+	// Packs are read-only over MCP: no import, update, delete, approve or
+	// reject tools.
+	for _, gone := range []string{"rmm_list_policies", "rmm_get_effective_policy",
+		"rmm_import_pack", "rmm_update_pack", "rmm_delete_pack", "rmm_approve_pack", "rmm_reject_pack"} {
 		if strings.Contains(out.String(), `"`+gone+`"`) {
 			t.Errorf("%s should be gone", gone)
 		}
@@ -274,5 +279,17 @@ func TestDispatchScriptRequiresAIClearance(t *testing.T) {
 				t.Errorf("expected clearance error, got %s", out.String())
 			}
 		})
+	}
+}
+
+// No MCP tool writes to /api/v1/packs (import, update, delete, approve,
+// reject): over MCP, packs are read-only.
+func TestNoPackWritesOverMCP(t *testing.T) {
+	src, err := os.ReadFile("tools.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`"(POST|PUT|PATCH|DELETE)",\s*"/api/v1/packs`).Find(src); m != nil {
+		t.Fatalf("MCP tool writes to packs: %s", m)
 	}
 }

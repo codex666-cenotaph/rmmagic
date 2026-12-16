@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "app",
   "parent": "os",
-  "description": "The Docker daemon and its containers, on hosts where agent discovery found Docker. Replaces the policy rule docker.",
+  "description": "The Docker daemon and its containers, on hosts where agent discovery found Docker.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "software", "name": "docker"}]},
   "monitors": [

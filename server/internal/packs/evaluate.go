@@ -376,8 +376,13 @@ func formatValue(spec *ValueSpec, v Scalar) string {
 	return strconv.FormatFloat(v.Num, 'f', -1, 64)
 }
 
+// unitSuffix is the unit after a formatted value: none for durations
+// (formatValue already writes "1h2m0s"), "%" attached, others spaced.
 func unitSuffix(spec *ValueSpec) string {
-	if spec.Unit == "" || spec.Format == "duration" || spec.Unit == "%" {
+	if spec.Format == "duration" {
+		return ""
+	}
+	if spec.Unit == "" || spec.Unit == "%" {
 		return spec.Unit
 	}
 	return " " + spec.Unit

@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "agent",
   "parent": "device",
-  "description": "Connectivity of the rmmagic agent. Replaces the policy rule offline.",
+  "description": "Connectivity of the rmmagic agent.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [

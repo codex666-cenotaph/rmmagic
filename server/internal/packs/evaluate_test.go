@@ -358,3 +358,16 @@ func TestCompare(t *testing.T) {
 		}
 	}
 }
+
+// A duration value carries its unit in the formatted text ("1h2m0s"):
+// the unit is not appended again (it read "Device offline: 0ss").
+func TestDurationHasNoUnitSuffix(t *testing.T) {
+	spec := &ValueSpec{Name: "offline_s", Type: ValueNumber, Unit: "s", Format: "duration"}
+	if got := formatValue(spec, Num(3720)) + unitSuffix(spec); got != "1h2m0s" {
+		t.Fatalf("got %q", got)
+	}
+	pct := &ValueSpec{Name: "usage_pct", Type: ValueNumber, Unit: "%"}
+	if got := formatValue(pct, Num(85)) + unitSuffix(pct); got != "85%" {
+		t.Fatalf("got %q", got)
+	}
+}

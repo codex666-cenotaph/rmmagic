@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "app",
   "parent": "os",
-  "description": "The kubelet of the host and, on control-plane hosts, cluster nodes and failing pods. Applies where agent discovery found Kubernetes. Replaces the policy rule kubernetes.",
+  "description": "The kubelet of the host and, on control-plane hosts, cluster nodes and failing pods. Applies where agent discovery found Kubernetes.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "software", "name": "kubernetes"}]},
   "monitors": [

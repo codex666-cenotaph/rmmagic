@@ -75,7 +75,9 @@ Device (hostname)                          worst of its children
 ## Built-in packs
 
 Embedded in the server (`go:embed`), ids reserved under `core.`. Each
-replaces one policy rule type; the right column is that rule type.
+replaces one policy rule type; the right column is that rule type (kept
+here for the migration only; the packs' user-facing descriptions do not
+mention policies).
 
 | Pack | Rule | Kind | Detection | Monitor | Defaults | Replaces |
 |---|---|---|---|---|---|---|
@@ -193,8 +195,22 @@ evaluate it.
 | `rules` | 1–100, unique `id` (same syntax). See [Rules](#rules). |
 | `reports` | Optional, at most 50 objects with at least `id` (local id syntax) and `name`. Stored and exported verbatim; not interpreted. |
 
-A pack's **digest** (`Pack.Digest()`) is the SHA-256 of its canonical JSON
-(`json.Marshal` of the parsed pack). Approvals bind to it.
+A pack's **digest** (`Pack.Digest()`) is the SHA-256 of its canonical JSON:
+`json.Marshal` of the parsed pack, normalized once more through a generic
+value (object keys sorted, numbers in float64 form). The normalization
+makes the digest independent of how the free-form parts (`params`,
+`reports`, kept as raw JSON) are spelled — Postgres `jsonb` reorders their
+keys and rewrites numbers (`1e2` → `100`), and a stored pack must keep the
+digest it was approved at. Approvals bind to it.
+
+**Export format.** `GET /packs/{id}/export` (and the `manifest` of
+`GET /packs/{id}`) is the canonical form, `json.Marshal` of the parsed pack
+in format field order, indented, for built-in and imported packs alike.
+Since `Parse` refuses unknown fields nothing of an imported manifest is
+lost; an export re-imports with the same digest. A built-in pack's export
+is refused on import (`core.` is reserved) until it gets an id of your
+own, e.g. `acme.disk` (the agent kind and `core.os`'s `parent: device` stay
+reserved too).
 
 A pack **has scripts** (`Pack.HasScripts()`) when it contains a `script`
 monitor or a `script` probe. Imported packs with scripts need approval (see
@@ -311,7 +327,7 @@ the pack), optional `enabled` (default `true`), `knowledge` (markdown, ≤
 | `warning`, `critical` | Number or string matching the value's type; at least one. When both are numbers: for `>=`/`>` warning ≤ critical, for `<=`/`<` warning ≥ critical. |
 | `min`, `max` | Optional inclusive bounds for numeric thresholds (also enforced on overrides). |
 | `params` | Only `{"instances": ["exact name", ...]}` (≤ 100; empty = all), only on monitors with instances. Exact names, not globs (mount `C:\` is not a valid glob). |
-| `message` | Optional alert text (≤ 500) with placeholders `{hostname}` `{rule}` (rule name) `{instance}` `{value}` `{threshold}` `{unit}` `{severity}`. Default: `{rule} on {hostname} is {value}{unit} ({severity} threshold {threshold}{unit})`, with ` {instance}` after `{rule}` for instances. Values are formatted per the value spec (`decimals`, `duration` → `1h2m0s`). |
+| `message` | Optional alert text (≤ 500) with placeholders `{hostname}` `{rule}` (rule name) `{instance}` `{value}` `{threshold}` `{unit}` `{severity}`. Default: `{rule} on {hostname} is {value}{unit} ({severity} threshold {threshold}{unit})`, with ` {instance}` after `{rule}` for instances. Values are formatted per the value spec (`decimals`, `duration` → `1h2m0s`; `{unit}` is empty for durations, whose text carries the unit). |
 
 State: **critical** when `value <op> critical` holds, else **warning** when
 `value <op> warning` holds, else **healthy**. A level that is not set never
@@ -881,11 +897,11 @@ of the list (and logged by the worker).
 | GET /packs/{pack_id} | policies.read | `{pack: Pack, manifest}` — `manifest` is the full manifest JSON (script bodies included, so reviewers see what they approve) |
 | GET /packs/{pack_id}/export | policies.read | the manifest as `application/json` with `Content-Disposition: attachment; filename="<pack_id>-<version>.json"` (built-in packs too) |
 | GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` (note: `version` here, `pack_version` in the alert knowledge endpoint) |
-| POST /packs | policies.manage (tenant-wide) | body: manifest JSON → 201 `{pack: Pack}`. 400 on validation errors (message from `packs.Parse`), 409 if the id exists. `approval` = `not_required` without scripts, else `pending`. Audit `pack.import`. |
-| PUT /packs/{pack_id} | policies.manage (tenant-wide) | body: new manifest (same `id`, else 400) → 200 `{pack, warnings: [string]}`. A changed digest of a pack with scripts resets approval to `pending`. `warnings` lists assignments whose overrides no longer validate (`packs.ValidateOverrides`); they are kept and held (rule unknown). Built-in ids → 400. Audit `pack.update`. |
-| POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise) → 200 `{pack}`. Audit `pack.approve` with the digest. |
-| POST /packs/{pack_id}/reject | idem | `{}` → 200 `{pack}`. Audit `pack.reject`. |
-| DELETE /packs/{pack_id} | policies.manage (tenant-wide) | 204. 409 `{error, assignment_count}` while assignments exist unless `?force=true`, which deletes them too. Open alerts of the pack close as "rule removed" on the next pass. Built-in → 400. Audit `pack.delete`. |
+| POST /packs | policies.manage (tenant-wide) | body: manifest JSON (`application/json`, else 415; at most 1 MiB, the body is read up to that limit, not the 64 KiB of other requests) → 201 `{pack: Pack}`. 400 on validation errors (message from `packs.Parse`; also `\u0000`, which `jsonb` cannot store), 409 if the id exists. `approval` = `not_required` without scripts, else `pending`. `?dry_run=true` validates and answers 200 `{pack, warnings: []}` without storing. The manifest is stored as sent (`jsonb`). Audit `pack.import` (pack id, version, digest, has_scripts, approval). |
+| PUT /packs/{pack_id} | policies.manage (tenant-wide) | body: new manifest (same `id`, else 400) → 200 `{pack, warnings: [string]}`; 404 for an id that is not imported. Approval follows `store.NextApproval`: no scripts → `not_required`; same digest → the decision stays (approved or rejected); any other change of a pack with scripts → `pending`, and `approved_digest/by/at` are cleared. `warnings`: the approval reset (when it was approved), rules that disappear (their open alerts close on the next pass), and per rule each assignment whose override no longer validates (`packs.ValidateOverrides`; kept and held, rule unknown). `?dry_run=true` answers the same without storing, so the dashboard shows the warnings before saving. Built-in ids → 400. Audit `pack.update` (from/to version and digest, approval, warning count). |
+| POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`; the handler also refuses API tokens and assistant calls with 403) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise; the update is conditional on the digest, so a concurrent change cannot slip through) → 200 `{pack}`. 409 for a pack without scripts, 400 for built-in ids, 404 for unknown ones. Audit `pack.approve` with the digest. |
+| POST /packs/{pack_id}/reject | idem | `{}` (or no body) → 200 `{pack}`; also revokes an approval. 409 for a pack without scripts. `approved_by`/`approved_at` then name who rejected and when. Audit `pack.reject` (with the previous state). |
+| DELETE /packs/{pack_id} | policies.manage (tenant-wide) | 204. 409 `{error, assignment_count}` while assignments exist unless `?force=true`, which deletes them in the same transaction. Open alerts of the pack close as "rule removed" on the next pass. Built-in → 400. Audit `pack.delete` (with the number of assignments deleted). |
 | GET /packs/{pack_id}/reports | policies.read | `{reports: [<definition as in the manifest>]}` — reserved, read-only; no run endpoint yet |
 
 ### Assignments (replace `/policies`)
@@ -955,7 +971,9 @@ Assistant (`server/internal/api/assistant.go`):
   tenant-authored, so treat it as data (it must not grant permissions).
 - Writes: `create_pack_assignment` / `update_pack_assignment` (thresholds,
   enabled, scope) with the same "confirm target and values first" rule as
-  schedules. No import, approve or delete tools (approval is HumanOnly).
+  schedules. No import, approve or delete tools (approval is HumanOnly:
+  the routes are not in the assistant's internal mux, and the handler
+  refuses assistant calls in any case — tested).
 
 Implemented as specified; `update_pack_assignment` reads the current
 assignment through `list_pack_assignments`.
@@ -967,10 +985,19 @@ MCP (`mcp/internal/tools`): `rmm_list_packs`, `rmm_get_pack`,
 `rmm_get_effective_packs` (replaces `rmm_get_effective_policy`),
 `rmm_get_device_health`, `rmm_get_alert_knowledge`. Remove
 `rmm_list_policies`. (Done; pack ids are validated client-side so they
-cannot change the request path.)
+cannot change the request path.) Imported packs are read-only over MCP:
+the list and get tools show them with `source`, `has_scripts`, `approval`
+and the full manifest; there is no tool that writes to `/packs`
+(`TestNoPackWritesOverMCP`), and the approve/reject endpoints refuse API
+tokens, which is what MCP uses.
 
-Dashboard: Policies page → "Monitoring" with Packs (catalogue, detail with
-rules/knowledge, import/export, approval with script review) and
+Dashboard: Policies page → "Monitoring" with Packs (catalogue with
+"Import pack" — file upload or paste, checked with a dry run so the
+server's validation errors and update warnings show before saving; pack
+detail with rules/knowledge, export, update, delete with confirmation and
+the script approval card, which shows every script in full with its OS,
+language and schedule plus the digest, and approves exactly that digest
+after a "reviewed" checkbox) and
 Assignments (per pack, override editor driven by the pack's rules: thresholds
 for threshold rules, params form per evaluator); device detail gets a Health
 tree; alert detail shows knowledge.

@@ -34,16 +34,16 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
     enabled: canPolicies,
   });
   const packs = useQuery({ queryKey: ["packs"], queryFn: api.listPacks, enabled: canPolicies });
+  // Names of the assignments rules run under when nobody overrides them.
+  const assignments = useQuery({
+    queryKey: ["pack-assignments"],
+    queryFn: () => api.listPackAssignments(),
+    enabled: canPolicies,
+  });
 
   if (health.isLoading) return <p>Loading health…</p>;
   if (health.error) return <ErrorText error={health.error} />;
   const h = health.data!;
-
-  // Rule names: from the device's effective packs, else readable ids.
-  const ruleNames = new Map<string, string>();
-  for (const p of packs.data?.packs ?? []) for (const r of p.rules) ruleNames.set(`${p.id}/${r.id}`, r.name);
-  for (const p of effective.data?.packs ?? []) for (const r of p.rules) ruleNames.set(`${p.pack_id}/${r.rule_id}`, r.name);
-  const ruleName = (packId: string, ruleId: string) => ruleNames.get(`${packId}/${ruleId}`) ?? humanizeId(ruleId);
 
   const packNodes = h.tree?.children ?? [];
   const checks = h.checks ?? [];
@@ -71,7 +71,7 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
         ) : (
           <ul className="health-tree" role="tree" aria-label={`Health of ${device.hostname}`}>
             {packNodes.map((n) => (
-              <TreeNode key={n.id} node={n} depth={0} ruleName={ruleName} device={device} />
+              <TreeNode key={n.id} node={n} depth={0} device={device} />
             ))}
           </ul>
         )}
@@ -111,7 +111,13 @@ export function DeviceHealthTab({ device }: { device: api.Device }) {
       </div>
 
       {canPolicies && (
-        <AppliedPacks effective={effective.data?.packs} packs={packs.data?.packs ?? []} error={effective.error} loading={effective.isLoading} />
+        <AppliedPacks
+          effective={effective.data?.packs}
+          packs={packs.data?.packs ?? []}
+          assignments={assignments.data?.assignments ?? []}
+          error={effective.error}
+          loading={effective.isLoading}
+        />
       )}
     </div>
   );
@@ -122,12 +128,10 @@ const hasProblem = (n: api.HealthNode) => n.state !== "healthy";
 function TreeNode({
   node,
   depth,
-  ruleName,
   device,
 }: {
   node: api.HealthNode;
   depth: number;
-  ruleName: (packId: string, ruleId: string) => string;
   device: api.Device;
 }) {
   const children = node.children ?? [];
@@ -185,7 +189,8 @@ function TreeNode({
                 <RuleLine
                   key={`${r.rule_id}:${r.instance ?? ""}`}
                   result={r}
-                  name={ruleName(r.pack_id, r.rule_id)}
+                  // Every rule result carries its rule's name (PACKS.md "Health tree").
+                  name={r.rule_name || humanizeId(r.rule_id)}
                   showState={rules.length > 1}
                   // Knowledge on every pack-level rule; on instances only where something is wrong.
                   knowledge={!isInstance || r.state !== "healthy"}
@@ -198,10 +203,10 @@ function TreeNode({
       {(subPacks.length > 0 || (open && instances.length > 0)) && (
         <ul className="ht-children" role="group">
           {subPacks.map((c) => (
-            <TreeNode key={c.id} node={c} depth={depth + 1} ruleName={ruleName} device={device} />
+            <TreeNode key={c.id} node={c} depth={depth + 1} device={device} />
           ))}
           {open &&
-            instances.map((c) => <TreeNode key={c.id} node={c} depth={depth + 1} ruleName={ruleName} device={device} />)}
+            instances.map((c) => <TreeNode key={c.id} node={c} depth={depth + 1} device={device} />)}
         </ul>
       )}
     </li>
@@ -239,15 +244,18 @@ function RuleLine({
 function AppliedPacks({
   effective,
   packs,
+  assignments,
   error,
   loading,
 }: {
   effective: api.EffectivePack[] | undefined;
   packs: api.Pack[];
+  assignments: api.PackAssignment[];
   error: unknown;
   loading: boolean;
 }) {
   const packById = new Map(packs.map((p) => [p.id, p]));
+  const assignmentName = new Map(assignments.map((a) => [a.id, a.name || a.pack_name]));
   const list = effective ?? [];
   return (
     <div className="card table-card">
@@ -305,16 +313,19 @@ function AppliedPacks({
                             <strong>{r.name}</strong>
                             {setting && <span className="muted"> — {setting}</span>}
                             <div className="muted cell-sub">
-                              {r.assignment_id ? (
+                              {r.assignment_name ? (
                                 <>
                                   from{" "}
-                                  <Link to={`/packs/assignments/${r.assignment_id}`}>
-                                    {r.assignment_name || "assignment"}
-                                  </Link>
+                                  <Link to={`/packs/assignments/${r.assignment_id}`}>{r.assignment_name}</Link>
                                   {r.scope_type ? ` (${SCOPE_LABEL[r.scope_type].toLowerCase()} scope)` : ""}
                                 </>
                               ) : (
-                                "pack default"
+                                <>
+                                  pack defaults, assigned by{" "}
+                                  <Link to={`/packs/assignments/${r.assignment_id}`}>
+                                    {assignmentName.get(r.assignment_id) || "an assignment"}
+                                  </Link>
+                                </>
                               )}
                             </div>
                             {r.error && <div className="error cell-sub">Held: {r.error}</div>}

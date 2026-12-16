@@ -1108,6 +1108,52 @@ export const getPack = (packId: string) =>
 /** Download URL of a pack's manifest (Content-Disposition: attachment). */
 export const packExportUrl = (packId: string) => `${BASE}/packs/${encodeURIComponent(packId)}/export`;
 
+/** The result of an import or update: the pack as stored (or, for a dry
+ * run, as it would be) and what the change does to existing configuration. */
+export interface PackWriteResult {
+  pack: Pack;
+  /** Update and dry runs only: approval resets, removed rules, assignments
+   * whose overrides no longer validate (kept, rule held). */
+  warnings?: string[];
+}
+
+// Manifests are sent as the text the user gave (file or paste), not
+// re-serialized: the server validates exactly that document.
+async function sendManifest<T>(method: string, path: string, manifest: string): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: manifest,
+  });
+  if (!res.ok) throw await apiErrorFrom(res);
+  return (await res.json()) as T;
+}
+
+/** Import a new pack (policies.manage tenant-wide). dryRun validates only. */
+export const importPack = (manifest: string, dryRun = false) =>
+  sendManifest<PackWriteResult>("POST", `/packs${dryRun ? "?dry_run=true" : ""}`, manifest);
+
+/** Replace an imported pack's manifest (same id). dryRun validates only and returns the warnings. */
+export const updatePack = (packId: string, manifest: string, dryRun = false) =>
+  sendManifest<PackWriteResult>(
+    "PUT",
+    `/packs/${encodeURIComponent(packId)}${dryRun ? "?dry_run=true" : ""}`,
+    manifest,
+  );
+
+/** Approve the pack's scripts at the digest that was reviewed (dashboard sessions only). */
+export const approvePack = (packId: string, digest: string) =>
+  request<{ pack: Pack }>("POST", `/packs/${encodeURIComponent(packId)}/approve`, { digest });
+
+/** Reject a pack's scripts, or revoke an approval. */
+export const rejectPack = (packId: string) =>
+  request<{ pack: Pack }>("POST", `/packs/${encodeURIComponent(packId)}/reject`, {});
+
+/** Delete an imported pack; force also deletes its assignments (409 otherwise). */
+export const deletePack = (packId: string, force = false) =>
+  request<void>("DELETE", `/packs/${encodeURIComponent(packId)}${force ? "?force=true" : ""}`);
+
 export interface PackKnowledge {
   pack_id: string;
   pack_name: string;
@@ -1257,7 +1303,8 @@ export interface EffectivePackRule {
   kind: "threshold" | "builtin";
   thresholds: { warning?: ThresholdValue | null; critical?: ThresholdValue | null } | null;
   params: Record<string, unknown> | null;
-  assignment_id: string | null;
+  /** The winning override's assignment, or the pack's nearest assignment. */
+  assignment_id: string;
   assignment_name: string | null;
   scope_type: AssignmentScopeType | null;
   /** Set when an override no longer validates: the rule is held (unknown). */
@@ -1267,7 +1314,7 @@ export interface EffectivePackRule {
 export interface EffectivePack {
   pack_id: string;
   pack_name: string;
-  assignment_id: string | null;
+  assignment_id: string;
   /** From the last stored tree; null when the device was not evaluated yet. */
   detection: Detection | null;
   rules: EffectivePackRule[];
@@ -1281,6 +1328,8 @@ export const getEffectivePacks = (deviceId: string) =>
 export interface RuleResult {
   pack_id: string;
   rule_id: string;
+  /** The rule's display name. */
+  rule_name: string;
   instance?: string;
   state: PackState;
   message: string;
@@ -2264,6 +2313,9 @@ export interface ReportAlert {
   pack_id?: string | null;
   rule_id?: string | null;
   instance?: string;
+  /** Names from the tenant's packs; null for cloud_vip and for packs or rules that no longer exist. */
+  pack_name?: string | null;
+  rule_name?: string | null;
   severity: "warning" | "critical";
   message: string;
   status: AlertStatus;

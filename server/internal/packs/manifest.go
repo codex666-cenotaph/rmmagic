@@ -232,8 +232,19 @@ func (p *Pack) HasScripts() bool {
 
 // Digest is the SHA-256 (hex) of the pack's canonical JSON. An approval
 // is bound to it: importing a changed manifest needs a new approval.
+//
+// Canonical JSON is json.Marshal of the parsed pack, normalized once more
+// through a generic value: object keys sorted and numbers in Go's float64
+// form. The normalization matters for the free-form parts (rule params,
+// reports), which are kept as raw JSON: Postgres jsonb reorders their
+// keys and rewrites numbers (1e2 -> 100), and the digest of a stored pack
+// must equal the digest it was approved at.
 func (p *Pack) Digest() string {
 	b, _ := json.Marshal(p)
+	var v any
+	if json.Unmarshal(b, &v) == nil {
+		b, _ = json.Marshal(v)
+	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -308,6 +319,9 @@ func decode(data []byte) (*Pack, error) {
 	}
 	return &p, nil
 }
+
+// MaxManifestBytes is the largest manifest Parse accepts (1 MiB).
+const MaxManifestBytes = maxManifestBytes
 
 const (
 	maxManifestBytes = 1 << 20

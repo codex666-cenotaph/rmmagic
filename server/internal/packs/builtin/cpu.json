@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "hardware",
   "parent": "device",
-  "description": "Processor load from the agent's stats. Replaces the policy rule cpu_pct.",
+  "description": "Processor load from the agent's stats.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "always"}]},
   "monitors": [

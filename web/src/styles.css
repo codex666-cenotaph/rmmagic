@@ -8416,3 +8416,84 @@ button.ht-toggle:hover:not(:disabled) {
 .knowledge-box .md ul {
   list-style: disc;
 }
+
+/* Pack import and script approval */
+.pack-import,
+.pack-import-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.pack-import > p,
+.pack-import-preview > p {
+  margin: 0;
+}
+.pack-import-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pack-import-text {
+  display: grid;
+  gap: 6px;
+}
+.pack-import-text textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 200px;
+}
+.pack-import-preview .meta-grid {
+  margin: 0;
+}
+.pack-import-preview .rule-list {
+  margin: 0;
+}
+.pack-import-warnings ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.pack-import-warnings li + li {
+  margin-top: 4px;
+}
+.pack-approval {
+  margin-bottom: 14px;
+}
+.pack-approval-pending {
+  border-color: var(--warn-fg);
+}
+.pack-approval .card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pack-approval-scripts {
+  display: grid;
+  gap: 12px;
+  margin: 10px 0;
+}
+.pack-approval-script-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.pack-approval .script-body {
+  max-height: 320px;
+  overflow: auto;
+  word-break: normal;
+  white-space: pre;
+  margin-top: 6px;
+}
+.pack-approval-digest {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin: 0 0 10px;
+}
+.pack-approval-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}

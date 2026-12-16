@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "kind": "hardware",
   "parent": "device",
-  "description": "Out-of-band hardware health from the server's BMC (HPE iLO via Redfish), polled by an rmmcollector. Applies to devices with a linked BMC target. Replaces the policy rule hardware.",
+  "description": "Out-of-band hardware health from the server's BMC (HPE iLO via Redfish), polled by an rmmcollector. Applies to devices with a linked BMC target.",
   "vendor": "rmmagic",
   "detection": {"probes": [{"type": "bmc"}]},
   "monitors": [
