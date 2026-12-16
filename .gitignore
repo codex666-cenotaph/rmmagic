@@ -27,6 +27,8 @@ deploy/acme-dns/config.cfg
 deploy/tls/*
 !deploy/tls/README.md
 deploy/.deployed-version
+# Database backups (deploy/db-backup.sh).
+deploy/backups/
 
 # Written by scripts/changelog.sh before the server image is built.
 server/internal/changelog/data/changes.json

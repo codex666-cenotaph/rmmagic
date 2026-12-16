@@ -8,3 +8,4 @@ proto/
 *.md
 **/*_test.go
 web/dist
+deploy/backups
