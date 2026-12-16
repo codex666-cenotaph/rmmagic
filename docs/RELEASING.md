@@ -73,10 +73,10 @@ Every pull request runs **CI / branch-name**. It fails when a branch
 doesn't follow the pattern, or when a hotfix targets the wrong branch. It
 only warns when the version in the name no longer matches `VERSION` (for
 example after a version bump), because the name is a label and the build
-number comes from `VERSION`. Branches that Claude Code cloud sessions name
-themselves (`claude/…`) pass with a notice. To get a conventional name
-from a session, name the branch in your request, e.g. "work on branch
-`feature/0.1.1/customer-reports`".
+number comes from `VERSION`. Claude Code cloud sessions are assigned a
+branch named `claude/…`; `CLAUDE.md` tells them to create and push to a
+conventional branch instead, and the check fails a pull request from a
+`claude/…` branch.
 
 ## Day to day
 

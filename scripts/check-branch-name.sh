@@ -23,8 +23,7 @@ fail()  { echo "::error::$*"; exit 1; }
 
 case "$HEAD" in
   claude/*)
-    note "$HEAD was named by a Claude Code session. Ask the session to use $([ "${BASE%%/*}" = release ] && echo hotfix || echo feature)/$VERSION/<topic> next time (CLAUDE.md)."
-    exit 0 ;;
+    fail "Branch '$HEAD' was named by a Claude Code session. Sessions must push to a <type>/<version>/<topic> branch instead (CLAUDE.md), e.g. $([ "${BASE%%/*}" = release ] && echo hotfix || echo feature)/$VERSION/<topic>. To rename this one: git branch -m <new-name>, push it and open the pull request again." ;;
   dependabot/*|renovate/*)
     exit 0 ;;
   release/*)

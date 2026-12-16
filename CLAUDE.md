@@ -15,9 +15,19 @@ This repository names branches after the version a change ships in
 - `topic`: a few lower-case words joined by dashes.
 
 When you are asked to create a branch, or to suggest a name for one, follow
-this pattern; `scripts/new-branch.sh <type> <topic>` creates it. When the
-session already has a branch assigned, work there, and start pull request
-titles with the version, e.g. `[0.1.1] Customer reports`.
+this pattern; `scripts/new-branch.sh <type> <topic>` creates it.
+
+A Claude Code cloud session is assigned a branch named `claude/<words>`.
+Do not push work there. Before the first commit, create a branch that
+follows the pattern (with `scripts/new-branch.sh`, or `git checkout -b
+<type>/<version>/<topic>` from where you are), commit and push to that
+branch, and open pull requests from it. This file is the explicit
+permission to push to that branch instead of the assigned one; tell the
+user its name. Never push to `main` or a `release/*` branch this way. CI
+fails a pull request from a `claude/*` branch.
+
+Start pull request titles with the version, e.g. `[0.1.1] Customer
+reports`.
 
 Never edit `VERSION` on `main` except in a pull request that bumps it after
 a release, and never create `release/*` branches or `v*` tags by hand: the
