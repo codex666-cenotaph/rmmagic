@@ -32,18 +32,33 @@ type Collector struct {
 	RevokedAt  *time.Time
 	// Targets is the number of BMC targets assigned to it.
 	Targets int
+	// KeyScheme is its identity key's scheme (KeySchemeHybrid, or
+	// KeySchemeClassical: must re-enroll); BoxScheme how BMC passwords
+	// are sealed to it ("hpke-xwing-sha256-aes256gcm", or the classical
+	// "x25519-sealedbox" of collectors enrolled before).
+	KeyScheme string
+	BoxScheme string
+	// TLS of its last request as the TLS front saw it, and as it
+	// reported it itself.
+	TLSProtocol, TLSCipher, TLSGroup  *string
+	TLSSeenAt                         *time.Time
+	TLSClientProtocol, TLSClientGroup *string
 }
 
 const collectorSelect = `
 	SELECT c.id, c.site_id, s.name, c.name, c.hostname, c.machine_id, c.os, c.arch, c.version,
 	       c.box_pubkey, c.status, c.last_seen_at, c.last_ip, c.created_at, c.revoked_at,
-	       (SELECT count(*) FROM bmc_targets t WHERE t.collector_id = c.id)
+	       (SELECT count(*) FROM bmc_targets t WHERE t.collector_id = c.id),
+	       c.key_scheme, c.box_scheme, c.tls_protocol, c.tls_cipher, c.tls_group, c.tls_seen_at,
+	       c.tls_client_protocol, c.tls_client_group
 	FROM collectors c JOIN sites s ON s.id = c.site_id`
 
 func scanCollector(row pgx.Row) (Collector, error) {
 	var c Collector
 	err := row.Scan(&c.ID, &c.SiteID, &c.SiteName, &c.Name, &c.Hostname, &c.MachineID, &c.OS, &c.Arch,
-		&c.Version, &c.BoxPubkey, &c.Status, &c.LastSeenAt, &c.LastIP, &c.CreatedAt, &c.RevokedAt, &c.Targets)
+		&c.Version, &c.BoxPubkey, &c.Status, &c.LastSeenAt, &c.LastIP, &c.CreatedAt, &c.RevokedAt, &c.Targets,
+		&c.KeyScheme, &c.BoxScheme, &c.TLSProtocol, &c.TLSCipher, &c.TLSGroup, &c.TLSSeenAt,
+		&c.TLSClientProtocol, &c.TLSClientGroup)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, ErrNotFound
 	}
@@ -82,6 +97,8 @@ type NewCollector struct {
 	Version   string
 	Pubkey    []byte
 	BoxPubkey []byte
+	KeyScheme string
+	BoxScheme string
 	IP        string
 }
 
@@ -89,10 +106,10 @@ func CreateCollector(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in NewC
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		INSERT INTO collectors (tenant_id, site_id, name, hostname, machine_id, os, arch, version,
-		                        pubkey, box_pubkey, last_ip)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+		                        pubkey, box_pubkey, last_ip, key_scheme, box_scheme)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
 		tenantID, in.SiteID, in.Name, in.Hostname, in.MachineID, in.OS, in.Arch, in.Version,
-		in.Pubkey, in.BoxPubkey, in.IP).Scan(&id)
+		in.Pubkey, in.BoxPubkey, in.IP, in.KeyScheme, in.BoxScheme).Scan(&id)
 	return id, err
 }
 
@@ -122,6 +139,22 @@ func TouchCollector(ctx context.Context, tx pgx.Tx, id uuid.UUID, ip, version st
 		UPDATE collectors SET last_seen_at = now(), last_ip = $2,
 		       version = CASE WHEN $3 = '' THEN version ELSE $3 END
 		WHERE id = $1`, id, ip, version)
+	return err
+}
+
+// RecordCollectorTLS stores the TLS facts of a collector's request
+// (front facts only when known, as RecordDeviceTLS).
+func RecordCollectorTLS(ctx context.Context, tx pgx.Tx, id uuid.UUID, o TLSObservation) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE collectors SET
+		    tls_protocol = COALESCE($2, tls_protocol),
+		    tls_cipher   = CASE WHEN $2::text IS NULL THEN tls_cipher ELSE $3 END,
+		    tls_group    = CASE WHEN $2::text IS NULL THEN tls_group ELSE $4 END,
+		    tls_seen_at  = CASE WHEN $2::text IS NULL THEN tls_seen_at ELSE now() END,
+		    tls_client_protocol = COALESCE($5, tls_client_protocol),
+		    tls_client_group    = CASE WHEN $5::text IS NULL THEN tls_client_group ELSE $6 END
+		WHERE id = $1`, id, nullIfEmpty(o.Protocol), nullIfEmpty(o.Cipher), nullIfEmpty(o.Group),
+		nullIfEmpty(o.ClientProtocol), nullIfEmpty(o.ClientGroup))
 	return err
 }
 

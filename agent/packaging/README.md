@@ -45,7 +45,7 @@ Certificate**; the app needs certificate *get* and key *sign* on the vault
 
 Signatures are RFC 3161-timestamped (GlobalSign's TSA by default; override
 with `CODESIGN_TSA_URL`), so they stay valid after the certificate expires.
-Signing always runs **before** the Ed25519 update signature, because it changes
+Signing always runs **before** the hybrid update signature, because it changes
 the `.exe` bytes.
 
 - **Self-built deploys:** `./deploy.sh --setup-codesign` asks for the vault,
@@ -113,18 +113,21 @@ that merges over this one, keeping signing keys out of the default build.
 
 ## Auto-update signing & release flow
 
-The agent verifies a detached **Ed25519 signature over the exact binary
-bytes** (plus sha256) against a public key embedded at build time before
-swapping. Generate the keypair once:
+The agent verifies a detached **hybrid Ed25519 + ML-DSA-65 signature over
+the exact binary bytes** (plus sha256; both halves must verify, see
+docs/CRYPTO.md) against a public key embedded at build time before
+swapping. Generate the keypair once with the repository's key tool:
 
 ```sh
-openssl genpkey -algorithm ed25519 -out update_key.pem        # private (CI secret)
-openssl pkey -in update_key.pem -pubout -outform DER | tail -c 32 | base64   # public
+cd shared
+go run ./cmd/rmmkey generate -pem > update_key.pem            # private (CI secret)
+go run ./cmd/rmmkey public < update_key.pem                   # public (base64, ~2.6 KB)
+go run ./cmd/rmmkey sign -in rmmagent -out rmmagent.sig < update_key.pem
 ```
 
 Put the private key in the `RMM_UPDATE_SIGNING_KEY` repo secret. Builds embed
 the public key via the `TRUSTED_UPDATE_KEYS` ldflag (comma-separated base64,
-set automatically by `release.yml`; `build.sh` reads it from the env). A
+set automatically by `agent-release.yml`; `build.sh` reads it from the env). A
 build with no embedded key refuses all updates (fail closed).
 
 **Server-built agents (default for `deploy.sh`):** the server image compiles

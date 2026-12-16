@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -23,7 +22,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -36,13 +35,11 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	alphaTenant := mustTenantOf(t, alpha)
 
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	priv := newTestKey(t)
+	pub := priv.Public()
 	enrolled := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
 		"token": tok["token"].(string), "hostname": "cloud-box", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)
 	deviceID := enrolled["device_id"].(string)
 
@@ -56,7 +53,7 @@ func testCloudFlow(t *testing.T, baseURL string, alpha, beta *client, siteID str
 	defer ws.Close(websocket.StatusNormalClosure, "")
 	ch := wsRead(t, ctx, ws)
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
-		DeviceId: deviceID, Signature: devicesig.SignChallenge(priv, ch.GetAuthChallenge().GetNonce())}}})
+		DeviceId: deviceID, Signature: challengeSig(t, priv, deviceID, ch.GetAuthChallenge().GetNonce())}}})
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
 		ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: "cloud-box"}}})
 	if wsRead(t, ctx, ws).GetHelloAck() == nil {

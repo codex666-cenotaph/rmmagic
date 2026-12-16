@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -25,7 +23,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	"github.com/codex666-cenotaph/rmmagic/shared/packbundle"
 )
 
@@ -71,7 +69,7 @@ func TestAutoTagsIntegration(t *testing.T) {
 	}
 	defer appStore.Close()
 	box, _ := secrets.NewBox(strings.Repeat("0badc0de", 8))
-	serverKey := gateway.CommandSigningKey(box).Public().(ed25519.PublicKey)
+	serverKey := gateway.CommandSigningKey(box).Public()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := NewServer(appStore, box, quiet, false)
 	ts := httptest.NewServer(srv.Handler())
@@ -87,7 +85,7 @@ func TestAutoTagsIntegration(t *testing.T) {
 
 	type device struct {
 		id   string
-		key  ed25519.PrivateKey
+		key  *hybridsig.PrivateKey
 		host string
 	}
 	sites := map[*client]string{}
@@ -97,21 +95,19 @@ func TestAutoTagsIntegration(t *testing.T) {
 			sites[c] = c.post(t, "/api/v1/customers/"+custID+"/sites", obj{"name": "HQ", "timezone": "UTC"}, 201)["id"].(string)
 		}
 		tok := c.post(t, "/api/v1/enrollment-tokens", obj{"site_id": sites[c]}, 201)["token"].(string)
-		pub, key, _ := ed25519.GenerateKey(nil)
+		key := newTestKey(t)
+		pub := key.Public()
 		id := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 			"token": tok, "hostname": host, "os": osName, "arch": "amd64",
-			"agent_version": "0.1.1", "pubkey": base64.StdEncoding.EncodeToString(pub),
+			"agent_version": "0.1.1", "pubkey": hybridsig.EncodePublicKeyText(pub),
 		}, 201)["device_id"].(string)
 		return device{id, key, host}
 	}
 	signed := func(d device, path string, body any) (int, []byte) {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		now := time.Now().Unix()
 		req, _ := http.NewRequest("POST", ts.URL+path, bytes.NewReader(raw))
-		req.Header.Set("X-Device-Id", d.id)
-		req.Header.Set("X-Timestamp", strconv.FormatInt(now, 10))
-		req.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(devicesig.SignRequest(d.key, now, raw)))
+		signDeviceRequest(t, req, d.id, d.key, raw)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

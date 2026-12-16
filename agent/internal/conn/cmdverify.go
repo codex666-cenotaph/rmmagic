@@ -1,14 +1,13 @@
 package conn
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/shared/cmdsig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -28,13 +27,17 @@ func (a *Agent) pinCommandKey(pub []byte) {
 	if onDisk, err := identity.Load(a.StateDir); err == nil {
 		a.ID.CommandKey = onDisk.CommandKey
 	}
-	if len(pub) != ed25519.PublicKeySize {
+	offered, err := hybridsig.ParsePublicKey(pub)
+	if err != nil {
 		if a.ID.CommandKey != "" {
-			a.Log.Error("server sent no command-signing key, but one is pinned: commands will be refused")
+			a.Log.Error("server sent no valid command-signing key, but one is pinned: commands will be refused")
+		} else {
+			a.Log.Error("server sent no valid hybrid command-signing key: commands, decommissions and pack bundles "+
+				"are refused until one is pinned", "error", err)
 		}
 		return
 	}
-	enc := base64.StdEncoding.EncodeToString(pub)
+	enc := hybridsig.EncodePublicKeyText(offered)
 	switch a.ID.CommandKey {
 	case enc:
 		return
@@ -44,16 +47,22 @@ func (a *Agent) pinCommandKey(pub []byte) {
 			a.Log.Error("cannot save the pinned command-signing key; it holds until restart", "error", err)
 			return
 		}
-		a.Log.Info("pinned the server's command-signing key")
+		a.Log.Info("pinned the server's command-signing key", "fingerprint", offered.FingerprintString())
 	default:
+		pinned := "unreadable"
+		if p, err := hybridsig.ParsePublicKeyText(a.ID.CommandKey); err == nil {
+			pinned = p.FingerprintString()
+		}
 		a.Log.Error("the server's command-signing key differs from the pinned one: commands will be refused. "+
 			"If the server's master key was replaced on purpose, remove command_key from "+identity.Path(a.StateDir)+
-			" and restart the agent", "pinned", a.ID.CommandKey, "offered", enc)
+			" and restart the agent", "pinned", pinned, "offered", offered.FingerprintString())
 	}
 }
 
-// commandKey is the pinned key, or nil when none is pinned yet.
-func (a *Agent) commandKey() ed25519.PublicKey {
+// commandKey is the pinned key, or nil when none is pinned yet or the pin
+// is unreadable. Every caller refuses to act without a key: there is no
+// unsigned path.
+func (a *Agent) commandKey() *hybridsig.PublicKey {
 	if a.ID == nil {
 		return nil
 	}
@@ -63,26 +72,30 @@ func (a *Agent) commandKey() ed25519.PublicKey {
 	if pinned == "" {
 		return nil
 	}
-	b, err := base64.StdEncoding.DecodeString(pinned)
-	if err != nil || len(b) != ed25519.PublicKeySize {
-		// A corrupt pin must not fall back to accepting unsigned frames.
-		return ed25519.PublicKey{}
+	k, err := hybridsig.ParsePublicKeyText(pinned)
+	if err != nil {
+		// A corrupt (or classical, pre-switch) pin refuses everything.
+		return nil
 	}
-	return b
+	return k
 }
 
-var errBadCommandSignature = errors.New("command not signed by the pinned server key")
+var (
+	errBadCommandSignature = errors.New("command not signed by the pinned server key")
+	errNoCommandKey        = errors.New("no hybrid command-signing key pinned: commands are refused " +
+		"(the server sends its key in HelloAck; a classical pin from an older agent must be removed from identity.json)")
+)
 
-// verifyCommand checks req's signature. Before a key is pinned (a server
-// without a signing key) commands are accepted as they always were.
+// verifyCommand checks req's signature against the pinned key. Without a
+// pinned key every command is refused.
 func (a *Agent) verifyCommand(req *rmmpb.CommandRequest) error {
 	k := a.commandKey()
 	if k == nil {
-		return nil
+		return errNoCommandKey
 	}
 	msg := cmdsig.CommandMessage(a.ID.DeviceID, req.CommandId, int32(req.Kind), req.Spec,
 		req.GetExpiresAt().AsTime().Unix(), req.TimeoutS)
-	if !cmdsig.Verify(k, msg, req.Signature) {
+	if !cmdsig.Verify(k, cmdsig.Command, msg, req.Signature) {
 		return errBadCommandSignature
 	}
 	return nil
@@ -94,13 +107,13 @@ func (a *Agent) verifyCommand(req *rmmpb.CommandRequest) error {
 func (a *Agent) verifyDecommission(d *rmmpb.Decommission) error {
 	k := a.commandKey()
 	if k == nil {
-		return nil
+		return errNoCommandKey
 	}
 	issued := d.GetIssuedAt().AsTime()
 	if age := time.Since(issued); age > cmdsig.MaxDecommissionAge || age < -time.Minute {
 		return fmt.Errorf("decommission issued at %s is outside the accepted window", issued.UTC().Format(time.RFC3339))
 	}
-	if !cmdsig.Verify(k, cmdsig.DecommissionMessage(a.ID.DeviceID, d.Uninstall, issued.Unix()), d.Signature) {
+	if !cmdsig.Verify(k, cmdsig.Decommission, cmdsig.DecommissionMessage(a.ID.DeviceID, d.Uninstall, issued.Unix()), d.Signature) {
 		return errors.New("decommission not signed by the pinned server key")
 	}
 	return nil

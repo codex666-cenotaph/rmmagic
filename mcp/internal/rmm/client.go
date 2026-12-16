@@ -7,6 +7,7 @@ package rmm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,8 +30,19 @@ func New(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http:    &http.Client{Timeout: 30 * time.Second, Transport: transport()},
 	}
+}
+
+// transport is Go's default transport, TLS 1.3 only, with the hybrid
+// post-quantum key exchange X25519MLKEM768 offered explicitly (so a
+// GODEBUG setting cannot drop it). Same policy as shared/tlsconf, which
+// this module does not import (it has no dependencies).
+func transport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.X25519, tls.CurveP256}}
+	return t
 }
 
 // --- per-request token plumbing ---

@@ -14,6 +14,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
+	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
+	"github.com/codex666-cenotaph/rmmagic/shared/cmdsig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -68,10 +71,14 @@ func TestResultSurvivesReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	outbox, _ := agentexec.NewOutbox(dir)
-	a := &Agent{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Journal: journal, Outbox: outbox}
+	serverKey := newKey(t)
+	a := &Agent{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Journal: journal, Outbox: outbox,
+		ID: &identity.Identity{DeviceID: testDevice, CommandKey: hybridsig.EncodePublicKeyText(serverKey.Public())}}
 	ctx := context.Background()
 
 	req := &rmmpb.CommandRequest{CommandId: "cmd-1", Kind: rmmpb.CommandKind_COMMAND_KIND_INVENTORY_REFRESH}
+	req.Signature, _ = cmdsig.Sign(serverKey, cmdsig.Command, cmdsig.CommandMessage(testDevice, req.CommandId,
+		int32(req.Kind), req.Spec, req.GetExpiresAt().AsTime().Unix(), req.TimeoutS))
 	a.finishCommand(ctx, &rmmpb.CommandResult{CommandId: req.CommandId, Status: rmmpb.CommandStatus_COMMAND_STATUS_SUCCEEDED,
 		Output: []byte("done")})
 	if !journal.Contains("cmd-1") || len(outbox.Pending()) != 1 {

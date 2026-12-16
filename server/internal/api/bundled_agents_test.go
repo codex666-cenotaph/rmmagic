@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -26,22 +25,17 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 func TestParseUpdateSigningKey(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	key := newTestKey(t)
+	pemStr := string(hybridsig.MarshalPrivateKeyPEM(key))
 	cases := map[string]string{
-		"pem":             pemStr,
-		"pem one-line":    strings.ReplaceAll(strings.TrimSpace(pemStr), "\n", `\n`),
-		"base64 pkcs8":    base64.StdEncoding.EncodeToString(der),
-		"base64 seed":     base64.StdEncoding.EncodeToString(priv.Seed()),
-		"base64 full key": base64.StdEncoding.EncodeToString(priv),
-		"padded":          "  " + base64.StdEncoding.EncodeToString(der) + "\n",
+		"pem":          pemStr,
+		"pem one-line": strings.ReplaceAll(strings.TrimSpace(pemStr), "\n", `\n`),
+		"base64":       base64.StdEncoding.EncodeToString(key.Bytes()),
+		"padded":       "  " + base64.StdEncoding.EncodeToString(key.Bytes()) + "\n",
 	}
 	for name, in := range cases {
 		k, err := ParseUpdateSigningKey(in)
@@ -49,7 +43,7 @@ func TestParseUpdateSigningKey(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if !k.Public().(ed25519.PublicKey).Equal(pub) {
+		if !k.Public().Equal(key.Public()) {
 			t.Errorf("%s: wrong key", name)
 		}
 	}
@@ -60,36 +54,31 @@ func TestParseUpdateSigningKey(t *testing.T) {
 	}
 }
 
-// TestParseUpdateSigningKeyOpenSSL checks keys produced the way deploy.sh
-// (base64 DER) and the release workflow (PEM) produce them, and that the
-// public key matches what openssl derives for TRUSTED_UPDATE_KEYS.
-func TestParseUpdateSigningKeyOpenSSL(t *testing.T) {
-	if _, err := exec.LookPath("openssl"); err != nil {
-		t.Skip("openssl not installed")
-	}
-	dir := t.TempDir()
-	pemPath := filepath.Join(dir, "k.pem")
-	if out, err := exec.Command("openssl", "genpkey", "-algorithm", "ed25519", "-out", pemPath).CombinedOutput(); err != nil {
-		t.Fatalf("genpkey: %v %s", err, out)
-	}
-	der, err := exec.Command("openssl", "pkey", "-in", pemPath, "-outform", "DER").Output()
+// TestClassicalUpdateKeyRefused: the Ed25519 keys RMM_UPDATE_SIGNING_KEY
+// held before (PKCS#8 PEM as the release secret, base64 DER as deploy.sh
+// generated, raw seed) are refused with a message that says what to do.
+func TestClassicalUpdateKeyRefused(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(nil)
+	der, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubDER, err := exec.Command("openssl", "pkey", "-in", pemPath, "-pubout", "-outform", "DER").Output()
-	if err != nil {
-		t.Fatal(err)
+	for name, in := range map[string]string{
+		"pkcs8 pem":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		"base64 pkcs8": base64.StdEncoding.EncodeToString(der),
+		"base64 seed":  base64.StdEncoding.EncodeToString(priv.Seed()),
+		"base64 full":  base64.StdEncoding.EncodeToString(priv),
+	} {
+		_, err := ParseUpdateSigningKey(in)
+		if err == nil || !strings.Contains(err.Error(), "rmmkey generate") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	wantPub := base64.StdEncoding.EncodeToString(pubDER[len(pubDER)-32:])
-	pemBytes, _ := os.ReadFile(pemPath)
-	for name, in := range map[string]string{"pem": string(pemBytes), "der b64": base64.StdEncoding.EncodeToString(der)} {
-		k, err := ParseUpdateSigningKey(in)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if got := base64.StdEncoding.EncodeToString(k.Public().(ed25519.PublicKey)); got != wantPub {
-			t.Fatalf("%s: public key %s, openssl says %s", name, got, wantPub)
-		}
+	// A classical public key in a bundled manifest is never trusted.
+	edPub, _, _ := ed25519.GenerateKey(nil)
+	keys, bad := TrustedUpdateKeys(base64.StdEncoding.EncodeToString(edPub) + "," + pubText(newTestKey(t)))
+	if len(keys) != 1 || bad != 1 {
+		t.Fatalf("trusted %d, bad %d", len(keys), bad)
 	}
 }
 
@@ -144,9 +133,10 @@ func TestBundledAgentsIntegration(t *testing.T) {
 	}
 	srv.Blobs = blobs
 
-	pub, key, _ := ed25519.GenerateKey(nil)
-	keyB64 := base64.StdEncoding.EncodeToString(key.Seed())
-	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	key := newTestKey(t)
+	pub := key.Public()
+	keyB64 := base64.StdEncoding.EncodeToString(key.Bytes())
+	pubB64 := hybridsig.EncodePublicKeyText(pub)
 
 	countReleases := func() int {
 		var n int
@@ -165,8 +155,7 @@ func TestBundledAgentsIntegration(t *testing.T) {
 		t.Fatalf("no key status: %+v", b)
 	}
 	// Binaries trust a different key → refuse (agents would reject updates).
-	other, _, _ := ed25519.GenerateKey(nil)
-	wrongDir, _ := writeBundle(t, "1.2.3", base64.StdEncoding.EncodeToString(other))
+	wrongDir, _ := writeBundle(t, "1.2.3", pubText(newTestKey(t)))
 	if err := srv.RegisterBundledAgents(ctx, wrongDir, keyB64, "stable"); err != nil || countReleases() != 0 {
 		t.Fatalf("untrusted key: err=%v releases=%d", err, countReleases())
 	}
@@ -215,7 +204,7 @@ func TestBundledAgentsIntegration(t *testing.T) {
 		sum := sha256.Sum256(b)
 		sig, _ := base64.StdEncoding.DecodeString(r.Signature)
 		if r.Version != "1.2.3" || r.SHA256 != hex.EncodeToString(sum[:]) || r.StorageKey == "" ||
-			!ed25519.Verify(pub, b, sig) {
+			hybridsig.Verify(pub, hybridsig.DomainAgentUpdate, b, sig) != nil {
 			t.Fatalf("bad release %+v", r)
 		}
 	}
@@ -270,8 +259,8 @@ func TestCodesignStatusIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pub, key, _ := ed25519.GenerateKey(nil)
-	keyB64 := base64.StdEncoding.EncodeToString(key.Seed())
+	key := newTestKey(t)
+	keyB64 := base64.StdEncoding.EncodeToString(key.Bytes())
 	bundle := func(version, exe string) string {
 		dir := t.TempDir()
 		b, err := os.ReadFile("../authenticode/testdata/" + exe)
@@ -281,7 +270,7 @@ func TestCodesignStatusIntegration(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "rmmagent-windows-amd64.exe"), b, 0o644)
 		_ = os.WriteFile(filepath.Join(dir, "rmmagent-linux-amd64"), []byte("linux "+version), 0o644)
 		m, _ := json.Marshal(BundledManifest{Version: version, Commit: "c0ffee",
-			TrustedKeys: base64.StdEncoding.EncodeToString(pub),
+			TrustedKeys: pubText(key),
 			Files: []BundledAgent{
 				{File: "rmmagent-windows-amd64.exe", OS: "windows", Arch: "amd64"},
 				{File: "rmmagent-linux-amd64", OS: "linux", Arch: "amd64"},

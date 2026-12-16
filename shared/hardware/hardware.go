@@ -7,7 +7,11 @@
 // stable model.
 package hardware
 
-import "time"
+import (
+	"time"
+
+	"github.com/codex666-cenotaph/rmmagic/shared/credbox"
+)
 
 // Component kinds.
 const (
@@ -117,9 +121,10 @@ type Target struct {
 	Name     string `json:"name"`
 	Address  string `json:"address"` // host or host:port, HTTPS
 	Username string `json:"username,omitempty"`
-	// PasswordBox is the password sealed to the collector's X25519 key
-	// (NaCl anonymous box), base64. Absent while TLSFingerprint is empty:
-	// credentials are never sent to an unpinned BMC.
+	// PasswordBox is the password sealed to the collector's X-Wing key
+	// (HPKE, shared/credbox, associated data PasswordAD), base64. Absent
+	// while TLSFingerprint is empty: credentials are never sent to an
+	// unpinned BMC.
 	PasswordBox    string `json:"password_box,omitempty"`
 	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 	PollIntervalS  int    `json:"poll_interval_s"`
@@ -152,19 +157,32 @@ type EnrollRequest struct {
 	OS        string `json:"os"`
 	Arch      string `json:"arch"`
 	Version   string `json:"version"`
-	Pubkey    string `json:"pubkey"`     // base64 Ed25519 (request signatures)
-	BoxPubkey string `json:"box_pubkey"` // base64 X25519 (credential sealing)
+	Pubkey    string `json:"pubkey"`     // base64 hybrid Ed25519 + ML-DSA-65 public key (request signatures)
+	BoxPubkey string `json:"box_pubkey"` // base64 X-Wing public key (credential sealing, shared/credbox)
 }
 
 // EnrollResponse answers an enrollment.
 type EnrollResponse struct {
 	CollectorID string `json:"collector_id"`
+	// TenantID is part of the associated data BMC passwords are sealed
+	// with (PasswordAD); the collector keeps it in its identity.
+	TenantID string `json:"tenant_id"`
 }
 
-// Request signing headers (Ed25519 over timestamp + body, or the
-// request path for GETs — see shared/devicesig).
+// PasswordAD is the associated data a BMC password is sealed with: it
+// binds the sealed value to its tenant, collector and target, so it
+// cannot be replayed for another target or collector.
+func PasswordAD(tenantID, collectorID, targetID string) []byte {
+	return credbox.AD("bmc-password", tenantID, collectorID, targetID)
+}
+
+// Request signing headers (hybrid signature over collector id, method,
+// request URI, timestamp and body hash — see shared/devicesig).
 const (
 	HeaderCollectorID = "X-Collector-Id"
 	HeaderTimestamp   = "X-Timestamp"
 	HeaderSignature   = "X-Signature"
+	// HeaderClientTLS: "<protocol>; <group>" as the collector's TLS stack
+	// negotiated it (informational; the server's own view wins).
+	HeaderClientTLS = "X-Client-TLS"
 )

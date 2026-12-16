@@ -111,12 +111,17 @@ Running without TLS has to be confirmed explicitly and prints a
 warning on every deploy. Local development (`make dev`,
 `docker-compose.yml`) stays on plain HTTP.
 
-nginx accepts TLS 1.3, and TLS 1.2 only with forward-secret ECDHE and
-AEAD ciphers (AES-GCM, ChaCha20-Poly1305): no RSA key exchange, CBC,
-SHA-1 or TLS 1.0/1.1. Session tickets are off. Key exchange uses OpenSSL's
-default groups, which from OpenSSL 3.5 put the hybrid post-quantum
-`X25519MLKEM768` first. If TLS ends at your own proxy, that proxy decides
-the ciphers.
+nginx accepts TLS 1.3 only. Session tickets are off. Key exchange offers
+the hybrid post-quantum group `X25519MLKEM768` first (then `X25519`,
+P-256) when the image's OpenSSL has it (3.5 or newer): the container
+asks nginx at start (`nginx -t` on a test config) and falls back to the
+classical groups, with a warning in the log, if it does not. The result,
+and what each connection negotiated, is shown under **Settings →
+Post-quantum status**. If TLS ends at your own proxy, that proxy decides,
+and the status page shows the key exchange as unknown. Agents, the
+collector and the MCP server require TLS 1.3 and offer `X25519MLKEM768`.
+docs/CRYPTO.md describes every cryptographic mechanism and its
+post-quantum status.
 
 Dashboard responses carry a Content-Security-Policy, `X-Frame-Options:
 DENY` (and `frame-ancestors 'none'`), `Referrer-Policy`,
@@ -151,16 +156,18 @@ download anything.
 
 TLS ends at nginx (or your own proxy), so on its own it can't prove to an
 agent that a command came from the rmmagic server. The server therefore
-signs every command frame (scripts, package installs, inventory refresh)
-and every decommission with an Ed25519 key derived from `RMM_MASTER_KEY`.
+signs every command frame (scripts, package installs, inventory refresh),
+every decommission and every monitoring-pack bundle with a hybrid
+Ed25519 + ML-DSA-65 key derived from `RMM_MASTER_KEY` (both halves must
+verify; docs/CRYPTO.md).
 The signature covers the device it is for, the command ID, kind, the
 script or package spec, the expiry and the timeout; a decommission is
 also valid for 10 minutes only. The agent learns the public key from the
 server when it connects and pins the first one it sees in `identity.json`
 (`command_key`). From then on it refuses anything unsigned or signed with
 another key: a refused command shows as a failed job with the reason, and
-a refused decommission is logged and ignored. Agents that have not pinned
-a key yet, and servers without a master key, keep working as before.
+a refused decommission is logged and ignored. An agent with no key pinned
+runs nothing; the gateway refuses to start without `RMM_MASTER_KEY`.
 
 `RMM_MASTER_KEY` must stay stable anyway (it also seals MFA secrets). If
 you do replace it, agents log that the server key differs and refuse

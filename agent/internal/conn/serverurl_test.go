@@ -156,12 +156,12 @@ func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, n
 
 func testIdentity(t *testing.T, serverURL string) *identity.Identity {
 	t.Helper()
-	_, priv, err := identity.GenerateKey()
+	priv, err := identity.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &identity.Identity{DeviceID: "dev-1", ServerURL: serverURL,
-		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv)}
+		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv.Bytes())}
 }
 
 func TestNewAgentServerURL(t *testing.T) {

@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/codex666-cenotaph/rmmagic/shared/tlsconf"
 )
 
 // AllowInsecureEnv is the environment variable that opts an agent into
@@ -119,6 +121,14 @@ func NewHTTPClient(timeout time.Duration, allowInsecure bool) *http.Client {
 	return &http.Client{Transport: serverTransport, Timeout: timeout, CheckRedirect: RedirectPolicy(allowInsecure)}
 }
 
-// serverTransport is the transport of NewHTTPClient's clients; nil means
-// http.DefaultTransport. Tests replace it.
-var serverTransport http.RoundTripper
+// serverTransport is the transport of NewHTTPClient's clients: Go's
+// default transport with the TLS client config of shared/tlsconf (TLS 1.3
+// only, hybrid post-quantum key exchange X25519MLKEM768 offered). Tests
+// replace it.
+var serverTransport http.RoundTripper = defaultServerTransport()
+
+func defaultServerTransport() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = tlsconf.Apply(t.TLSClientConfig)
+	return t
+}

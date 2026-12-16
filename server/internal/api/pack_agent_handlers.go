@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
-	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/packs"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
@@ -84,14 +83,14 @@ func (s *Server) handleAgentPacks(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 	if s.packSyncLimiter != nil && !s.packSyncLimiter.Allow(deviceID.String()) {
 		writeError(w, http.StatusTooManyRequests, "too many requests")
 		return
 	}
-	key := gateway.CommandSigningKey(s.Box)
+	key := s.commandSigningKey()
 	if key == nil {
 		// Without the master key nothing can be signed, and agents run
 		// no unsigned bundle.
@@ -269,7 +268,7 @@ func (s *Server) handleAgentPackResults(w http.ResponseWriter, r *http.Request) 
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 	if s.packResultsLimiter != nil && !s.packResultsLimiter.Allow(deviceID.String()) {

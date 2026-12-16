@@ -20,6 +20,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/shared/credbox"
 )
 
 type collectorJSON struct {
@@ -39,6 +40,11 @@ type collectorJSON struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
 	Targets    int        `json:"targets"`
+	// KeyScheme / BoxScheme: its identity and credential-sealing keys;
+	// MustReenroll when either is classical (refused by the server).
+	KeyScheme    string `json:"key_scheme"`
+	BoxScheme    string `json:"box_scheme"`
+	MustReenroll bool   `json:"must_reenroll"`
 }
 
 // collectorOnlineWithin: collectors fetch targets every minute.
@@ -50,7 +56,8 @@ func toCollectorJSON(c store.Collector) collectorJSON {
 		MachineID: c.MachineID, OS: c.OS, Arch: c.Arch, Version: c.Version, Status: c.Status,
 		Online:     c.Status == "active" && c.LastSeenAt != nil && time.Since(*c.LastSeenAt) < collectorOnlineWithin,
 		LastSeenAt: c.LastSeenAt, LastIP: c.LastIP, CreatedAt: c.CreatedAt, RevokedAt: c.RevokedAt,
-		Targets: c.Targets,
+		Targets: c.Targets, KeyScheme: c.KeyScheme, BoxScheme: c.BoxScheme,
+		MustReenroll: c.Status == "active" && (c.KeyScheme != store.KeySchemeHybrid || c.BoxScheme != credbox.SchemeName),
 	}
 }
 

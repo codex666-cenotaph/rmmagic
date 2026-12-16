@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -12,19 +10,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/nacl/box"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/bootstrap"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
+	"github.com/codex666-cenotaph/rmmagic/shared/credbox"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	"github.com/codex666-cenotaph/rmmagic/shared/hardware"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // TestHardwareIntegration drives out-of-band hardware monitoring end to
@@ -94,19 +91,16 @@ func TestHardwareIntegration(t *testing.T) {
 	// --- an agent device with machine identity in its inventory ---
 	enrollDevice := func(hostname, serial, machineID string) string {
 		tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)["token"].(string)
-		pub, key, _ := ed25519.GenerateKey(nil)
+		key := newTestKey(t)
+		pub := key.Public()
 		id := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 			"token": tok, "hostname": hostname, "os": "linux", "arch": "amd64",
-			"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+			"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 		}, 201)["device_id"].(string)
 		body, _ := json.Marshal(obj{"hw": obj{"hostname": hostname, "system_vendor": "HPE",
 			"system_model": "ProLiant DL380 Gen10", "system_serial": serial, "machine_id": machineID},
 			"packages": []any{}})
-		now := time.Now().Unix()
-		do("POST", "/agent/v1/inventory", body, map[string]string{
-			"X-Device-Id": id, "X-Timestamp": strconv.FormatInt(now, 10),
-			"X-Signature": base64.StdEncoding.EncodeToString(devicesig.SignRequest(key, now, body)),
-		}, 202)
+		do("POST", "/agent/v1/inventory", body, signedHeaders(t, devicesig.RoleDevice, id, key, "POST", "/agent/v1/inventory", body), 202)
 		return id
 	}
 	dl380 := enrollDevice("dl380-01", "CZJ1234ABC", "11111111111111111111111111111111")
@@ -126,26 +120,27 @@ func TestHardwareIntegration(t *testing.T) {
 	if kinds["collector"] != 1 || kinds["agent"] < 1 {
 		t.Fatalf("token kinds: %v", kinds)
 	}
-	devPub, _, _ := ed25519.GenerateKey(nil)
+	devPub := newTestKey(t).Public()
 	newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 		"token": collTok, "hostname": "sneaky", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(devPub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(devPub),
 	}, 401)
 
 	type collector struct {
 		id       string
-		key      ed25519.PrivateKey
-		boxPub   *[32]byte
-		boxPriv  *[32]byte
+		key      *hybridsig.PrivateKey
+		boxPub   []byte
+		boxPriv  []byte
 		enrolled obj
 	}
 	enrollCollector := func(token, machineID string, want int) collector {
 		t.Helper()
-		pub, key, _ := ed25519.GenerateKey(nil)
-		bp, bk, _ := box.GenerateKey(rand.Reader)
+		key := newTestKey(t)
+		pub := key.Public()
+		bk, bp, _ := credbox.GenerateKey()
 		raw, _ := json.Marshal(hardware.EnrollRequest{Token: token, Hostname: "mgmt-01", MachineID: machineID,
 			OS: "linux", Arch: "amd64", Version: "0.0.0-test",
-			Pubkey: base64.StdEncoding.EncodeToString(pub), BoxPubkey: base64.StdEncoding.EncodeToString(bp[:])})
+			Pubkey: hybridsig.EncodePublicKeyText(pub), BoxPubkey: base64.StdEncoding.EncodeToString(bp)})
 		got := do("POST", "/collector/v1/enroll", raw, nil, want)
 		c := collector{key: key, boxPub: bp, boxPriv: bk}
 		_ = json.Unmarshal(got, &c.enrolled)
@@ -165,20 +160,12 @@ func TestHardwareIntegration(t *testing.T) {
 
 	signedGet := func(c collector, path string, want int) []byte {
 		t.Helper()
-		now := time.Now().Unix()
-		return do("GET", path, nil, map[string]string{
-			hardware.HeaderCollectorID: c.id, hardware.HeaderTimestamp: strconv.FormatInt(now, 10),
-			hardware.HeaderSignature: base64.StdEncoding.EncodeToString(devicesig.SignRequest(c.key, now, []byte(path))),
-		}, want)
+		return do("GET", path, nil, signedHeaders(t, devicesig.RoleCollector, c.id, c.key, "GET", path, nil), want)
 	}
 	signedPost := func(c collector, path string, body any, want int) obj {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		now := time.Now().Unix()
-		got := do("POST", path, raw, map[string]string{
-			hardware.HeaderCollectorID: c.id, hardware.HeaderTimestamp: strconv.FormatInt(now, 10),
-			hardware.HeaderSignature: base64.StdEncoding.EncodeToString(devicesig.SignRequest(c.key, now, raw)),
-		}, want)
+		got := do("POST", path, raw, signedHeaders(t, devicesig.RoleCollector, c.id, c.key, "POST", path, raw), want)
 		out := obj{}
 		_ = json.Unmarshal(got, &out)
 		return out
@@ -195,7 +182,7 @@ func TestHardwareIntegration(t *testing.T) {
 		t.Fatalf("fresh collector has %d targets", n)
 	}
 	// A signature by another key is refused.
-	_, otherKey, _ := ed25519.GenerateKey(nil)
+	otherKey := newTestKey(t)
 	signedGet(collector{id: coll.id, key: otherKey}, "/collector/v1/targets", 401)
 
 	cl := alpha.get(t, "/api/v1/collectors", 200)["collectors"].([]any)
@@ -251,12 +238,32 @@ func TestHardwareIntegration(t *testing.T) {
 		t.Fatalf("pinned target: %+v", tl)
 	}
 	sealed, _ := base64.StdEncoding.DecodeString(tl[0].PasswordBox)
-	pw, ok := box.OpenAnonymous(nil, sealed, coll.boxPub, coll.boxPriv)
-	if !ok || string(pw) != "s3cret-iLO-pass" {
-		t.Fatalf("password box: ok=%v %q", ok, pw)
+	tenantID, _ := coll.enrolled["tenant_id"].(string)
+	if tenantID == "" {
+		t.Fatalf("enrollment response has no tenant_id: %v", coll.enrolled)
 	}
-	if _, ok := box.OpenAnonymous(nil, sealed, coll.boxPub, &[32]byte{}); ok {
+	ad := hardware.PasswordAD(tenantID, coll.id, targetID)
+	pw, err := credbox.Open(coll.boxPriv, credbox.PurposeBMCPassword, ad, sealed)
+	if err != nil || string(pw) != "s3cret-iLO-pass" {
+		t.Fatalf("password box: %v %q", err, pw)
+	}
+	otherBox, _, _ := credbox.GenerateKey()
+	if _, err := credbox.Open(otherBox, credbox.PurposeBMCPassword, ad, sealed); err == nil {
 		t.Fatal("box opened with the wrong key")
+	}
+	// Bound to tenant, collector and target: another target's (or tenant's)
+	// associated data does not open it.
+	for _, wrong := range [][]byte{
+		hardware.PasswordAD(tenantID, coll.id, "00000000-0000-0000-0000-000000000000"),
+		hardware.PasswordAD("00000000-0000-0000-0000-000000000000", coll.id, targetID),
+		hardware.PasswordAD(tenantID, "00000000-0000-0000-0000-000000000000", targetID),
+	} {
+		if _, err := credbox.Open(coll.boxPriv, credbox.PurposeBMCPassword, wrong, sealed); err == nil {
+			t.Fatal("box opened with another context's associated data")
+		}
+	}
+	if !strings.HasPrefix(string(sealed[:1]), "\x01") || len(sealed) != credbox.Overhead+len("s3cret-iLO-pass") {
+		t.Fatalf("sealed form: %d bytes", len(sealed))
 	}
 
 	// --- snapshots: matching by serial, hardware alerts ---

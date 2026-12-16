@@ -67,7 +67,8 @@ LDFLAGS="-s -w -X ${VPKG}.Version=${VERSION} -X ${VPKG}.Commit=${COMMIT}"
 
 # Embed the trusted auto-update signing public key(s) so the agent will
 # verify and apply signed releases. TRUSTED_UPDATE_KEYS is a comma-separated
-# list of base64 (std) Ed25519 public keys. When unset, the agent refuses
+# list of base64 (std) hybrid Ed25519 + ML-DSA-65 public keys (`rmmkey
+# public`, docs/CRYPTO.md). When unset, the agent refuses
 # all updates (fail closed) — intended for local/dev builds.
 UPKG="github.com/codex666-cenotaph/rmmagic/agent/internal/update"
 if [[ -n "${TRUSTED_UPDATE_KEYS:-}" ]]; then

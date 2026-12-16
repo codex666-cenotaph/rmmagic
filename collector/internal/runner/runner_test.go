@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"io"
 	"log/slog"
@@ -14,10 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/nacl/box"
-
 	"github.com/codex666-cenotaph/rmmagic/collector/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/collector/internal/redfish"
+	"github.com/codex666-cenotaph/rmmagic/shared/credbox"
 	"github.com/codex666-cenotaph/rmmagic/shared/hardware"
 )
 
@@ -62,7 +60,8 @@ func TestRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, _ := box.SealAnonymous(nil, []byte("pw-from-server"), &id.BoxPub, rand.Reader)
+	id.CollectorID, id.TenantID = "c-1", "tenant-1"
+	sealed, _ := credbox.Seal(id.BoxPub, credbox.PurposeBMCPassword, hardware.PasswordAD("tenant-1", "c-1", "t1"), []byte("pw-from-server"))
 
 	srv := &fakeServer{targets: []hardware.Target{
 		{ID: "t1", Name: "ilo-new", Address: addr, PollIntervalS: 60},

@@ -5,9 +5,10 @@ import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { CopyButton, ErrorText, PageHeader } from "../components/ui";
 import { CodesignStatus } from "../components/CodesignStatus";
+import { PQCStatus } from "../components/PQCStatus";
 import { screenConnectURL } from "../components/RemoteControl";
 
-type SettingsTab = "account" | "assistant" | "remote" | "logs" | "scripts" | "maintenance" | "codesign";
+type SettingsTab = "account" | "assistant" | "remote" | "logs" | "scripts" | "maintenance" | "codesign" | "pqc";
 
 const TAB_LABELS: Record<SettingsTab, string> = {
   account: "Account",
@@ -17,6 +18,7 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   scripts: "Scripts",
   maintenance: "Maintenance",
   codesign: "Code signing",
+  pqc: "Post-quantum status",
 };
 
 export function SettingsPage() {
@@ -27,6 +29,8 @@ export function SettingsPage() {
   const tabs: SettingsTab[] = ["account"];
   if (hasTenantWide("tenant.manage")) tabs.push("assistant", "remote", "logs", "scripts", "maintenance");
   if (can("devices.read")) tabs.push("codesign");
+  // Tenant-wide security overview (server and the whole fleet).
+  if (hasTenantWide("devices.read")) tabs.push("pqc");
 
   // The open tab lives in the URL (?tab=) so a refresh or a shared link
   // lands on the same tab.
@@ -81,6 +85,18 @@ export function SettingsPage() {
         {tab === "logs" && <LogRetentionSection />}
         {tab === "scripts" && <ScriptVersionsSection />}
         {tab === "maintenance" && <MaintenanceSections />}
+        {tab === "pqc" && (
+          <div className="settings-wide">
+            <div className="settings-section-text settings-wide-text">
+              <h2>Post-quantum status</h2>
+              <p>
+                Which cryptography protects this server and every agent and collector, measured now: hybrid
+                post-quantum, quantum-resistant symmetric, or classical. Read-only.
+              </p>
+            </div>
+            <PQCStatus />
+          </div>
+        )}
         {tab === "codesign" && (
           <SettingsSection
             title="Code signing"

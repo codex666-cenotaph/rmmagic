@@ -92,7 +92,7 @@ export function UpdatesPage() {
     <div>
       <PageHeader
         title="Agent Updates"
-        description="Releases are signed binaries agents verify (sha256 + Ed25519) before swapping. Agents built by your server are registered here automatically on deploy; roll one out to upgrade agents."
+        description="Releases are signed binaries agents verify (sha256 + a hybrid Ed25519 + ML-DSA-65 signature) before swapping. Agents built by your server are registered here automatically on deploy; roll one out to upgrade agents."
         actions={
           isTenantWide && (
             <button type="button" className="primary" onClick={() => setCreating(true)}>
@@ -325,7 +325,7 @@ function CreateReleaseDialog({
           <input value={sha256} onChange={(e) => setSHA256(e.target.value)} style={{ fontFamily: "monospace" }} required readOnly={!!file} />
         </label>
         <label>
-          Signature (base64 Ed25519)
+          Signature (base64 hybrid Ed25519 + ML-DSA-65, rmmkey sign)
           <input value={signature} onChange={(e) => setSignature(e.target.value)} style={{ fontFamily: "monospace" }} required />
         </label>
         <label>

@@ -17,6 +17,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // maxReleaseUpload caps a binary upload; matches the agent's download cap.
@@ -125,8 +126,11 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "sha256 must be 64 hex chars")
 		return
 	}
-	if _, err := base64.StdEncoding.DecodeString(req.Signature); err != nil || req.Signature == "" {
-		writeError(w, http.StatusBadRequest, "signature must be base64")
+	if sig, err := base64.StdEncoding.DecodeString(req.Signature); err != nil || !hybridsig.IsSignature(sig) {
+		// Agents verify only hybrid Ed25519 + ML-DSA-65 signatures
+		// (`rmmkey sign`); a classical Ed25519 signature would register a
+		// release no agent ever installs.
+		writeError(w, http.StatusBadRequest, "signature must be the base64 hybrid Ed25519 + ML-DSA-65 signature of the binary (rmmkey sign)")
 		return
 	}
 
@@ -156,8 +160,9 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 // server's blob storage so agents can fetch it over a device-authenticated
 // endpoint (no dependency on a public/auth-walled artifact host). The
 // uploaded bytes' sha256 must match the value registered with the release;
-// the server cannot verify the Ed25519 signature (no public key
-// server-side) — that remains the agent's check before swapping.
+// the server does not verify the hybrid signature (the trusted keys are
+// embedded in the agents, not configured here) — that remains the agent's
+// check before swapping.
 func (s *Server) handleUploadReleaseBinary(w http.ResponseWriter, r *http.Request) {
 	if !requireTenantWide(w, r, auth.PermAgentUpdate) {
 		return

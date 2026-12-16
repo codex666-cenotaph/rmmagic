@@ -6,7 +6,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -28,7 +27,9 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/osupdate"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/tlsinfo"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
@@ -54,7 +55,7 @@ type Gateway struct {
 	Box *secrets.Box
 
 	cmdKeyOnce sync.Once
-	cmdKey     ed25519.PrivateKey
+	cmdKey     *hybridsig.PrivateKey
 	// ClientIP resolves the agent's real address behind a trusted
 	// reverse proxy (for logging). Nil uses the direct peer.
 	ClientIP *clientip.Resolver
@@ -77,7 +78,16 @@ func (g *Gateway) HandleConnect(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(maxFrameSize)
 
 	ac := &agentConn{ws: ws}
+	// What the TLS front negotiated with this agent (recorded once the
+	// device is known; display only).
+	ac.tls = tlsinfo.FromRequest(r, g.ClientIP)
 	deviceID, tenantID, err := g.authenticate(r.Context(), ac)
+	if errors.Is(err, ErrMustReenroll) {
+		g.Log.Warn("agent refused: classical identity key, the device must re-enroll", "remote", g.ClientIP.IP(r))
+		// Close reasons are limited to 123 bytes.
+		ws.Close(websocket.StatusPolicyViolation, "re-enroll required: classical Ed25519 identity key")
+		return
+	}
 	if err != nil {
 		g.Log.Info("agent auth failed", "error", err, "remote", g.ClientIP.IP(r))
 		ws.Close(websocket.StatusPolicyViolation, "authentication failed")
@@ -91,6 +101,11 @@ func (g *Gateway) HandleConnect(w http.ResponseWriter, r *http.Request) {
 	g.serve(r.Context(), ac, deviceID, tenantID)
 	g.Log.Info("agent disconnected", "device_id", deviceID)
 }
+
+// ErrMustReenroll: the device's stored identity key is classical Ed25519
+// (enrolled before the switch to hybrid keys). It is refused; the device
+// must be enrolled again with a current agent.
+var ErrMustReenroll = errors.New("device identity key is classical Ed25519: re-enroll")
 
 // authenticate runs the challenge-response handshake and returns the
 // verified device identity.
@@ -134,7 +149,14 @@ func (g *Gateway) authenticate(ctx context.Context, ac *agentConn) (uuid.UUID, u
 	if dev.Status != "active" {
 		return uuid.Nil, uuid.Nil, errors.New("device not active")
 	}
-	if !devicesig.VerifyChallenge(ed25519.PublicKey(dev.Pubkey), nonce, resp.Signature) {
+	pub, err := hybridsig.ParsePublicKey(dev.Pubkey)
+	if errors.Is(err, hybridsig.ErrClassicalKey) {
+		return uuid.Nil, uuid.Nil, ErrMustReenroll
+	}
+	if err != nil {
+		return uuid.Nil, uuid.Nil, errors.New("stored device key unreadable")
+	}
+	if err := devicesig.VerifyChallenge(pub, resp.DeviceId, nonce, resp.Signature); err != nil {
 		return uuid.Nil, uuid.Nil, errors.New("bad signature")
 	}
 	return deviceID, dev.TenantID, nil
@@ -156,6 +178,7 @@ func (g *Gateway) serve(ctx context.Context, ac *agentConn, deviceID, tenantID u
 			if err := g.touch(ctx, tenantID, deviceID, p.Hello.AgentVersion, &lastTouch, true); err != nil {
 				g.Log.Error("hello touch failed", "device_id", deviceID, "error", err)
 			}
+			g.recordTLS(ctx, tenantID, deviceID, ac.tls, p.Hello)
 			_ = ac.Send(ctx, &rmmpb.Envelope{
 				MessageId: uuid.NewString(),
 				InReplyTo: env.MessageId,
@@ -605,10 +628,36 @@ func (g *Gateway) Decommission(ctx context.Context, deviceID uuid.UUID) {
 	g.Registry.Kick(deviceID, "decommissioned")
 }
 
+// recordTLS stores what the TLS front observed for this connection and
+// what the agent reports it negotiated (informational).
+func (g *Gateway) recordTLS(ctx context.Context, tenantID, deviceID uuid.UUID, f tlsinfo.Facts, h *rmmpb.Hello) {
+	o := store.TLSObservation{Protocol: f.Protocol, Cipher: f.Cipher, Group: f.Group,
+		ClientProtocol: boundLabel(h.GetTlsVersion()), ClientGroup: tlsinfo.NormalizeGroup(boundLabel(h.GetTlsGroup()))}
+	if err := g.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		return store.RecordDeviceTLS(ctx, tx, deviceID, o)
+	}); err != nil {
+		g.Log.Warn("record TLS facts failed", "device_id", deviceID, "error", err)
+	}
+}
+
+// boundLabel keeps a client-supplied label short and printable.
+func boundLabel(s string) string {
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			return ""
+		}
+	}
+	return s
+}
+
 // agentConn wraps a websocket with protobuf framing and a write lock.
 type agentConn struct {
-	ws *websocket.Conn
-	mu sync.Mutex
+	ws  *websocket.Conn
+	mu  sync.Mutex
+	tls tlsinfo.Facts
 }
 
 func (c *agentConn) Send(ctx context.Context, env *rmmpb.Envelope) error {

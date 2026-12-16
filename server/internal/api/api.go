@@ -25,6 +25,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/winget"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // PermSelf marks routes any fully authenticated principal may call
@@ -82,8 +83,16 @@ type Server struct {
 	// bundled is the outcome of registering the agent binaries compiled
 	// into this server image (see bundled_agents.go), shown on Agent
 	// Updates so a refused registration doesn't go unnoticed.
-	bundledMu sync.Mutex
-	bundled   *BundledStatus
+	bundledMu   sync.Mutex
+	bundled     *BundledStatus
+	bundledKeys *bundledKeyInfo
+
+	// ObjectStorage says where release binaries are stored and whether
+	// that link is encrypted (post-quantum status page). Set by main.
+	ObjectStorage ObjectStorageInfo
+
+	cmdKeyOnce sync.Once
+	cmdKey     *hybridsig.PrivateKey
 
 	internalOnce    sync.Once
 	internalHandler http.Handler
@@ -245,6 +254,9 @@ func (s *Server) Routes() []Route {
 		{Method: "POST", Pattern: "/api/v1/agent-rollout/{id}/resume", Perm: auth.PermAgentUpdate, Handler: s.handleRolloutAction("resume")},
 		{Method: "POST", Pattern: "/api/v1/agent-rollout/{id}/cancel", Perm: auth.PermAgentUpdate, Handler: s.handleRolloutAction("cancel")},
 		{Method: "GET", Pattern: "/api/v1/codesign", Perm: auth.PermDevicesRead, Handler: s.handleCodesignStatus},
+		// Post-quantum status of server and fleet (read-only; tenant-wide
+		// devices.read, checked in the handler).
+		{Method: "GET", Pattern: "/api/v1/settings/pqc-status", Perm: auth.PermDevicesRead, Handler: s.handlePQCStatus},
 		{Method: "GET", Pattern: "/api/v1/device-updates", Perm: auth.PermDevicesRead, Handler: s.handleListDeviceUpdates},
 		{Method: "POST", Pattern: "/api/v1/agent-upgrades", Perm: auth.PermAgentUpdate, Handler: s.handleAgentUpgrade},
 		{Method: "POST", Pattern: "/api/v1/devices/{id}/update-channel", Perm: auth.PermDevicesManage, Handler: s.handleSetDeviceUpdateChannel},

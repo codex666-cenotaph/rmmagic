@@ -118,6 +118,7 @@ export function DeviceDetailPage() {
             <span className={`status-dot ${dotClass}`} aria-hidden="true" />
             <h1>{d.hostname}</h1>
             <DeviceStatusBadge status={d.status} online={d.online} />
+            {d.must_reenroll && <span className="badge badge-error">must re-enroll</span>}
             {d.away ? (
               <span className="last-known" title={`Last known health, as of ${fmtRelative(d.away.as_of)}`}>
                 <HealthBadge status={d.health} reason={d.health_reason} />
@@ -183,6 +184,15 @@ export function DeviceDetailPage() {
         )}
       </div>
       <ErrorText error={decommissionMut.error} />
+
+      {d.must_reenroll && (
+        <div className="warning reenroll-banner" role="alert">
+          <strong>Must re-enroll.</strong> This device's identity key is classical Ed25519 (enrolled before the switch
+          to post-quantum signatures), so the server refuses its connection and uploads, and it receives no commands.
+          Reinstall the current agent on the device and enroll it with a new enrollment token, then decommission this
+          entry. See Settings → Post-quantum status.
+        </div>
+      )}
 
       <TagsEditor device={d} canManage={canManage} />
 

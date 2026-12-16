@@ -175,11 +175,13 @@ func runServe(log *slog.Logger) {
 		st := openAppStore(ctx, log)
 		defer st.Close()
 
-		// The master key: required by the API; optional for the gateway and
-		// worker roles, which use it to drive CloudManager migrations and
-		// backups (and webhook signing) when it is present.
+		// The master key: required by the API and the gateway (the command-
+		// signing key agents pin is derived from it, and agents refuse every
+		// unsigned command); optional for the worker role, which uses it to
+		// drive CloudManager migrations and backups (and webhook signing)
+		// when it is present.
 		var box *secrets.Box
-		if k := os.Getenv("RMM_MASTER_KEY"); k != "" || enabled["api"] {
+		if k := os.Getenv("RMM_MASTER_KEY"); k != "" || enabled["api"] || enabled["gateway"] {
 			var err error
 			box, err = secrets.NewBox(k)
 			if err != nil {
@@ -225,6 +227,11 @@ func runServe(log *slog.Logger) {
 			srv.ClientIP = ips
 			blobs = openBlobs(log)
 			srv.Blobs = blobs
+			srv.ObjectStorage = api.ObjectStorageInfo{Kind: "filesystem"}
+			if ep := os.Getenv("RMM_S3_ENDPOINT"); ep != "" {
+				srv.ObjectStorage = api.ObjectStorageInfo{Kind: "s3", Endpoint: ep,
+					TLS: envOr("RMM_S3_USE_SSL", "true") != "false"}
+			}
 			// How often agents re-run software discovery (Docker,
 			// Kubernetes, ...). Go duration, e.g. "6h", "30m".
 			if v := os.Getenv("RMM_DISCOVERY_INTERVAL"); v != "" {

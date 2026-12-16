@@ -53,6 +53,11 @@ type deviceJSON struct {
 	// not run the Agent pack's offline rule): Health is then its last
 	// known state, as of Away.AsOf (docs/PACKS.md "Offline devices").
 	Away *store.AwayInfo `json:"away"`
+	// IdentityScheme is the scheme of the device's identity key
+	// ("ed25519+ml-dsa-65"; "ed25519" for a key enrolled before the switch
+	// to post-quantum signatures, which the server refuses: MustReenroll).
+	IdentityScheme string `json:"identity_scheme"`
+	MustReenroll   bool   `json:"must_reenroll"`
 }
 
 func toDeviceJSON(d store.Device, h store.HealthSummary) deviceJSON {
@@ -73,6 +78,8 @@ func toDeviceJSON(d store.Device, h store.HealthSummary) deviceJSON {
 		UpdateChannel: d.UpdateChannel, Online: online, Health: health, HealthReason: h.Reason,
 		ScreenConnect: store.ScreenConnectUnknown,
 		LastSeenAt:    d.LastSeenAt, CreatedAt: d.CreatedAt,
+		IdentityScheme: d.IdentityScheme,
+		MustReenroll:   d.Status == "active" && d.IdentityScheme == store.KeySchemeClassical,
 	}
 }
 

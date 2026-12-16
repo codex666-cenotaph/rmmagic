@@ -36,9 +36,18 @@ COPY web/nginx/acme.conf /etc/nginx/rmm/acme.conf
 # Picks plain HTTP or TLS at start, depending on whether a certificate is
 # mounted at /etc/nginx/tls (docker-compose.prod.yml: ./deploy/tls).
 COPY --chmod=0755 web/nginx/40-rmm-tls.sh /docker-entrypoint.d/40-rmm-tls.sh
-RUN mkdir -p /var/www/acme /etc/nginx/tls \
+# openssl: 40-rmm-tls.sh reads the served certificate's key type and
+# signature algorithm for Settings → Post-quantum status. Which TLS groups
+# nginx can offer is asked of nginx itself (nginx -t), not of this CLI.
+# The tls-headers.conf written here is replaced at start by the script.
+RUN apk add --no-cache openssl \
+ && mkdir -p /var/www/acme /etc/nginx/tls \
  && echo "listen 80 default_server;" > /etc/nginx/rmm/listen.conf \
- && : > /etc/nginx/rmm/redirect.conf
+ && : > /etc/nginx/rmm/redirect.conf \
+ && printf '%s\n' 'proxy_set_header X-RMM-TLS-Protocol $rmm_tls_protocol;' \
+      'proxy_set_header X-RMM-TLS-Cipher $rmm_tls_cipher;' \
+      'proxy_set_header X-RMM-TLS-Group $rmm_tls_group;' \
+      'proxy_set_header X-RMM-Front-TLS "";' > /etc/nginx/rmm/tls-headers.conf
 # Agent install scripts, published at /install/ for one-command installs.
 COPY deploy/install-agent.sh deploy/install-agent.ps1 /usr/share/nginx/html/install/
 COPY deploy/install-collector.sh /usr/share/nginx/html/install/

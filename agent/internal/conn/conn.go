@@ -6,7 +6,7 @@ package conn
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +33,9 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/packrun"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/update"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
+	"github.com/codex666-cenotaph/rmmagic/shared/tlsconf"
 	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
@@ -62,7 +63,7 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecur
 	if identity.Exists(stateDir) {
 		return fmt.Errorf("identity already exists in %s (remove it to re-enroll)", stateDir)
 	}
-	pub, priv, err := identity.GenerateKey()
+	priv, err := identity.GenerateKey()
 	if err != nil {
 		return err
 	}
@@ -74,7 +75,7 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecur
 		"os":            runtime.GOOS,
 		"arch":          runtime.GOARCH,
 		"agent_version": version.Version,
-		"pubkey":        base64.StdEncoding.EncodeToString(pub),
+		"pubkey":        hybridsig.EncodePublicKeyText(priv.Public()),
 	})
 	req, err := http.NewRequestWithContext(ctx, "POST",
 		serverURL+"/agent/v1/enroll", bytes.NewReader(body))
@@ -101,7 +102,7 @@ func Enroll(ctx context.Context, serverURL, token, stateDir string, allowInsecur
 	return identity.Save(stateDir, &identity.Identity{
 		DeviceID:      out.DeviceID,
 		ServerURL:     serverURL,
-		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv),
+		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv.Bytes()),
 		AllowInsecure: insecure,
 	})
 }
@@ -112,7 +113,7 @@ type Agent struct {
 	// while commands from the previous one may still be verifying.
 	cmdKeyMu sync.Mutex
 	ID       *identity.Identity
-	Key      ed25519.PrivateKey
+	Key      *hybridsig.PrivateKey
 	Log      *slog.Logger
 	HTTP     *http.Client
 	Journal  *agentexec.Journal
@@ -257,13 +258,19 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		return err
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
+	ws, dialResp, err := websocket.Dial(dialCtx, target, &websocket.DialOptions{
 		HTTPClient: NewHTTPClient(0, a.allowInsecure),
 	})
 	cancel()
 	if err != nil {
 		return err
 	}
+	// What our TLS stack negotiated (reported in Hello, informational).
+	var tlsState *tls.ConnectionState
+	if dialResp != nil {
+		tlsState = dialResp.TLS
+	}
+	tlsProto, tlsCipher, tlsGroup := tlsconf.Describe(tlsState)
 	defer ws.Close(websocket.StatusNormalClosure, "")
 	// Headroom above a 1 MiB script body plus protobuf framing.
 	ws.SetReadLimit(2 << 20)
@@ -277,10 +284,14 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 	if ch == nil {
 		return errors.New("expected auth challenge")
 	}
+	chSig, err := devicesig.SignChallenge(a.Key, a.ID.DeviceID, ch.Nonce)
+	if err != nil {
+		return err
+	}
 	if err := write(ctx, ws, &rmmpb.Envelope{
 		Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
 			DeviceId:  a.ID.DeviceID,
-			Signature: devicesig.SignChallenge(a.Key, ch.Nonce),
+			Signature: chSig,
 		}},
 	}); err != nil {
 		return err
@@ -294,6 +305,9 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 			Os:              runtime.GOOS,
 			Arch:            runtime.GOARCH,
 			Hostname:        hostname,
+			TlsVersion:      tlsProto,
+			TlsCipher:       tlsCipher,
+			TlsGroup:        tlsGroup,
 		}},
 	}); err != nil {
 		return err
@@ -301,6 +315,9 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 
 	env, err = read(ctx, ws)
 	if err != nil {
+		if strings.Contains(err.Error(), "re-enroll required") {
+			a.Log.Error("the server refuses this device's classical identity key: re-enroll it", "detail", identity.ErrClassicalIdentity.Error())
+		}
 		return fmt.Errorf("no hello ack (auth rejected?): %w", err)
 	}
 	ack := env.GetHelloAck()
@@ -320,7 +337,7 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	a.Log.Info("connected", "heartbeat_interval", interval.String())
+	a.Log.Info("connected", "heartbeat_interval", interval.String(), "tls", tlsProto, "tls_group", tlsGroup)
 
 	// Reaching an authenticated session is the health signal for a freshly
 	// applied update: commit to the new binary and drop the .prev fallback.
@@ -378,6 +395,13 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 	}
 }
 
+// sign adds the device signature headers to req (shared/devicesig): the
+// hybrid signature over the device id, method, request URI, timestamp and
+// body hash. req must have its final URL.
+func (a *Agent) sign(req *http.Request, body []byte) error {
+	return devicesig.SignHTTP(a.Key, devicesig.RoleDevice, a.ID.DeviceID, req, body, time.Now())
+}
+
 // statsLoop samples and uploads stats independent of the WS connection
 // (HTTPS ingest tolerates gateway hiccups). Each upload carries the
 // current service states so service-down policies always evaluate
@@ -413,17 +437,15 @@ func (a *Agent) postStats(ctx context.Context, samples []collect.Sample, service
 	if err != nil {
 		return err
 	}
-	ts := time.Now().Unix()
 	req, err := http.NewRequestWithContext(ctx, "POST",
 		a.ID.ServerURL+"/agent/v1/stats", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Device-Id", a.ID.DeviceID)
-	req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
-	req.Header.Set("X-Signature",
-		base64.StdEncoding.EncodeToString(devicesig.SignRequest(a.Key, ts, body)))
+	if err := a.sign(req, body); err != nil {
+		return err
+	}
 
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
@@ -674,17 +696,15 @@ func (a *Agent) uploadInventory(ctx context.Context) error {
 		return err
 	}
 
-	ts := time.Now().Unix()
 	req, err := http.NewRequestWithContext(ctx, "POST",
 		a.ID.ServerURL+"/agent/v1/inventory", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Device-Id", a.ID.DeviceID)
-	req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
-	req.Header.Set("X-Signature",
-		base64.StdEncoding.EncodeToString(devicesig.SignRequest(a.Key, ts, body)))
+	if err := a.sign(req, body); err != nil {
+		return err
+	}
 
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
@@ -701,8 +721,9 @@ func (a *Agent) uploadInventory(ctx context.Context) error {
 
 // handleUpdateOffer downloads, verifies, and applies a signed release the
 // server offered, reporting each phase back over the channel. The binary is
-// only swapped after both the sha256 and an Ed25519 signature from an
-// embedded trusted key verify; the running process then restarts into it.
+// only swapped after both the sha256 and a hybrid Ed25519 + ML-DSA-65
+// signature from an embedded trusted key verify; the running process then
+// restarts into it.
 func (a *Agent) handleUpdateOffer(ctx context.Context, ws *websocket.Conn, offer *rmmpb.UpdateOffer) {
 	if offer == nil || offer.Version == "" {
 		return
@@ -734,18 +755,24 @@ func (a *Agent) handleUpdateOffer(ctx context.Context, ws *websocket.Conn, offer
 
 	// A relative path means the binary is served by the rmm server behind
 	// device auth; resolve it against our server URL and sign the request
-	// (over the path) with the device key, exactly like stats uploads.
-	// Absolute URLs (legacy/external) are fetched unauthenticated.
+	// (method and request URI) with the device key, exactly like stats
+	// uploads. Absolute URLs (legacy/external) are fetched unauthenticated.
 	downloadURL := offer.Url
 	var headers map[string]string
 	if strings.HasPrefix(offer.Url, "/") {
 		downloadURL = a.ID.ServerURL + offer.Url
-		ts := time.Now().Unix()
-		headers = map[string]string{
-			"X-Device-Id": a.ID.DeviceID,
-			"X-Timestamp": strconv.FormatInt(ts, 10),
-			"X-Signature": base64.StdEncoding.EncodeToString(
-				devicesig.SignRequest(a.Key, ts, []byte(offer.Url))),
+		probe, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+		if err == nil {
+			err = a.sign(probe, nil)
+		}
+		if err != nil {
+			a.sendUpdateStatus(ctx, ws, offer.Version, rmmpb.UpdatePhase_UPDATE_PHASE_FAILED,
+				"cannot sign the download request: "+err.Error())
+			return
+		}
+		headers = map[string]string{}
+		for _, h := range []string{devicesig.HeaderDeviceID, devicesig.HeaderTimestamp, devicesig.HeaderSignature} {
+			headers[h] = probe.Header.Get(h)
 		}
 	}
 	data, err := update.Download(dlCtx, NewHTTPClient(15*time.Minute, a.allowInsecure), downloadURL, headers)

@@ -168,18 +168,42 @@ Without the timer: `deploy/redeploy.sh --channel beta`, or set
 ## One-time GitHub setup
 
 - **Signing key secret.** `RMM_UPDATE_SIGNING_KEY` (Settings → Secrets and
-  variables → Actions) signs the agents of every build. Prebuilt images
-  bundle agents that trust this key, and a server only registers them if
-  its own `RMM_UPDATE_SIGNING_KEY` is the same key. Use the key your
-  installations already have, so their installed agents keep accepting
-  updates. The secret is PEM; `deploy.sh` stores base64 DER in `.env`.
-  Convert it with:
+  variables → Actions) signs the agents of every build. It is a hybrid
+  Ed25519 + ML-DSA-65 key (docs/CRYPTO.md, "Release signing keys"): a PEM
+  block `RMM HYBRID PRIVATE KEY`, or the same key as one base64 line (the
+  form `deploy.sh` stores in `.env`; both are accepted everywhere).
+  Prebuilt images bundle agents that trust this key, and a server only
+  registers them if its own `RMM_UPDATE_SIGNING_KEY` is the same key, so
+  use one key for CI and every installation:
 
   ```sh
-  printf '%s' "$RMM_UPDATE_SIGNING_KEY" | base64 -d | openssl pkey -inform DER -out update_key.pem
+  cd shared
+  go run ./cmd/rmmkey generate -pem > /tmp/update_key.pem   # once
+  go run ./cmd/rmmkey fingerprint < /tmp/update_key.pem     # note it down
   ```
 
-  Paste the contents of `update_key.pem` as the secret, then delete the file.
+  Paste the contents of the file as the secret, and put the same key into
+  each installation's `.env` as `RMM_UPDATE_SIGNING_KEY` (one line:
+  `go run ./cmd/rmmkey generate` prints base64; or keep the PEM with
+  literal `\n`), then delete the file and keep an offline backup. A
+  classical Ed25519 PEM in the secret makes the release and image
+  workflows fail with a message that says so; `deploy.sh` replaces a
+  classical key in `.env` by itself (the old line is kept in
+  `.env.classical-key.bak`).
+
+  **Switching from Ed25519 (0.1.1):** agents built before the switch trust
+  only the old Ed25519 key and verify only Ed25519 signatures, so no hybrid
+  release reaches them; the test agents are reinstalled and re-enrolled
+  instead (docs/CRYPTO.md, "Re-enrolling"). Steps for the owner: generate
+  the key as above, replace the `RMM_UPDATE_SIGNING_KEY` repository secret,
+  set the same key on the Azure test instance's `.env` (or delete the line
+  and let `deploy.sh` generate one — then that instance only registers the
+  agents it builds itself), and rebuild.
+
+  To rotate later without a re-install: build agents that trust both the
+  old and the new public key (`TRUSTED_UPDATE_KEYS` is a comma-separated
+  list), roll that build out signed with the old key, then switch the
+  secret to the new key.
 - **Protect `main`.** Settings → Branches → add a rule for `main`: *Require a
   pull request before merging* and *Require status checks to pass*. Pick
   the `tests / …` checks.

@@ -14,7 +14,7 @@ the BMCs and sends the results to the RMM: **rmmcollector**.
    management VLAN (iLO)                       RMM
  ┌────────────┐  Redfish/HTTPS  ┌────────────┐  HTTPS, outbound only  ┌───────────┐
  │ iLO DL380-1│◀────────────────│rmmcollector│───────────────────────▶│ rmmserver │
- │ iLO DL380-2│◀────────────────│ (own host) │  signed, Ed25519       └───────────┘
+ │ iLO DL380-2│◀────────────────│ (own host) │  signed, hybrid PQ     └───────────┘
  └────────────┘  read-only acct └────────────┘
 ```
 
@@ -46,9 +46,9 @@ server.
 |---|---|
 | Stolen collector host | iLO accounts are **read-only** (Login only). Revoke the collector in the RMM; its key stops working at once. |
 | Fake iLO / man in the middle in the management network | The collector **pins** each iLO's TLS certificate (SHA-256 of the leaf). Nothing, not even the password, is sent until the pin matches. A new target is unpinned: the collector only reads the certificate, and an admin compares and trusts it in the RMM. |
-| Password leaks from the RMM | Passwords are stored sealed with the master key (bound to tenant and target) and are only sent sealed to the one collector assigned to the target (NaCl sealed box to the collector's X25519 key), and only after the certificate is pinned. They never appear in API responses. |
+| Password leaks from the RMM | Passwords are stored sealed with the master key (bound to tenant and target) and are only sent sealed to the one collector assigned to the target (HPKE with the hybrid X-Wing KEM, ML-KEM-768 + X25519, to the collector's key, bound to tenant, collector and target), and only after the certificate is pinned. They never appear in API responses. |
 | Compromised RMM account | Creating, editing and trusting targets needs `devices.manage`; everything is audited. Collectors can't be used to run anything. |
-| Replay / forged collector requests | Every request is Ed25519-signed with a timestamp; the server keeps only the public key. |
+| Replay / forged collector requests | Every request carries a hybrid Ed25519 + ML-DSA-65 signature over its method, URI, body and a timestamp; the server keeps only the public key. |
 | Hostile iLO data | Snapshot sizes are limited and every string is truncated and sanitised on the server. |
 
 ## Setting up

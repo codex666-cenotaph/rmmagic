@@ -216,6 +216,12 @@ export function HardwarePage() {
                     ) : (
                       <span className={`badge ${c.online ? "on" : ""}`}>{c.online ? "online" : "offline"}</span>
                     )}
+                    {c.must_reenroll && (
+                      <span className="badge badge-error" style={{ marginLeft: 6 }}
+                        title="Classical identity or sealing key: the server refuses this collector and sends it no BMC passwords until it is enrolled again with the current rmmcollector.">
+                        must re-enroll
+                      </span>
+                    )}
                   </td>
                   <td className="mono">{c.version}</td>
                   <td>{c.targets}</td>

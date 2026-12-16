@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,7 +21,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -47,16 +46,15 @@ type fakeCmd struct {
 func newFakeCloudAgent(t *testing.T, ctx context.Context, baseURL string, alpha *client, siteID, hostname string) *fakeCloudAgent {
 	t.Helper()
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	priv := newTestKey(t)
+	pub := priv.Public()
 	enrolled := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
 		"token": tok["token"].(string), "hostname": hostname, "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)
 	a := &fakeCloudAgent{t: t, ctx: ctx, deviceID: enrolled["device_id"].(string), name: hostname}
 	wsURL := strings.Replace(baseURL, "http://", "ws://", 1) + "/agent/v1/connect"
+	var err error
 	a.ws, _, err = websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +63,7 @@ func newFakeCloudAgent(t *testing.T, ctx context.Context, baseURL string, alpha 
 	a.ws.SetReadLimit(2 << 20)
 	ch := wsRead(t, ctx, a.ws)
 	wsWrite(t, ctx, a.ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
-		DeviceId: a.deviceID, Signature: devicesig.SignChallenge(priv, ch.GetAuthChallenge().GetNonce())}}})
+		DeviceId: a.deviceID, Signature: challengeSig(t, priv, a.deviceID, ch.GetAuthChallenge().GetNonce())}}})
 	wsWrite(t, ctx, a.ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
 		ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: hostname}}})
 	if wsRead(t, ctx, a.ws).GetHelloAck() == nil {

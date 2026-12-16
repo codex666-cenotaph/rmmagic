@@ -5,10 +5,13 @@ name: Agent release
 # Promote workflow for every beta (pre-release, "beta" agent channel) and
 # release ("stable" channel); see docs/RELEASING.md.
 #
-# Signing model (M6): the agent embeds a trusted Ed25519 public key at build
-# time and verifies a detached Ed25519 signature over the exact binary bytes
-# before swapping. The private key lives in the RMM_UPDATE_SIGNING_KEY secret
-# (PEM, generate with: openssl genpkey -algorithm ed25519 -out update_key.pem).
+# Signing model (docs/CRYPTO.md): the agent embeds a trusted hybrid
+# Ed25519 + ML-DSA-65 public key at build time and verifies a detached
+# hybrid signature (both halves must verify) over the exact binary bytes
+# before swapping. The private key lives in the RMM_UPDATE_SIGNING_KEY
+# secret: a PEM block "RMM HYBRID PRIVATE KEY" (or its base64 form),
+# generated with `cd shared && go run ./cmd/rmmkey generate -pem`.
+# A classical Ed25519 PEM in the secret fails this workflow.
 
 on:
   workflow_call:
@@ -53,15 +56,22 @@ jobs:
         env:
           RMM_UPDATE_SIGNING_KEY: ${{ secrets.RMM_UPDATE_SIGNING_KEY }}
         run: |
+          set -euo pipefail
           if [ -z "$RMM_UPDATE_SIGNING_KEY" ]; then
             echo "::error::RMM_UPDATE_SIGNING_KEY secret is not set; cannot sign release"
             exit 1
           fi
-          printf '%s' "$RMM_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update_key.pem"
-          # Derive the raw 32-byte Ed25519 public key (last 32 bytes of the
-          # DER SubjectPublicKeyInfo) and base64-encode it for the embed.
-          pub=$(openssl pkey -in "$RUNNER_TEMP/update_key.pem" -pubout -outform DER | tail -c 32 | base64 -w0)
+          # The repository's key tool (standard library only).
+          (cd shared && GOWORK=off go build -o "$RUNNER_TEMP/rmmkey" ./cmd/rmmkey)
+          umask 077
+          printf '%s' "$RMM_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update_key"
+          # The base64 hybrid public key the agents embed (TrustedKeysB64).
+          if ! pub=$("$RUNNER_TEMP/rmmkey" public < "$RUNNER_TEMP/update_key"); then
+            echo "::error::RMM_UPDATE_SIGNING_KEY is not a hybrid Ed25519 + ML-DSA-65 key; generate one with: cd shared && go run ./cmd/rmmkey generate -pem (docs/RELEASING.md)"
+            exit 1
+          fi
           echo "TRUSTED_UPDATE_KEYS=$pub" >> "$GITHUB_ENV"
+          echo "Update signing key: $("$RUNNER_TEMP/rmmkey" fingerprint < "$RUNNER_TEMP/update_key")" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build signed binaries and packages
         env:
@@ -75,7 +85,7 @@ jobs:
           (cd collector/packaging/dist && sha256sum rmmcollector* > SHA256SUMS.collector)
 
       # Authenticode-sign the Windows agent with the code-signing certificate
-      # in Azure Key Vault. Must precede the Ed25519 update signature and the
+      # in Azure Key Vault. Must precede the hybrid update signature and the
       # checksums below, since it changes the .exe bytes. Configure repository
       # variables CODESIGN_AZURE_VAULT / _CERT / _TENANT_ID / _CLIENT_ID and the
       # secret CODESIGN_AZURE_CLIENT_SECRET; skipped (unsigned) when unset.
@@ -101,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           dist=agent/packaging/dist
-          key="$RUNNER_TEMP/update_key.pem"
+          key="$RUNNER_TEMP/update_key"
           repo="${{ github.repository }}"
           tag="${{ inputs.tag }}"
           channel="${{ inputs.channel }}"
@@ -117,7 +127,9 @@ jobs:
             f="$dist/$fname"
             [ -f "$f" ] || { echo "missing $f"; exit 1; }
             read -r os arch <<<"${platforms[$fname]}"
-            openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
+            "$RUNNER_TEMP/rmmkey" sign -in "$f" -out "$f.sig" < "$key"
+            # Check it the way the agent will before publishing anything.
+            "$RUNNER_TEMP/rmmkey" verify -in "$f" -sig "$f.sig" -pub "$TRUSTED_UPDATE_KEYS"
             sig=$(base64 -w0 "$f.sig")
             sha=$(sha256sum "$f" | awk '{print $1}')
             size=$(stat -c%s "$f")

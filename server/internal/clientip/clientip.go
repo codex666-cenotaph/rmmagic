@@ -130,3 +130,11 @@ func (r *Resolver) IP(req *http.Request) string {
 	}
 	return peer
 }
+
+// FromTrustedProxy reports whether req's direct peer is a configured
+// trusted proxy, i.e. whether headers that proxy sets about the client
+// connection (forwarding, TLS facts) may be believed.
+func (r *Resolver) FromTrustedProxy(req *http.Request) bool {
+	pa, ok := parseAddr(Peer(req))
+	return ok && r.isTrusted(pa)
+}

@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,14 +12,15 @@ import (
 
 func TestSaveLoadRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	pub, priv, err := GenerateKey()
+	priv, err := GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.Public()
 	id := &Identity{
 		DeviceID:      "11111111-1111-1111-1111-111111111111",
 		ServerURL:     "https://rmm.example.com",
-		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv),
+		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv.Bytes()),
 	}
 	if err := Save(dir, id); err != nil {
 		t.Fatal(err)
@@ -49,5 +52,19 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		if info.Mode().Perm() != 0o600 {
 			t.Fatalf("identity file must be 0600, got %v", info.Mode().Perm())
 		}
+	}
+}
+
+// An identity written by an agent before the switch to hybrid keys holds
+// a 64-byte Ed25519 key: refused with the re-enroll error.
+func TestClassicalIdentityRefused(t *testing.T) {
+	_, edPriv, _ := ed25519.GenerateKey(nil)
+	id := &Identity{PrivateKeyB64: base64.StdEncoding.EncodeToString(edPriv)}
+	if _, err := id.PrivateKey(); !errors.Is(err, ErrClassicalIdentity) {
+		t.Fatalf("classical identity: %v", err)
+	}
+	id.PrivateKeyB64 = "AAAA"
+	if _, err := id.PrivateKey(); err == nil || errors.Is(err, ErrClassicalIdentity) {
+		t.Fatalf("corrupt identity: %v", err)
 	}
 }

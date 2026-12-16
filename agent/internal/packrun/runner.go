@@ -15,7 +15,6 @@ package packrun
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	"github.com/codex666-cenotaph/rmmagic/shared/packbundle"
 )
 
@@ -82,7 +82,7 @@ type Runner struct {
 	DeviceID string
 	// PinnedKey returns the pinned command key, nil when none is pinned
 	// (bundles are then refused).
-	PinnedKey func() ed25519.PublicKey
+	PinnedKey func() *hybridsig.PublicKey
 	// Software returns what software discovery found installed, for
 	// software probes; nil or ran=false makes them unknown.
 	Software func() (installed map[string]bool, ran bool)
@@ -164,7 +164,7 @@ func (r *Runner) init() {
 	})
 }
 
-func (r *Runner) key() ed25519.PublicKey {
+func (r *Runner) key() *hybridsig.PublicKey {
 	if r.PinnedKey == nil {
 		return nil
 	}

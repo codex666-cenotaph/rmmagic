@@ -4,30 +4,30 @@ package api
 // device: it never receives jobs, scripts or shells. It can enroll with
 // a collector enrollment token, read the BMC targets assigned to it and
 // upload snapshots of those targets — nothing else. Every request after
-// enrollment carries an Ed25519 signature (X-Collector-Id, X-Timestamp,
-// X-Signature) over the body, or over the request path for GETs.
+// enrollment carries a hybrid Ed25519 + ML-DSA-65 signature
+// (X-Collector-Id, X-Timestamp, X-Signature; shared/devicesig) over the
+// collector id, method, request URI, timestamp and body hash.
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/crypto/nacl/box"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/tlsinfo"
+	"github.com/codex666-cenotaph/rmmagic/shared/credbox"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	"github.com/codex666-cenotaph/rmmagic/shared/hardware"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 const maxSnapshotBytes = 4 << 20
@@ -54,14 +54,25 @@ func (s *Server) handleCollectorEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid machine_id, os, arch or version")
 		return
 	}
-	pubkey, err := base64.StdEncoding.DecodeString(req.Pubkey)
-	if err != nil || len(pubkey) != ed25519.PublicKeySize {
-		writeError(w, http.StatusBadRequest, "pubkey must be a base64 Ed25519 public key")
+	if len(req.Pubkey) > 4096 || len(req.BoxPubkey) > 4096 {
+		writeError(w, http.StatusBadRequest, "pubkey or box_pubkey too long")
 		return
 	}
+	pub, err := hybridsig.ParsePublicKeyText(req.Pubkey)
+	if errors.Is(err, hybridsig.ErrClassicalKey) {
+		writeError(w, http.StatusBadRequest, "pubkey is a classical Ed25519 key: this server requires a hybrid "+
+			"Ed25519 + ML-DSA-65 key; install the current rmmcollector and enroll again")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "pubkey must be a base64 hybrid Ed25519 + ML-DSA-65 public key")
+		return
+	}
+	pubkey := pub.Bytes()
 	boxPub, err := base64.StdEncoding.DecodeString(req.BoxPubkey)
-	if err != nil || len(boxPub) != 32 {
-		writeError(w, http.StatusBadRequest, "box_pubkey must be a base64 X25519 public key")
+	if err != nil || !credbox.ValidPublicKey(boxPub) {
+		writeError(w, http.StatusBadRequest, "box_pubkey must be a base64 X-Wing (ML-KEM-768 + X25519) public key; "+
+			"install the current rmmcollector and enroll again")
 		return
 	}
 
@@ -98,6 +109,7 @@ func (s *Server) handleCollectorEnroll(w http.ResponseWriter, r *http.Request) {
 		id, err = store.CreateCollector(ctx, tx, tok.TenantID, store.NewCollector{
 			SiteID: tok.SiteID, Name: req.Hostname, Hostname: req.Hostname, MachineID: req.MachineID,
 			OS: req.OS, Arch: req.Arch, Version: req.Version, Pubkey: pubkey, BoxPubkey: boxPub, IP: ip,
+			KeyScheme: store.KeySchemeHybrid, BoxScheme: credbox.SchemeName,
 		})
 		if err != nil {
 			return err
@@ -119,28 +131,32 @@ func (s *Server) handleCollectorEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid enrollment token")
 		return
 	}
-	writeJSON(w, http.StatusCreated, hardware.EnrollResponse{CollectorID: id.String()})
+	writeJSON(w, http.StatusCreated, hardware.EnrollResponse{CollectorID: id.String(), TenantID: tok.TenantID.String()})
 }
 
 var errRefused = errors.New("refused")
 
-// verifyCollectorSig checks the collector signature headers over msg
-// and returns the collector and its tenant.
-func (s *Server) verifyCollectorSig(r *http.Request, msg []byte) (collectorID, tenantID uuid.UUID, err error) {
+// errCollectorMustReenroll: the collector's stored key is classical.
+var errCollectorMustReenroll = errors.New("collector identity key is classical Ed25519: re-enroll the collector")
+
+const collectorReenrollMessage = "this collector's identity key is classical Ed25519; the server requires a hybrid " +
+	"Ed25519 + ML-DSA-65 key. Re-enroll it with the current rmmcollector (docs/CRYPTO.md)"
+
+func collectorAuthError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCollectorMustReenroll) {
+		writeError(w, http.StatusUnauthorized, collectorReenrollMessage)
+		return
+	}
+	writeError(w, http.StatusUnauthorized, "collector authentication failed")
+}
+
+// verifyCollectorSig checks the collector signature headers over r's
+// method, request URI and body, returns the collector and its tenant,
+// and records the TLS facts of the request.
+func (s *Server) verifyCollectorSig(r *http.Request, body []byte) (collectorID, tenantID uuid.UUID, err error) {
 	collectorID, err = uuid.Parse(r.Header.Get(hardware.HeaderCollectorID))
 	if err != nil {
 		return uuid.Nil, uuid.Nil, errors.New("bad collector id")
-	}
-	ts, err := strconv.ParseInt(r.Header.Get(hardware.HeaderTimestamp), 10, 64)
-	if err != nil {
-		return uuid.Nil, uuid.Nil, errors.New("bad timestamp")
-	}
-	if d := time.Since(time.Unix(ts, 0)); d > devicesig.MaxSkew || d < -devicesig.MaxSkew {
-		return uuid.Nil, uuid.Nil, errors.New("timestamp outside skew window")
-	}
-	sig, err := base64.StdEncoding.DecodeString(r.Header.Get(hardware.HeaderSignature))
-	if err != nil {
-		return uuid.Nil, uuid.Nil, errors.New("bad signature encoding")
 	}
 	var c store.AuthCollector
 	err = s.Store.System(r.Context(), func(tx pgx.Tx) error {
@@ -151,21 +167,62 @@ func (s *Server) verifyCollectorSig(r *http.Request, msg []byte) (collectorID, t
 	if err != nil || c.Status != "active" {
 		return uuid.Nil, uuid.Nil, errors.New("unknown collector")
 	}
-	if !devicesig.VerifyRequest(ed25519.PublicKey(c.Pubkey), ts, msg, sig) {
+	pub, err := hybridsig.ParsePublicKey(c.Pubkey)
+	if errors.Is(err, hybridsig.ErrClassicalKey) {
+		return uuid.Nil, uuid.Nil, errCollectorMustReenroll
+	}
+	if err != nil {
+		return uuid.Nil, uuid.Nil, errors.New("stored collector key unreadable")
+	}
+	h, err := devicesig.ParseHTTP(r, devicesig.RoleCollector, time.Now())
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if err := devicesig.VerifyHTTP(pub, devicesig.RoleCollector, h, r, body); err != nil {
 		return uuid.Nil, uuid.Nil, errors.New("bad signature")
 	}
 	return collectorID, c.TenantID, nil
 }
 
+// collectorTLS is what is known about the TLS of a collector request:
+// what the TLS front saw, and what the collector says it negotiated
+// (X-Client-TLS: "<protocol>; <group>", informational).
+func (s *Server) collectorTLS(r *http.Request) store.TLSObservation {
+	f := tlsinfo.FromRequest(r, s.ClientIP)
+	o := store.TLSObservation{Protocol: f.Protocol, Cipher: f.Cipher, Group: f.Group}
+	o.ClientProtocol, o.ClientGroup = parseClientTLS(r.Header.Get(hardware.HeaderClientTLS))
+	return o
+}
+
+// parseClientTLS reads an X-Client-TLS value ("TLSv1.3; X25519MLKEM768").
+func parseClientTLS(v string) (protocol, group string) {
+	if len(v) > 128 {
+		return "", ""
+	}
+	p, g, _ := strings.Cut(v, ";")
+	clean := func(s string) string {
+		s = strings.TrimSpace(s)
+		for _, r := range s {
+			if r < 0x21 || r > 0x7e {
+				return ""
+			}
+		}
+		return s
+	}
+	return clean(p), tlsinfo.NormalizeGroup(clean(g))
+}
+
 // handleCollectorTargets returns the collector's enabled targets. The
-// password goes out only for a pinned certificate, sealed to the
-// collector's X25519 key: it is never readable in transit logs or by a
-// TLS-terminating proxy, and never sent to a BMC the collector could
-// not authenticate.
+// password goes out only for a pinned certificate, sealed with HPKE
+// X-Wing (ML-KEM-768 + X25519, shared/credbox) to the collector's key and
+// bound to tenant, collector and target: it is never readable in transit
+// logs, by a TLS-terminating proxy or by someone recording the traffic
+// for a future quantum computer, and never sent to a BMC the collector
+// could not authenticate.
 func (s *Server) handleCollectorTargets(w http.ResponseWriter, r *http.Request) {
-	collectorID, tenantID, err := s.verifyCollectorSig(r, []byte(r.URL.Path))
+	collectorID, tenantID, err := s.verifyCollectorSig(r, nil)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "collector authentication failed")
+		collectorAuthError(w, err)
 		return
 	}
 	if s.Box == nil {
@@ -178,12 +235,17 @@ func (s *Server) handleCollectorTargets(w http.ResponseWriter, r *http.Request) 
 		if err := store.TouchCollector(ctx, tx, collectorID, s.clientIP(r), r.Header.Get("X-Collector-Version")); err != nil {
 			return err
 		}
+		if err := store.RecordCollectorTLS(ctx, tx, collectorID, s.collectorTLS(r)); err != nil {
+			return err
+		}
 		c, err := store.GetCollector(ctx, tx, collectorID)
 		if err != nil {
 			return err
 		}
-		var recipient [32]byte
-		copy(recipient[:], c.BoxPubkey)
+		if c.BoxScheme != credbox.SchemeName {
+			// Enrolled before the switch: never seal to a classical key.
+			return errCollectorMustReenroll
+		}
 		targets, err := store.ListCollectorTargets(ctx, tx, collectorID)
 		if err != nil {
 			return err
@@ -199,7 +261,8 @@ func (s *Server) handleCollectorTargets(w http.ResponseWriter, r *http.Request) 
 					s.Log.Error("unseal BMC password failed", "target_id", t.ID, "error", err)
 					continue
 				}
-				sealed, err := box.SealAnonymous(nil, pw, &recipient, rand.Reader)
+				sealed, err := credbox.Seal(c.BoxPubkey, credbox.PurposeBMCPassword,
+					hardware.PasswordAD(tenantID.String(), collectorID.String(), t.ID.String()), pw)
 				if err != nil {
 					return err
 				}
@@ -210,6 +273,10 @@ func (s *Server) handleCollectorTargets(w http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	})
+	if errors.Is(err, errCollectorMustReenroll) {
+		collectorAuthError(w, err)
+		return
+	}
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -230,7 +297,7 @@ func (s *Server) handleCollectorSnapshots(w http.ResponseWriter, r *http.Request
 	}
 	collectorID, tenantID, err := s.verifyCollectorSig(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "collector authentication failed")
+		collectorAuthError(w, err)
 		return
 	}
 	var req hardware.SnapshotsRequest
@@ -253,6 +320,9 @@ func (s *Server) handleCollectorSnapshots(w http.ResponseWriter, r *http.Request
 	accepted := 0
 	err = s.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
 		if err := store.TouchCollector(ctx, tx, collectorID, s.clientIP(r), truncate(req.Version, 64)); err != nil {
+			return err
+		}
+		if err := store.RecordCollectorTLS(ctx, tx, collectorID, s.collectorTLS(r)); err != nil {
 			return err
 		}
 		for _, snap := range req.Snapshots {

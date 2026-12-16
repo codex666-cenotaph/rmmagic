@@ -683,6 +683,18 @@ func assistantTools() []assistantTool {
 			},
 		},
 		{
+			def: tool("get_pqc_status", "Get the post-quantum cryptography status of this server and the fleet (read-only, "+
+				"measured): signature and sealing schemes with key fingerprints, secrets at rest and hashing, the TLS front "+
+				"(protocols, whether the hybrid X25519MLKEM768 key exchange is available, the certificate), internal links, "+
+				"per agent and collector the identity scheme and the TLS key exchange the server observed with a summary "+
+				"(fully hybrid / classical key exchange / must re-enroll / unknown), and what is outside our control. "+
+				"\"unknown\" means not observable, not a guess. Needs devices.read for the whole organization.",
+				map[string]any{}, nil),
+			build: func(map[string]any) (string, string, []byte, error) {
+				return "GET", "/api/v1/settings/pqc-status", nil, nil
+			},
+		},
+		{
 			def: tool("get_alert_knowledge", "Get the knowledge for an alert: what its rule means and how to check and fix it.",
 				map[string]any{"alert_id": strProp("Alert UUID.")}, []string{"alert_id"}),
 			build: func(a map[string]any) (string, string, []byte, error) {

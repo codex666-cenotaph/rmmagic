@@ -100,7 +100,7 @@ func (s *Server) handleAgentDiscovery(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 
@@ -173,7 +173,7 @@ func (s *Server) handleAgentMonitors(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 

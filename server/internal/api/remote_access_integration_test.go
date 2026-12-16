@@ -3,20 +3,16 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/gateway"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // testRemoteAccessFlow covers the ScreenConnect button inputs: the URL
@@ -40,25 +36,20 @@ func testRemoteAccessFlow(t *testing.T, baseURL string, alpha, beta *client, sit
 	}
 
 	// --- detection ---
-	enroll := func(hostname string) (string, ed25519.PrivateKey) {
+	enroll := func(hostname string) (string, *hybridsig.PrivateKey) {
 		tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
-		pub, priv, err := ed25519.GenerateKey(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		priv := newTestKey(t)
+		pub := priv.Public()
 		e := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
 			"token": tok["token"].(string), "hostname": hostname, "os": "windows", "arch": "amd64",
-			"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+			"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 		}, 201)
 		return e["device_id"].(string), priv
 	}
-	inventory := func(deviceID string, priv ed25519.PrivateKey, services []map[string]string) {
+	inventory := func(deviceID string, priv *hybridsig.PrivateKey, services []map[string]string) {
 		body, _ := json.Marshal(map[string]any{"hw": map[string]any{}, "packages": []any{}, "services": services})
-		unix := time.Now().Unix()
 		req, _ := http.NewRequest("POST", baseURL+"/agent/v1/inventory", bytes.NewReader(body))
-		req.Header.Set("X-Device-Id", deviceID)
-		req.Header.Set("X-Timestamp", strconv.FormatInt(unix, 10))
-		req.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(devicesig.SignRequest(priv, unix, body)))
+		signDeviceRequest(t, req, deviceID, priv, body)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

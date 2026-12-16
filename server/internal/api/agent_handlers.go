@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -16,11 +14,13 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // Agent-facing endpoints. These are "public" in the route registry
 // because no user session is involved; each performs its own device
-// authentication (enrollment token, or Ed25519 request signature).
+// authentication (enrollment token, or the device's hybrid Ed25519 +
+// ML-DSA-65 request signature, shared/devicesig).
 
 const (
 	maxStatsBatch = 120 // samples per request
@@ -41,7 +41,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		OS           string `json:"os"`
 		Arch         string `json:"arch"`
 		AgentVersion string `json:"agent_version"`
-		Pubkey       string `json:"pubkey"` // base64 raw Ed25519 public key
+		Pubkey       string `json:"pubkey"` // base64 hybrid public key (shared/hybridsig, 1988 bytes)
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -56,11 +56,21 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "token and hostname required")
 		return
 	}
-	pubkey, err := base64.StdEncoding.DecodeString(req.Pubkey)
-	if err != nil || len(pubkey) != ed25519.PublicKeySize {
-		writeError(w, http.StatusBadRequest, "pubkey must be a base64 Ed25519 public key")
+	if len(req.Pubkey) > 4096 {
+		writeError(w, http.StatusBadRequest, "pubkey too long")
 		return
 	}
+	pub, err := hybridsig.ParsePublicKeyText(req.Pubkey)
+	if errors.Is(err, hybridsig.ErrClassicalKey) {
+		writeError(w, http.StatusBadRequest, "pubkey is a classical Ed25519 key: this server requires a hybrid "+
+			"Ed25519 + ML-DSA-65 key; install the current agent and enroll again")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "pubkey must be a base64 hybrid Ed25519 + ML-DSA-65 public key")
+		return
+	}
+	pubkey := pub.Bytes()
 
 	ctx := r.Context()
 	var tok store.AuthEnrollmentToken
@@ -91,7 +101,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := store.AddDeviceCredential(ctx, tx, tok.TenantID, deviceID,
-			pubkey, devicesig.Fingerprint(pubkey)); err != nil {
+			pubkey, devicesig.Fingerprint(pub), store.KeySchemeHybrid); err != nil {
 			return err
 		}
 		return store.InsertAudit(ctx, tx, tok.TenantID, store.AuditEntry{
@@ -109,34 +119,40 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"device_id": deviceID})
 }
 
-// authDeviceRequest verifies the Ed25519 signature headers on an
-// agent-originated HTTP request whose signed message is the request body
-// (stats/inventory uploads).
+// authDeviceRequest verifies the device signature headers of an
+// agent-originated HTTP request over its method, request URI and body
+// (nil for a bodyless GET).
 func (s *Server) authDeviceRequest(r *http.Request, body []byte) (deviceID, tenantID uuid.UUID, err error) {
 	return s.verifyDeviceSig(r, body)
 }
 
-// verifyDeviceSig checks the X-Device-Id/X-Timestamp/X-Signature headers,
-// verifying the signature over msg. For body-carrying requests msg is the
-// body; for bodyless GETs (e.g. release download) the caller passes the
-// request path so the signature is still bound to the exact resource.
-func (s *Server) verifyDeviceSig(r *http.Request, msg []byte) (deviceID, tenantID uuid.UUID, err error) {
-	deviceID, err = uuid.Parse(r.Header.Get("X-Device-Id"))
+// errMustReenroll: the device's stored key is classical Ed25519. Its
+// private key lives on the device, so the only way forward is a new
+// enrollment with a current agent (docs/CRYPTO.md, "Re-enrolling").
+var errMustReenroll = errors.New("device identity key is classical Ed25519: re-enroll the agent")
+
+// mustReenrollMessage is what a refused device (and its logs) are told.
+const mustReenrollMessage = "this device's identity key is classical Ed25519; the server requires a hybrid " +
+	"Ed25519 + ML-DSA-65 key. Re-enroll the device with the current agent (docs/CRYPTO.md)"
+
+// deviceAuthError answers a failed device authentication: the re-enroll
+// message for a classical key, a generic refusal otherwise.
+func deviceAuthError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errMustReenroll) {
+		writeError(w, http.StatusUnauthorized, mustReenrollMessage)
+		return
+	}
+	writeError(w, http.StatusUnauthorized, "device authentication failed")
+}
+
+// verifyDeviceSig checks the X-Device-Id/X-Timestamp/X-Signature headers
+// (shared/devicesig): a hybrid signature over the device id, method,
+// request URI, timestamp and SHA-256 of body.
+func (s *Server) verifyDeviceSig(r *http.Request, body []byte) (deviceID, tenantID uuid.UUID, err error) {
+	deviceID, err = uuid.Parse(r.Header.Get(devicesig.HeaderDeviceID))
 	if err != nil {
 		return uuid.Nil, uuid.Nil, errors.New("bad device id")
 	}
-	ts, err := strconv.ParseInt(r.Header.Get("X-Timestamp"), 10, 64)
-	if err != nil {
-		return uuid.Nil, uuid.Nil, errors.New("bad timestamp")
-	}
-	if d := time.Since(time.Unix(ts, 0)); d > devicesig.MaxSkew || d < -devicesig.MaxSkew {
-		return uuid.Nil, uuid.Nil, errors.New("timestamp outside skew window")
-	}
-	sig, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Signature"))
-	if err != nil {
-		return uuid.Nil, uuid.Nil, errors.New("bad signature encoding")
-	}
-
 	var dev store.AuthDevice
 	err = s.Store.System(r.Context(), func(tx pgx.Tx) error {
 		var err error
@@ -146,7 +162,18 @@ func (s *Server) verifyDeviceSig(r *http.Request, msg []byte) (deviceID, tenantI
 	if err != nil || dev.Status != "active" {
 		return uuid.Nil, uuid.Nil, errors.New("unknown device")
 	}
-	if !devicesig.VerifyRequest(ed25519.PublicKey(dev.Pubkey), ts, msg, sig) {
+	pub, err := hybridsig.ParsePublicKey(dev.Pubkey)
+	if errors.Is(err, hybridsig.ErrClassicalKey) {
+		return uuid.Nil, uuid.Nil, errMustReenroll
+	}
+	if err != nil {
+		return uuid.Nil, uuid.Nil, errors.New("stored device key unreadable")
+	}
+	h, err := devicesig.ParseHTTP(r, devicesig.RoleDevice, time.Now())
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	if err := devicesig.VerifyHTTP(pub, devicesig.RoleDevice, h, r, body); err != nil {
 		return uuid.Nil, uuid.Nil, errors.New("bad signature")
 	}
 	return deviceID, dev.TenantID, nil
@@ -163,8 +190,8 @@ func (s *Server) handleAgentReleaseDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "bad release id")
 		return
 	}
-	if _, _, err := s.verifyDeviceSig(r, []byte(r.URL.Path)); err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+	if _, _, err := s.verifyDeviceSig(r, nil); err != nil {
+		deviceAuthError(w, err)
 		return
 	}
 	if s.Blobs == nil {
@@ -206,7 +233,7 @@ func (s *Server) handleAgentStats(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 
@@ -266,7 +293,7 @@ func (s *Server) handleAgentInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	deviceID, tenantID, err := s.authDeviceRequest(r, body)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "device authentication failed")
+		deviceAuthError(w, err)
 		return
 	}
 

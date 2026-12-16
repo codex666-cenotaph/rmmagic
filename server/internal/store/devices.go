@@ -27,11 +27,24 @@ type Device struct {
 	UpdateChannel string
 	LastSeenAt    *time.Time
 	CreatedAt     time.Time
+	// IdentityScheme is the scheme of the device's active identity key:
+	// "ed25519+ml-dsa-65" (hybrid), "ed25519" (classical: the device must
+	// re-enroll, it is refused at authentication), "" (no active key).
+	IdentityScheme string
 }
+
+// Identity key schemes (device_credentials.key_scheme, collectors.key_scheme).
+const (
+	KeySchemeHybrid    = "ed25519+ml-dsa-65"
+	KeySchemeClassical = "ed25519"
+)
 
 const deviceSelect = `
 	SELECT d.id, d.site_id, s.customer_id, s.name, c.name,
-	       d.hostname, d.os, d.arch, d.agent_version, d.status, d.tags, d.manual_tags, d.update_channel, d.last_seen_at, d.created_at
+	       d.hostname, d.os, d.arch, d.agent_version, d.status, d.tags, d.manual_tags, d.update_channel, d.last_seen_at, d.created_at,
+	       COALESCE((SELECT dc.key_scheme FROM device_credentials dc
+	                 WHERE dc.device_id = d.id AND dc.revoked_at IS NULL
+	                 ORDER BY dc.issued_at DESC LIMIT 1), '')
 	FROM devices d
 	JOIN sites s ON s.id = d.site_id
 	JOIN customers c ON c.id = s.customer_id`
@@ -39,7 +52,8 @@ const deviceSelect = `
 func scanDevice(row pgx.Row) (Device, error) {
 	var d Device
 	err := row.Scan(&d.ID, &d.SiteID, &d.CustomerID, &d.SiteName, &d.CustomerName,
-		&d.Hostname, &d.OS, &d.Arch, &d.AgentVersion, &d.Status, &d.Tags, &d.ManualTags, &d.UpdateChannel, &d.LastSeenAt, &d.CreatedAt)
+		&d.Hostname, &d.OS, &d.Arch, &d.AgentVersion, &d.Status, &d.Tags, &d.ManualTags, &d.UpdateChannel, &d.LastSeenAt, &d.CreatedAt,
+		&d.IdentityScheme)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -76,10 +90,45 @@ func CreateDevice(ctx context.Context, tx pgx.Tx, tenantID, siteID uuid.UUID, ho
 	return id, err
 }
 
-func AddDeviceCredential(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, pubkey, fingerprint []byte) error {
+// AddDeviceCredential stores a device's identity key. scheme is
+// KeySchemeHybrid for every key enrolled now (KeySchemeClassical only in
+// tests that model a device enrolled before the switch).
+func AddDeviceCredential(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, pubkey, fingerprint []byte, scheme string) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO device_credentials (tenant_id, device_id, pubkey, fingerprint)
-		VALUES ($1, $2, $3, $4)`, tenantID, deviceID, pubkey, fingerprint)
+		INSERT INTO device_credentials (tenant_id, device_id, pubkey, fingerprint, key_scheme)
+		VALUES ($1, $2, $3, $4, $5)`, tenantID, deviceID, pubkey, fingerprint, scheme)
+	return err
+}
+
+// TLSObservation is what is known about the TLS of one connection: from
+// the server's TLS front (authoritative) and as the client reported it
+// (informational, may be empty).
+type TLSObservation struct {
+	Protocol, Cipher, Group     string
+	ClientProtocol, ClientGroup string
+}
+
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// RecordDeviceTLS stores the TLS facts of a device's gateway connection.
+// Front facts are only overwritten when known, so a connection whose TLS
+// the server could not observe does not erase the last observation.
+func RecordDeviceTLS(ctx context.Context, tx pgx.Tx, id uuid.UUID, o TLSObservation) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE devices SET
+		    tls_protocol = COALESCE($2, tls_protocol),
+		    tls_cipher   = CASE WHEN $2::text IS NULL THEN tls_cipher ELSE $3 END,
+		    tls_group    = CASE WHEN $2::text IS NULL THEN tls_group ELSE $4 END,
+		    tls_seen_at  = CASE WHEN $2::text IS NULL THEN tls_seen_at ELSE now() END,
+		    tls_client_protocol = COALESCE($5, tls_client_protocol),
+		    tls_client_group    = CASE WHEN $5::text IS NULL THEN tls_client_group ELSE $6 END
+		WHERE id = $1`, id, nullIfEmpty(o.Protocol), nullIfEmpty(o.Cipher), nullIfEmpty(o.Group),
+		nullIfEmpty(o.ClientProtocol), nullIfEmpty(o.ClientGroup))
 	return err
 }
 

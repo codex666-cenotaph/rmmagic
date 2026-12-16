@@ -575,8 +575,10 @@ func (x *AuthChallenge) GetNonce() []byte {
 	return nil
 }
 
-// AuthResponse proves device identity: signature is Ed25519 over the
-// challenge nonce using the key generated at enrollment.
+// AuthResponse proves device identity: signature is the hybrid Ed25519 +
+// ML-DSA-65 signature (shared/devicesig, domain rmm/device/connect/v2)
+// over the device id and challenge nonce, with the key generated at
+// enrollment.
 type AuthResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
@@ -641,8 +643,16 @@ type Hello struct {
 	Hostname        string                 `protobuf:"bytes,5,opt,name=hostname,proto3" json:"hostname,omitempty"`
 	// Command IDs the agent has results buffered for (delivered next).
 	PendingResultIds []string `protobuf:"bytes,6,rep,name=pending_result_ids,json=pendingResultIds,proto3" json:"pending_result_ids,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// TLS of this connection as the agent's TLS stack negotiated it (Go's
+	// tls.ConnectionState): "TLS 1.3", cipher suite name, key exchange group
+	// name (e.g. "X25519MLKEM768"). Informational only: the server records
+	// it next to what its own TLS front observed and never bases a security
+	// decision on the agent's claim. Empty over plain HTTP.
+	TlsVersion    string `protobuf:"bytes,7,opt,name=tls_version,json=tlsVersion,proto3" json:"tls_version,omitempty"`
+	TlsCipher     string `protobuf:"bytes,8,opt,name=tls_cipher,json=tlsCipher,proto3" json:"tls_cipher,omitempty"`
+	TlsGroup      string `protobuf:"bytes,9,opt,name=tls_group,json=tlsGroup,proto3" json:"tls_group,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -717,16 +727,38 @@ func (x *Hello) GetPendingResultIds() []string {
 	return nil
 }
 
+func (x *Hello) GetTlsVersion() string {
+	if x != nil {
+		return x.TlsVersion
+	}
+	return ""
+}
+
+func (x *Hello) GetTlsCipher() string {
+	if x != nil {
+		return x.TlsCipher
+	}
+	return ""
+}
+
+func (x *Hello) GetTlsGroup() string {
+	if x != nil {
+		return x.TlsGroup
+	}
+	return ""
+}
+
 type HelloAck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Server time, lets agents detect clock skew for cert validation.
 	ServerTime *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
 	// Heartbeat interval the agent must use, in seconds.
 	HeartbeatIntervalS uint32 `protobuf:"varint,2,opt,name=heartbeat_interval_s,json=heartbeatIntervalS,proto3" json:"heartbeat_interval_s,omitempty"`
-	// Ed25519 public key the server signs CommandRequest and Decommission
+	// Hybrid Ed25519 + ML-DSA-65 public key (shared/hybridsig encoding, 1988
+	// bytes) the server signs CommandRequest, Decommission and pack-bundle
 	// frames with (shared/cmdsig). The agent pins the first one it sees in
-	// its identity and from then on refuses unsigned or mis-signed frames.
-	// Empty when the server has no signing key (no RMM_MASTER_KEY).
+	// its identity and from then on refuses unsigned or mis-signed frames;
+	// with no key pinned it refuses them all.
 	CommandPubkey []byte `protobuf:"bytes,3,opt,name=command_pubkey,json=commandPubkey,proto3" json:"command_pubkey,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -877,8 +909,9 @@ type CommandRequest struct {
 	// status EXPIRED instead.
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	TimeoutS  uint32                 `protobuf:"varint,5,opt,name=timeout_s,json=timeoutS,proto3" json:"timeout_s,omitempty"`
-	// Ed25519 signature over cmdsig.CommandMessage: the device it is for,
-	// command_id, kind, sha256(spec), expires_at and timeout_s.
+	// Hybrid signature (shared/cmdsig, domain rmm/server/command/v2) over
+	// cmdsig.CommandMessage: the device it is for, command_id, kind,
+	// sha256(spec), expires_at and timeout_s.
 	Signature     []byte `protobuf:"bytes,6,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1269,14 +1302,16 @@ func (x *ShellStop) GetSessionId() string {
 }
 
 // UpdateOffer tells the agent a new signed release is available. The
-// agent downloads over HTTPS, verifies sha256 AND the Ed25519 signature
-// against its embedded trusted keys before swapping binaries.
+// agent downloads over HTTPS, verifies sha256 AND the hybrid Ed25519 +
+// ML-DSA-65 signature against its embedded trusted keys before swapping
+// binaries.
 type UpdateOffer struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Version string                 `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
 	Url     string                 `protobuf:"bytes,2,opt,name=url,proto3" json:"url,omitempty"`
 	Sha256  string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	// minisign/Ed25519 signature over the binary.
+	// Hybrid signature (shared/hybridsig, domain rmm/release/agent-update/v2)
+	// over the binary.
 	Signature     []byte `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1405,8 +1440,9 @@ func (x *UpdateStatus) GetError() string {
 type Decommission struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Uninstall bool                   `protobuf:"varint,1,opt,name=uninstall,proto3" json:"uninstall,omitempty"`
-	// Ed25519 signature over cmdsig.DecommissionMessage (device, uninstall,
-	// issued_at), with the HelloAck command_pubkey key.
+	// Hybrid signature (domain rmm/server/decommission/v2) over
+	// cmdsig.DecommissionMessage (device, uninstall, issued_at), with the
+	// HelloAck command_pubkey key.
 	Signature     []byte                 `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
 	IssuedAt      *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1498,14 +1534,19 @@ const file_rmm_v1_agent_proto_rawDesc = "" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"I\n" +
 	"\fAuthResponse\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1c\n" +
-	"\tsignature\x18\x02 \x01(\fR\tsignature\"\xc5\x01\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\"\xa2\x02\n" +
 	"\x05Hello\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12#\n" +
 	"\ragent_version\x18\x02 \x01(\tR\fagentVersion\x12\x0e\n" +
 	"\x02os\x18\x03 \x01(\tR\x02os\x12\x12\n" +
 	"\x04arch\x18\x04 \x01(\tR\x04arch\x12\x1a\n" +
 	"\bhostname\x18\x05 \x01(\tR\bhostname\x12,\n" +
-	"\x12pending_result_ids\x18\x06 \x03(\tR\x10pendingResultIds\"\xa0\x01\n" +
+	"\x12pending_result_ids\x18\x06 \x03(\tR\x10pendingResultIds\x12\x1f\n" +
+	"\vtls_version\x18\a \x01(\tR\n" +
+	"tlsVersion\x12\x1d\n" +
+	"\n" +
+	"tls_cipher\x18\b \x01(\tR\ttlsCipher\x12\x1b\n" +
+	"\ttls_group\x18\t \x01(\tR\btlsGroup\"\xa0\x01\n" +
 	"\bHelloAck\x12;\n" +
 	"\vserver_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"serverTime\x120\n" +

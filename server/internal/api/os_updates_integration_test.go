@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -21,6 +19,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -63,10 +62,10 @@ func TestOSUpdatesIntegration(t *testing.T) {
 	site := c.post(t, "/api/v1/customers/"+cust["id"].(string)+"/sites", obj{"name": "HQ"}, 201)
 	tok := c.post(t, "/api/v1/enrollment-tokens", obj{"site_id": site["id"], "max_uses": 10}, 201)
 	enroll := func(host, goos string) string {
-		pk, _, _ := ed25519.GenerateKey(nil)
+		pk := newTestKey(t).Public()
 		res := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 			"token": tok["token"], "hostname": host, "os": goos, "arch": "amd64",
-			"agent_version": "1.0.0", "pubkey": base64.StdEncoding.EncodeToString(pk),
+			"agent_version": "1.0.0", "pubkey": hybridsig.EncodePublicKeyText(pk),
 		}, 201)
 		return res["device_id"].(string)
 	}

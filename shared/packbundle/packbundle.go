@@ -22,7 +22,6 @@
 package packbundle
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +30,7 @@ import (
 	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/shared/cmdsig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // FormatVersion is the payload format. An agent refuses another format
@@ -166,8 +166,8 @@ type Monitor struct {
 }
 
 // Sign encodes p and signs it with key.
-func Sign(key ed25519.PrivateKey, p Payload) (Envelope, error) {
-	if len(key) != ed25519.PrivateKeySize {
+func Sign(key *hybridsig.PrivateKey, p Payload) (Envelope, error) {
+	if key == nil {
 		return Envelope{}, errors.New("no signing key")
 	}
 	if p.Packs == nil {
@@ -180,8 +180,11 @@ func Sign(key ed25519.PrivateKey, p Payload) (Envelope, error) {
 	if len(raw) > MaxPayloadBytes {
 		return Envelope{}, fmt.Errorf("bundle payload is larger than %d bytes", MaxPayloadBytes)
 	}
-	return Envelope{Payload: raw,
-		Signature: cmdsig.Sign(key, cmdsig.PackBundleMessage(p.DeviceID, p.IssuedAtMs, p.ExpiresAtMs, raw))}, nil
+	sig, err := cmdsig.Sign(key, cmdsig.PackBundle, cmdsig.PackBundleMessage(p.DeviceID, p.IssuedAtMs, p.ExpiresAtMs, raw))
+	if err != nil {
+		return Envelope{}, err
+	}
+	return Envelope{Payload: raw, Signature: sig}, nil
 }
 
 // Errors of Open.
@@ -197,7 +200,7 @@ var (
 // agent accepted last (0 for none): the new one must be strictly newer.
 // Content is validated as well, so a signed but malformed bundle (a
 // server bug) is refused as a whole.
-func Open(env Envelope, pinned ed25519.PublicKey, deviceID string, lastIssuedMs int64, now time.Time) (Payload, error) {
+func Open(env Envelope, pinned *hybridsig.PublicKey, deviceID string, lastIssuedMs int64, now time.Time) (Payload, error) {
 	p, err := verify(env, pinned, deviceID, now)
 	if err != nil {
 		return Payload{}, err
@@ -211,7 +214,7 @@ func Open(env Envelope, pinned ed25519.PublicKey, deviceID string, lastIssuedMs 
 // Reopen verifies a bundle the agent stored itself (after a restart):
 // same checks as Open, but the stored bundle is the last one accepted,
 // so its issued-at must equal lastIssuedMs rather than exceed it.
-func Reopen(env Envelope, pinned ed25519.PublicKey, deviceID string, lastIssuedMs int64, now time.Time) (Payload, error) {
+func Reopen(env Envelope, pinned *hybridsig.PublicKey, deviceID string, lastIssuedMs int64, now time.Time) (Payload, error) {
 	p, err := verify(env, pinned, deviceID, now)
 	if err != nil {
 		return Payload{}, err
@@ -222,8 +225,8 @@ func Reopen(env Envelope, pinned ed25519.PublicKey, deviceID string, lastIssuedM
 	return p, nil
 }
 
-func verify(env Envelope, pinned ed25519.PublicKey, deviceID string, now time.Time) (Payload, error) {
-	if len(pinned) != ed25519.PublicKeySize {
+func verify(env Envelope, pinned *hybridsig.PublicKey, deviceID string, now time.Time) (Payload, error) {
+	if pinned == nil {
 		return Payload{}, ErrNoKey
 	}
 	if len(env.Payload) == 0 || len(env.Payload) > MaxPayloadBytes {
@@ -235,7 +238,8 @@ func verify(env Envelope, pinned ed25519.PublicKey, deviceID string, now time.Ti
 	}
 	// The message is rebuilt with our own device id: a bundle signed for
 	// another device fails here even if it names us in the payload.
-	if !cmdsig.Verify(pinned, cmdsig.PackBundleMessage(deviceID, p.IssuedAtMs, p.ExpiresAtMs, env.Payload), env.Signature) {
+	if len(env.Signature) != hybridsig.SignatureSize ||
+		!cmdsig.Verify(pinned, cmdsig.PackBundle, cmdsig.PackBundleMessage(deviceID, p.IssuedAtMs, p.ExpiresAtMs, env.Payload), env.Signature) {
 		return Payload{}, ErrSignature
 	}
 	if p.DeviceID != deviceID {

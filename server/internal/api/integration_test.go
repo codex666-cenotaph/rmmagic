@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -35,7 +34,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	rmmpb "github.com/codex666-cenotaph/rmmagic/shared/rmmpb/rmm/v1"
 )
 
@@ -490,13 +489,11 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 
 	// Enroll and connect a Linux device.
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	priv := newTestKey(t)
+	pub := priv.Public()
 	enrolled := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
 		"token": tok["token"].(string), "hostname": "app-box", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)
 	deviceID := enrolled["device_id"].(string)
 
@@ -508,7 +505,7 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	defer ws.Close(websocket.StatusNormalClosure, "")
 	ch := wsRead(t, ctx, ws)
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{AuthResponse: &rmmpb.AuthResponse{
-		DeviceId: deviceID, Signature: devicesig.SignChallenge(priv, ch.GetAuthChallenge().GetNonce())}}})
+		DeviceId: deviceID, Signature: challengeSig(t, priv, deviceID, ch.GetAuthChallenge().GetNonce())}}})
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
 		ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: "app-box"}}})
 	if wsRead(t, ctx, ws).GetHelloAck() == nil {
@@ -561,10 +558,10 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	// --- Signed, server-hosted release: register metadata, upload binary,
 	// roll out, download over device-authed endpoint ---
 	binary := []byte("pretend new agent binary bytes")
-	_, relPriv, _ := ed25519.GenerateKey(nil)
+	relPriv := newTestKey(t)
 	sum := sha256.Sum256(binary)
 	shaHex := hex.EncodeToString(sum[:])
-	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(relPriv, binary))
+	sig := base64.StdEncoding.EncodeToString(releaseSig(t, relPriv, binary))
 
 	// Server-hosted release: metadata first, no external URL.
 	created := alpha.post(t, "/api/v1/agent-releases", obj{
@@ -621,11 +618,8 @@ func testAppsAndUpdatesFlow(t *testing.T, baseURL string, alpha, beta *client, s
 	}
 
 	// Device-signed GET returns the exact bytes; unauthenticated GET is 401.
-	tsig := time.Now().Unix()
 	dreq, _ := http.NewRequest("GET", baseURL+dlPath, nil)
-	dreq.Header.Set("X-Device-Id", deviceID)
-	dreq.Header.Set("X-Timestamp", strconv.FormatInt(tsig, 10))
-	dreq.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(devicesig.SignRequest(priv, tsig, []byte(dlPath))))
+	signDeviceRequest(t, dreq, deviceID, priv, nil)
 	dresp, err := http.DefaultClient.Do(dreq)
 	if err != nil {
 		t.Fatal(err)
@@ -729,21 +723,19 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	}
 
 	// Enroll a fake agent.
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	priv := newTestKey(t)
+	pub := priv.Public()
 	anon := newClient(t, baseURL)
 	enrolled := anon.post(t, "/agent/v1/enroll", obj{
 		"token": enrollToken, "hostname": "test-box", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)
 	deviceID := enrolled["device_id"].(string)
 
 	// Single-use token: second enrollment must fail.
 	anon.post(t, "/agent/v1/enroll", obj{
 		"token": enrollToken, "hostname": "test-box-2", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 401)
 
 	// Connect to the gateway with challenge-response auth.
@@ -760,7 +752,7 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 		t.Fatalf("expected 32-byte nonce, got %d", len(nonce))
 	}
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{
-		AuthResponse: &rmmpb.AuthResponse{DeviceId: deviceID, Signature: devicesig.SignChallenge(priv, nonce)},
+		AuthResponse: &rmmpb.AuthResponse{DeviceId: deviceID, Signature: challengeSig(t, priv, deviceID, nonce)},
 	}})
 	wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
 		ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: "test-box",
@@ -811,10 +803,15 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 			t.Fatalf("stats post: got %d want %d", resp.StatusCode, wantStatus)
 		}
 	}
-	doSigned(devicesig.SignRequest(priv, unix, statsBody), 202)
+	doSigned(requestSig(t, priv, deviceID, "POST", "/agent/v1/stats", unix, statsBody), 202)
 	// Wrong key must be rejected.
-	_, otherKey, _ := ed25519.GenerateKey(nil)
-	doSigned(devicesig.SignRequest(otherKey, unix, statsBody), 401)
+	otherKey := newTestKey(t)
+	doSigned(requestSig(t, otherKey, deviceID, "POST", "/agent/v1/stats", unix, statsBody), 401)
+	// A signature for another endpoint (or method) is no signature for this one.
+	doSigned(requestSig(t, priv, deviceID, "POST", "/agent/v1/inventory", unix, statsBody), 401)
+	doSigned(requestSig(t, priv, deviceID, "PUT", "/agent/v1/stats", unix, statsBody), 401)
+	// A stripped (Ed25519-only) signature is refused.
+	doSigned(requestSig(t, priv, deviceID, "POST", "/agent/v1/stats", unix, statsBody)[:68], 401)
 
 	samples := alpha.get(t, "/api/v1/devices/"+deviceID+"/stats", 200)["samples"].([]any)
 	if len(samples) != 1 {
@@ -943,7 +940,7 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 	wsWrite(t, ctx, ws2, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{
 		AuthResponse: &rmmpb.AuthResponse{
 			DeviceId:  deviceID,
-			Signature: devicesig.SignChallenge(priv, env.GetAuthChallenge().GetNonce()),
+			Signature: challengeSig(t, priv, deviceID, env.GetAuthChallenge().GetNonce()),
 		},
 	}})
 	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -953,14 +950,14 @@ func testDeviceFlow(t *testing.T, baseURL string, alpha, beta *client, siteID st
 		t.Fatal("decommissioned device must not authenticate")
 	}
 	// Stats from a revoked device are rejected too.
-	doSigned(devicesig.SignRequest(priv, unix, statsBody), 401)
+	doSigned(requestSig(t, priv, deviceID, "POST", "/agent/v1/stats", unix, statsBody), 401)
 
 	// Token revocation.
 	tok2 := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID, "max_uses": 5}, 201)
 	alpha.req(t, "DELETE", "/api/v1/enrollment-tokens/"+tok2["id"].(string), nil, 204)
 	anon.post(t, "/agent/v1/enroll", obj{
 		"token": tok2["token"].(string), "hostname": "x", "os": "linux", "arch": "amd64",
-		"agent_version": "t", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "t", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 401)
 }
 
@@ -998,14 +995,12 @@ func testScriptsFlow(t *testing.T, baseURL string, alpha, beta *client, siteID s
 	// --- Enroll a fresh device for job testing ---
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
 	enrollToken := tok["token"].(string)
-	pub, priv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	priv := newTestKey(t)
+	pub := priv.Public()
 	anon := newClient(t, baseURL)
 	enrolled := anon.post(t, "/agent/v1/enroll", obj{
 		"token": enrollToken, "hostname": "job-box", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)
 	deviceID := enrolled["device_id"].(string)
 
@@ -1018,7 +1013,7 @@ func testScriptsFlow(t *testing.T, baseURL string, alpha, beta *client, siteID s
 		}
 		env := wsRead(t, ctx, ws)
 		wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_AuthResponse{
-			AuthResponse: &rmmpb.AuthResponse{DeviceId: deviceID, Signature: devicesig.SignChallenge(priv, env.GetAuthChallenge().GetNonce())},
+			AuthResponse: &rmmpb.AuthResponse{DeviceId: deviceID, Signature: challengeSig(t, priv, deviceID, env.GetAuthChallenge().GetNonce())},
 		}})
 		wsWrite(t, ctx, ws, &rmmpb.Envelope{Payload: &rmmpb.Envelope_Hello{Hello: &rmmpb.Hello{
 			ProtocolVersion: 1, AgentVersion: "0.0.0-test", Os: "linux", Arch: "amd64", Hostname: "job-box",
@@ -1213,13 +1208,10 @@ func testTargetsAndSchedulesFlow(t *testing.T, baseURL string, alpha, beta *clie
 	// scripts flow is still active, so the site now has 3 active devices.
 	enrollDevice := func(hostname string) string {
 		tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)
-		pub, _, err := ed25519.GenerateKey(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		pub := newTestKey(t).Public()
 		resp := newClient(t, baseURL).post(t, "/agent/v1/enroll", obj{
 			"token": tok["token"].(string), "hostname": hostname, "os": "linux", "arch": "amd64",
-			"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+			"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 		}, 201)
 		return resp["device_id"].(string)
 	}

@@ -466,6 +466,15 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			return r.do(ctx, "POST", "/api/v1/alerts/"+id+"/ack", nil, nil)
 		})
 
+	// --- Security ---
+	r.read("rmm_get_pqc_status", "Get the post-quantum cryptography status (read-only): the server's signature and sealing schemes and key fingerprints, "+
+		"secrets-at-rest and hashing, the TLS front (protocols, whether the hybrid X25519MLKEM768 key exchange is available, the certificate), "+
+		"internal links, and per agent and collector the identity scheme and the TLS key exchange the server observed, with a fleet summary "+
+		"(fully hybrid / classical key exchange / must re-enroll / unknown). Facts are measured; \"unknown\" means not observable. Requires devices.read for the whole organization.",
+		nil, func(ctx context.Context, a args) (json.RawMessage, error) {
+			return r.do(ctx, "GET", "/api/v1/settings/pqc-status", nil, nil)
+		})
+
 	// --- Audit ---
 	r.read("rmm_list_audit", "List recent audit-log entries. Requires audit.read.",
 		nil, func(ctx context.Context, a args) (json.RawMessage, error) {

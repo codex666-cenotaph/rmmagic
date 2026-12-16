@@ -3,16 +3,13 @@ package conn
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 )
 
 const (
@@ -147,16 +144,14 @@ func (a *Agent) uploadDiscovery(ctx context.Context, rep discovery.Report) (time
 // signedPost sends a device-signed JSON POST (same scheme as stats and
 // inventory uploads) and returns the response body on 202.
 func (a *Agent) signedPost(ctx context.Context, path string, body []byte) ([]byte, error) {
-	ts := time.Now().Unix()
 	req, err := http.NewRequestWithContext(ctx, "POST", a.ID.ServerURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Device-Id", a.ID.DeviceID)
-	req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
-	req.Header.Set("X-Signature",
-		base64.StdEncoding.EncodeToString(devicesig.SignRequest(a.Key, ts, body)))
+	if err := a.sign(req, body); err != nil {
+		return nil, err
+	}
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
 		return nil, err

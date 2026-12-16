@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +18,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/secrets"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
-	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // TestDiscoveryIntegration drives software discovery end to end against
@@ -65,20 +62,18 @@ func TestDiscoveryIntegration(t *testing.T) {
 	custID := alpha.post(t, "/api/v1/customers", obj{"name": "Acme"}, 201)["id"].(string)
 	siteID := alpha.post(t, "/api/v1/customers/"+custID+"/sites", obj{"name": "HQ", "timezone": "UTC"}, 201)["id"].(string)
 	tok := alpha.post(t, "/api/v1/enrollment-tokens", obj{"site_id": siteID}, 201)["token"].(string)
-	pub, key, _ := ed25519.GenerateKey(nil)
+	key := newTestKey(t)
+	pub := key.Public()
 	deviceID := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 		"token": tok, "hostname": "docker-host", "os": "linux", "arch": "amd64",
-		"agent_version": "0.0.0-test", "pubkey": base64.StdEncoding.EncodeToString(pub),
+		"agent_version": "0.0.0-test", "pubkey": hybridsig.EncodePublicKeyText(pub),
 	}, 201)["device_id"].(string)
 
-	signed := func(path string, body any, signKey ed25519.PrivateKey, want int) obj {
+	signed := func(path string, body any, signKey *hybridsig.PrivateKey, want int) obj {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		now := time.Now().Unix()
 		req, _ := http.NewRequest("POST", ts.URL+path, bytes.NewReader(raw))
-		req.Header.Set("X-Device-Id", deviceID)
-		req.Header.Set("X-Timestamp", strconv.FormatInt(now, 10))
-		req.Header.Set("X-Signature", base64.StdEncoding.EncodeToString(devicesig.SignRequest(signKey, now, raw)))
+		signDeviceRequest(t, req, deviceID, signKey, raw)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -118,7 +113,7 @@ func TestDiscoveryIntegration(t *testing.T) {
 	if resp := signed("/agent/v1/discovery", report(dockerDetection), key, 202); resp["interval_s"] != float64(7200) {
 		t.Fatalf("configured interval: %v", resp)
 	}
-	_, wrongKey, _ := ed25519.GenerateKey(nil)
+	wrongKey := newTestKey(t)
 	signed("/agent/v1/discovery", report(dockerDetection), wrongKey, 401)
 	signed("/agent/v1/discovery", report(obj{"name": "Not Valid!"}), key, 400)
 	signed("/agent/v1/discovery", report(dockerDetection, dockerDetection), key, 400)

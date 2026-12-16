@@ -296,28 +296,37 @@ fi
 # Agents only accept updates signed by the key they were built to trust, so
 # the key is generated once and kept: changing it orphans installed agents.
 
-if [[ -z "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
-  if command -v openssl >/dev/null 2>&1; then
-    RMM_UPDATE_SIGNING_KEY=$(openssl genpkey -algorithm ed25519 -outform DER | base64 | tr -d '\n')
-    printf "RMM_UPDATE_SIGNING_KEY='%s'\n" "$RMM_UPDATE_SIGNING_KEY" >> "$ENV_FILE"
-    export RMM_UPDATE_SIGNING_KEY
-    ok "Generated agent update-signing key (saved to $ENV_FILE — back it up; agents trust only this key)"
-    BUILD=true
-  else
-    info "openssl not found: skipping agent signing key (agents won't be auto-registered)"
-  fi
-fi
-
-# Agent build args (version, commit, update public key) — shared with
-# deploy/redeploy.sh so both build identical, registrable agents.
+# Agent build args (version, commit, update public key) and the rmmkey
+# helper — shared with deploy/redeploy.sh so both build identical,
+# registrable agents.
 # shellcheck source=deploy/lib/agent-build.sh
 source "$(dirname "${BASH_SOURCE[0]}")/deploy/lib/agent-build.sh"
+
+# The key is a hybrid Ed25519 + ML-DSA-65 key (docs/CRYPTO.md). A classical
+# Ed25519 key from before the switch is replaced: agents built from this
+# version verify only hybrid signatures, so it could sign nothing they accept.
+if [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]] && is_classical_update_key "$RMM_UPDATE_SIGNING_KEY"; then
+  info "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is a classical Ed25519 key: replacing it with a hybrid Ed25519 + ML-DSA-65 key"
+  sed -i.classical-key.bak '/^RMM_UPDATE_SIGNING_KEY=/d' "$ENV_FILE"
+  unset RMM_UPDATE_SIGNING_KEY
+fi
+if [[ -z "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
+  if RMM_UPDATE_SIGNING_KEY=$(rmmkey generate) && [[ -n "$RMM_UPDATE_SIGNING_KEY" ]]; then
+    printf "RMM_UPDATE_SIGNING_KEY='%s'\n" "$RMM_UPDATE_SIGNING_KEY" >> "$ENV_FILE"
+    export RMM_UPDATE_SIGNING_KEY
+    ok "Generated agent update-signing key (hybrid Ed25519 + ML-DSA-65; saved to $ENV_FILE — back it up; agents trust only this key)"
+    BUILD=true
+  else
+    unset RMM_UPDATE_SIGNING_KEY
+    info "could not run rmmkey (needs go or docker): skipping agent signing key (agents won't be auto-registered)"
+  fi
+fi
 
 # ── build or pull ─────────────────────────────────────────────────────────────
 
 if $BUILD; then
   if ! export_agent_build_args && [[ -n "${RMM_UPDATE_SIGNING_KEY:-}" ]]; then
-    die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid Ed25519 key"
+    die "RMM_UPDATE_SIGNING_KEY in $ENV_FILE is not a valid hybrid update key (see the error above)"
   fi
   info "Building images from source (agent ${AGENT_VERSION})..."
   if [[ -n "${CODESIGN_AZURE_VAULT:-}" ]]; then

@@ -1,18 +1,19 @@
 // Package update implements the agent side of signed auto-update:
-// download a release binary, verify its sha256 and a detached Ed25519
-// signature against the agent's embedded trusted keys, atomically swap the
-// running executable (keeping a .prev for rollback), and confirm the new
-// build is healthy before discarding the previous one.
+// download a release binary, verify its sha256 and a detached hybrid
+// Ed25519 + ML-DSA-65 signature (shared/hybridsig, domain
+// rmm/release/agent-update/v2) against the agent's embedded trusted keys,
+// atomically swap the running executable (keeping a .prev for rollback),
+// and confirm the new build is healthy before discarding the previous one.
 //
-// Trust: the agent never runs a binary it cannot verify. The signature is
-// raw Ed25519 over the exact bytes downloaded; the matching public key(s)
-// are embedded at build time via the TrustedKeysB64 ldflag so a rogue
-// server cannot push code. Multiple keys are supported for rotation.
+// Trust: the agent never runs a binary it cannot verify. The signature
+// covers the exact bytes downloaded and is valid only if both its Ed25519
+// and its ML-DSA-65 half verify; the matching public key(s) are embedded
+// at build time via the TrustedKeysB64 ldflag so a rogue server cannot
+// push code. Multiple keys are supported for rotation.
 package update
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -25,10 +26,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
-// TrustedKeysB64 is a comma-separated list of base64 (std) Ed25519 public
-// keys the agent trusts to sign releases. Injected at build time, e.g.:
+// TrustedKeysB64 is a comma-separated list of base64 (std) hybrid public
+// keys (shared/hybridsig encoding; `rmmkey public` prints one) the agent
+// trusts to sign releases. Injected at build time, e.g.:
 //
 //	-ldflags "-X github.com/.../agent/internal/update.TrustedKeysB64=AAAA..,BBBB.."
 //
@@ -47,9 +51,11 @@ const healthCheckWindow = 5 * time.Minute
 // markerName is the rollback marker persisted in the state dir.
 const markerName = "update.json"
 
-// TrustedKeys parses TrustedKeysB64 into Ed25519 public keys.
-func TrustedKeys() ([]ed25519.PublicKey, error) {
-	var keys []ed25519.PublicKey
+// TrustedKeys parses TrustedKeysB64 into hybrid public keys. A classical
+// Ed25519 key (a build configured with the old key format) is an error:
+// such a build refuses every update rather than trusting it.
+func TrustedKeys() ([]*hybridsig.PublicKey, error) {
+	var keys []*hybridsig.PublicKey
 	for _, part := range strings.Split(TrustedKeysB64, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -59,18 +65,19 @@ func TrustedKeys() ([]ed25519.PublicKey, error) {
 		if err != nil {
 			return nil, fmt.Errorf("bad trusted key encoding: %w", err)
 		}
-		if len(raw) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("bad trusted key length %d", len(raw))
+		k, err := hybridsig.ParsePublicKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("bad trusted key: %w", err)
 		}
-		keys = append(keys, ed25519.PublicKey(raw))
+		keys = append(keys, k)
 	}
 	return keys, nil
 }
 
-// Verify checks that data hashes to sha256Hex and carries a valid Ed25519
+// Verify checks that data hashes to sha256Hex and carries a valid hybrid
 // signature (base64) from one of the trusted keys. Returns nil only when
 // both the hash and a signature match.
-func Verify(data []byte, sha256Hex, signatureB64 string, keys []ed25519.PublicKey) error {
+func Verify(data []byte, sha256Hex, signatureB64 string, keys []*hybridsig.PublicKey) error {
 	if len(keys) == 0 {
 		return errors.New("no trusted update keys embedded; refusing update")
 	}
@@ -82,8 +89,11 @@ func Verify(data []byte, sha256Hex, signatureB64 string, keys []ed25519.PublicKe
 	if err != nil {
 		return fmt.Errorf("bad signature encoding: %w", err)
 	}
+	if !hybridsig.IsSignature(sig) {
+		return errors.New("signature is not a hybrid Ed25519 + ML-DSA-65 signature")
+	}
 	for _, k := range keys {
-		if ed25519.Verify(k, data, sig) {
+		if hybridsig.Verify(k, hybridsig.DomainAgentUpdate, data, sig) == nil {
 			return nil
 		}
 	}

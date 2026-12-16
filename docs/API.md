@@ -68,7 +68,7 @@ Requested permissions must be a subset of the caller's own.
 
 | Method/Path | Permission | Body / Response |
 |---|---|---|
-| GET /devices | devices.read | `{devices: [{id, site_id, site_name, customer_id, customer_name, hostname, os, arch, agent_version, status: "active"\|"decommissioned", tags, auto_tags, online: bool, health: "healthy"\|"warning"\|"critical"\|"unknown", away: {since, as_of} \| null, last_seen_at, created_at}]}` (scope-filtered). `tags` is the effective tag set (manual and automatic, what targeting reads); `auto_tags` the tags in it no person set (granted by monitoring packs, docs/PACKS.md "Automatic tags"). `away` is set while the device is offline and allowed to be (it does not run the Agent pack's offline rule): `health` is then its last known state, as of `away.as_of` (docs/PACKS.md "Offline devices") |
+| GET /devices | devices.read | `{devices: [{id, site_id, site_name, customer_id, customer_name, hostname, os, arch, agent_version, status: "active"\|"decommissioned", tags, auto_tags, online: bool, health: "healthy"\|"warning"\|"critical"\|"unknown", away: {since, as_of} \| null, last_seen_at, created_at}]}` (scope-filtered). `tags` is the effective tag set (manual and automatic, what targeting reads); `auto_tags` the tags in it no person set (granted by monitoring packs, docs/PACKS.md "Automatic tags"). `away` is set while the device is offline and allowed to be (it does not run the Agent pack's offline rule): `health` is then its last known state, as of `away.as_of` (docs/PACKS.md "Offline devices"). `identity_scheme` is the scheme of the device's identity key (`ed25519+ml-dsa-65`; `ed25519` for a key enrolled before the switch to post-quantum signatures) and `must_reenroll` is true for such an active device: the server refuses it (docs/CRYPTO.md) |
 | GET /devices/{id} | devices.read | one device object (shape above); `health` is the worst of its checks and its pack tree |
 | GET /devices/search?q=&state=&customer_id=&os=&tag=&sort=&page=&limit= | devices.read | one page of devices plus per-state counts: `state` `online`, `offline` and `stale` (offline > 24 h; both without away devices), `never`, `critical`, `warning`, `outdated`, `decommissioned`, `away` (offline workstations shown with their last known health); `tag` an exact tag (manual or automatic); `q` also matches tags |
 | GET /devices/{id}/tags | devices.read | `{tags, manual_tags, auto_tagging, details: [{tag, applied, manual, automatic, suppressed, blocked: "suppressed"\|"role_conflict"?, grants: [{pack_id, pack_name, reason, since, granted, observed, streak, pending: "add"\|"remove"?}]}]}` — where each tag comes from |
@@ -104,7 +104,7 @@ discovered. Override params:
 Alerts carry `rule_type: "pack"` with `pack_id` `core.docker` /
 `core.kubernetes` and `rule_id` `health`.
 
-Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
+Agent endpoints (device request signature, like `/agent/v1/stats`;
 unknown fields are ignored for forward compatibility):
 
 | Method/Path | Body | Response |
@@ -177,17 +177,19 @@ also alerts when the BMC can't be polled or its data is older than
 
 Served under `/collector/v1/` (not `/api/v1`). Every request except
 `enroll` is signed: headers `X-Collector-Id`, `X-Timestamp` (unix
-seconds, ±5 min) and `X-Signature` (base64 Ed25519, as for agent
-ingest requests in `shared/devicesig`: over the timestamp and the SHA-256
-of the body, or of the request path for GETs).
+seconds, ±5 min) and `X-Signature` (base64 of the 3377-byte hybrid
+Ed25519 + ML-DSA-65 signature, `shared/devicesig`, domain
+`rmm/collector/request/v2`: over the collector id, method, request URI,
+timestamp and SHA-256 of the body; docs/CRYPTO.md has the byte layout).
 
 | Method/Path | Body / Response |
 |---|---|
-| POST /collector/v1/enroll | `{token, hostname, machine_id, os, arch, version, pubkey, box_pubkey}` (base64 Ed25519 and X25519 keys) → 201 `{collector_id}`. 409 when `machine_id` is a CloudManager server's |
-| GET /collector/v1/targets | `{targets: [{id, name, address, username, password_box, tls_fingerprint, poll_interval_s}]}`: enabled targets assigned to this collector. `password_box` (sealed to `box_pubkey`) is empty until the certificate is pinned |
+| POST /collector/v1/enroll | `{token, hostname, machine_id, os, arch, version, pubkey, box_pubkey}` (base64 hybrid Ed25519 + ML-DSA-65 public key, 1988 bytes, and X-Wing public key, 1216 bytes; classical keys → 400) → 201 `{collector_id, tenant_id}`. 409 when `machine_id` is a CloudManager server's |
+| GET /collector/v1/targets | `{targets: [{id, name, address, username, password_box, tls_fingerprint, poll_interval_s}]}`: enabled targets assigned to this collector. `password_box` (HPKE X-Wing to `box_pubkey`, associated data tenant + collector + target; `shared/credbox`) is empty until the certificate is pinned |
 | POST /collector/v1/snapshots | `{snapshots: [...]}` (max 50) → `{accepted}`. Only targets assigned to this collector are stored; strings are truncated and lists capped |
 
-401 means the collector was revoked or deleted.
+401 means the collector was revoked or deleted, or (with a message that
+says so) that it was enrolled with classical keys and must re-enroll.
 
 ## Scripts
 
@@ -410,8 +412,10 @@ the reasons others were skipped.
 ## Agent updates
 
 Signed auto-update. `agent_releases` is a **global** catalog (shared across
-tenants) of binaries the agent verifies (sha256 + a detached Ed25519
-signature against an embedded trusted key) before atomically swapping and
+tenants) of binaries the agent verifies (sha256 + a detached hybrid
+Ed25519 + ML-DSA-65 signature, domain `rmm/release/agent-update/v2`,
+against an embedded trusted key; `POST /agent-releases` refuses a
+signature that is not in the hybrid format) before atomically swapping and
 restarting; a watchdog rolls back to the previous binary if the new one
 fails to reconnect. Rollouts and per-device update state are tenant-scoped.
 
@@ -440,7 +444,7 @@ over and updated when they reconnect while the job runs; the job completes
 once no device is outdated. Update phases (reported by the agent): `offered` → `downloading` →
 `verified` → `applied`, or `failed`/`rolled_back`. On `applied` the device's
 recorded `agent_version` advances. The release pipeline
-(`.github/workflows/release.yml`) builds, Ed25519-signs, and publishes
+(`.github/workflows/agent-release.yml`) builds, signs (`rmmkey sign`), and publishes
 binaries to a GitHub Release plus an `agent_releases.json` registration
 manifest.
 
@@ -453,7 +457,7 @@ agents need no extra credentials.
 
 | Method/Path | Auth | Response |
 |---|---|---|
-| GET /agent/v1/releases/{id}/download | device Ed25519 signature over the request path (`X-Device-Id`/`X-Timestamp`/`X-Signature`) | the binary (`application/octet-stream`) |
+| GET /agent/v1/releases/{id}/download | device request signature over method and request URI (`X-Device-Id`/`X-Timestamp`/`X-Signature`) | the binary (`application/octet-stream`) |
 
 The `UpdateOffer.url` is this relative path for server-hosted releases (the
 agent resolves it against its server URL and signs the request) or an
@@ -567,7 +571,7 @@ merge semantics, health tree, JSON shapes) is docs/PACKS.md.
 | GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}`, worst first, at most 1000 |
 | GET /devices/{id}/rule-history?pack_id=&rule_id=&instance=&from=&to= | devices.read (device) | one rule result's history (default the last 7 days): `{device_id, pack_id, rule_id, rule_name, instance, from, to, intervals: [{from, to, state}], seconds: {healthy, warning, critical, unknown, offline}, changes: [{at, from, to}], series: {monitor_id, value, unit, format, bucket_s, points: [{t, min, avg, max}], operator, warning, critical} \| null}` — `state` includes `none` (no result: pack not assigned/detected) and `offline` (an end-user device was offline: no data, not counted; not for the Agent pack); `series` only for numeric threshold rules, with the device's effective thresholds |
 
-Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
+Agent endpoints (device request signature, like `/agent/v1/stats`;
 agents built before 0.1.1 never call them). Details: docs/PACKS.md,
 "Agent phase".
 
@@ -584,6 +588,31 @@ Notification deliveries have the events `fired`, `resolved` and
 `severity_changed` (an open alert moved between warning and critical);
 webhooks send `alert.<event>` with `assignment_id`, `pack_id`, `rule_id`,
 `instance`, `pack_name`, `rule_name` in `alert` (`policy_id` is gone).
+
+## Post-quantum status
+
+| Method/Path | Permission | Response |
+|---|---|---|
+| GET /settings/pqc-status | devices.read (tenant-wide) | `{generated_at, server: [{id, title, rows: [{id, label, value, detail?, keys?, status}]}], fleet: {summary: {total, hybrid, classical_kex, must_reenroll, unknown}, items: [{kind: "agent"\|"collector", id, name, location, version, last_seen_at, identity, identity_status, sealing?, tls_protocol?, tls_cipher?, tls_group?, tls_seen_at?, client_tls?, kex_status, status: "hybrid"\|"classical_kex"\|"must_reenroll"\|"unknown", reason}]}, outside: [row]}` |
+
+Read-only and measured at request time (docs/CRYPTO.md, "Status page"):
+row `status` is `hybrid`, `symmetric` (quantum-resistant symmetric /
+hash), `classical`, `plaintext`, `unknown` (not observable), `missing`
+(not configured) or `not_used`. Server sections: `signatures`
+(command/bundle key and fingerprint, identity scheme, the update keys the
+bundled agents trust and the key this server signs with, the signature
+format of registered releases), `encryption` (BMC password sealing,
+secrets at rest, password and token hashing — password hashes are
+checked in the database), `tls` (the TLS front's own start-up facts, what
+this request negotiated, the served certificate) and `internal`
+(PostgreSQL from `pg_stat_ssl` of the server's own connection, object
+storage, NATS). TLS facts come from headers the bundled nginx sets
+(`X-RMM-TLS-Protocol`, `-Cipher`, `-Group`, `X-RMM-Front-TLS`) and are
+believed only from `RMM_TRUSTED_PROXIES`; otherwise they are `unknown`.
+Fleet items list active agents and collectors, worst first; key exchange
+is the server's observation of the current or last connection, `client_tls`
+what the client reports (informational). Also exposed to the assistant
+(`get_pqc_status`) and the MCP server (`rmm_get_pqc_status`).
 
 ## Audit log
 

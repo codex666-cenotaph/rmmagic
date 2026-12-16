@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +13,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/packrun"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 // packsCommand implements `rmmagent packs status|test`. Returns the exit
@@ -37,14 +36,14 @@ func packsCommand(log *slog.Logger, args []string) int {
 			fmt.Fprintln(os.Stderr, "no identity:", err)
 			return 1
 		}
-		var key ed25519.PublicKey
-		if b, err := base64.StdEncoding.DecodeString(id.CommandKey); err == nil && len(b) == ed25519.PublicKeySize {
-			key = b
+		var key *hybridsig.PublicKey
+		if id.CommandKey != "" {
+			key, _ = hybridsig.ParsePublicKeyText(id.CommandKey)
 		}
 		eng := discovery.NewEngine(log, *stateDir)
 		eng.StateDir = ""
 		r := &packrun.Runner{Log: log, StateDir: *stateDir, DeviceID: id.DeviceID,
-			PinnedKey: func() ed25519.PublicKey { return key }, Env: discovery.DefaultEnv(), Software: eng.Installed}
+			PinnedKey: func() *hybridsig.PublicKey { return key }, Env: discovery.DefaultEnv(), Software: eng.Installed}
 		out := map[string]any{"device_id": id.DeviceID, "key_pinned": key != nil}
 		if err := r.Load(); err != nil {
 			out["bundle_error"] = err.Error()

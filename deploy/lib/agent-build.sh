@@ -37,15 +37,40 @@ agent_version() {
   printf '%s' "$raw"
 }
 
-# Public half of an Ed25519 update-signing key (PEM, or base64 PKCS#8
-# DER as deploy.sh generates), as the raw base64 the agent embeds.
-update_public_key() {
-  local k="$1"
-  if [[ "$k" == *"-----BEGIN"* ]]; then
-    printf '%b' "$k" | openssl pkey -pubout -outform DER
+# rmmkey ARGS...: run the repository's key tool (shared/cmd/rmmkey: hybrid
+# Ed25519 + ML-DSA-65 update keys, docs/CRYPTO.md) with the Go toolchain
+# when the host has one, else in the golang image the server build uses
+# anyway. The private key only ever travels on stdin.
+rmmkey() {
+  local root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  if command -v go >/dev/null 2>&1; then
+    (cd "$root/shared" && GOWORK=off go run ./cmd/rmmkey "$@")
+  elif command -v docker >/dev/null 2>&1; then
+    docker run --rm -i -v "$root/shared:/src:ro" -w /src \
+      -e GOWORK=off -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+      golang:1.27-alpine go run ./cmd/rmmkey "$@"
   else
-    printf '%s' "$k" | base64 -d | openssl pkey -inform DER -pubout -outform DER
-  fi | tail -c 32 | base64 | tr -d '\n'
+    printf '\033[1;31mERROR\033[0m %s\n' "neither go nor docker found: cannot run rmmkey" >&2
+    return 1
+  fi
+}
+
+# Public half of a hybrid update-signing key (base64 or PEM, as `rmmkey
+# generate` prints it), as the base64 the agent embeds.
+update_public_key() {
+  printf '%s' "$1" | rmmkey public
+}
+
+# is_classical_update_key KEY: true for an Ed25519 key in one of the forms
+# this variable held before the switch to hybrid keys (PKCS#8 PEM, base64
+# PKCS#8 DER, base64 raw seed or key).
+is_classical_update_key() {
+  local k="$1" n
+  [[ "$k" == *"-----BEGIN PRIVATE KEY-----"* ]] && return 0
+  [[ "$k" == *"-----BEGIN"* ]] && return 1
+  n=$(printf '%s' "$k" | base64 -d 2>/dev/null | wc -c)
+  [[ "$n" == 48 || "$n" == 32 || "$n" == 64 ]]
 }
 
 # export_agent_build_args sets AGENT_VERSION, AGENT_COMMIT and
@@ -71,13 +96,13 @@ export_agent_build_args() {
     printf '\033[1;33mWARN\033[0m %s\n' "RMM_UPDATE_SIGNING_KEY is not set: the bundled agents (${AGENT_VERSION}) will refuse updates and won't be registered as a release" >&2
     return 1
   fi
-  if ! command -v openssl >/dev/null 2>&1; then
-    printf '\033[1;33mWARN\033[0m %s\n' "openssl not found: can't derive the update public key; bundled agents won't be registered" >&2
+  if is_classical_update_key "$key"; then
+    printf '\033[1;31mERROR\033[0m %s\n' "RMM_UPDATE_SIGNING_KEY is a classical Ed25519 key; agents now verify only hybrid Ed25519 + ML-DSA-65 signatures. Generate a new one (deploy.sh replaces it for you, or: (cd shared && go run ./cmd/rmmkey generate)) and store it in .env" >&2
     return 1
   fi
   if ! TRUSTED_UPDATE_KEYS=$(update_public_key "$key") || [[ -z "$TRUSTED_UPDATE_KEYS" ]]; then
     TRUSTED_UPDATE_KEYS=""
-    printf '\033[1;31mERROR\033[0m %s\n' "RMM_UPDATE_SIGNING_KEY is not a valid Ed25519 key" >&2
+    printf '\033[1;31mERROR\033[0m %s\n' "RMM_UPDATE_SIGNING_KEY is not a valid hybrid update key (rmmkey generate)" >&2
     return 1
   fi
   export TRUSTED_UPDATE_KEYS

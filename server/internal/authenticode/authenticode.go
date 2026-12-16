@@ -55,6 +55,10 @@ type Cert struct {
 	NotBefore    time.Time `json:"not_before"`
 	NotAfter     time.Time `json:"not_after"`
 	CodeSigning  bool      `json:"code_signing"`
+	// KeyAlgorithm is the certificate's public key ("RSA 3072", "ECDSA
+	// P-256"); SignatureAlgorithm how its issuer signed it.
+	KeyAlgorithm       string `json:"key_algorithm,omitempty"`
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // Timestamp is the countersignature proving when the file was signed.
@@ -462,6 +466,9 @@ func summarize(c *x509.Certificate) Cert {
 		SerialNumber: strings.ToUpper(c.SerialNumber.Text(16)),
 		NotBefore:    c.NotBefore.UTC(),
 		NotAfter:     c.NotAfter.UTC(),
+
+		KeyAlgorithm:       KeyAlgorithm(c),
+		SignatureAlgorithm: c.SignatureAlgorithm.String(),
 	}
 	if len(c.Subject.Organization) > 0 {
 		out.Organization = c.Subject.Organization[0]
@@ -578,4 +585,15 @@ func displayName(c *x509.Certificate) string {
 		return c.Subject.CommonName
 	}
 	return c.Subject.String()
+}
+
+// KeyAlgorithm names a certificate's public key with its size.
+func KeyAlgorithm(c *x509.Certificate) string {
+	switch k := c.PublicKey.(type) {
+	case *rsa.PublicKey:
+		return fmt.Sprintf("RSA %d", k.N.BitLen())
+	case *ecdsa.PublicKey:
+		return "ECDSA " + k.Curve.Params().Name
+	}
+	return c.PublicKeyAlgorithm.String()
 }

@@ -1324,7 +1324,8 @@ requests/min per device) answers `{payload, signature}` (base64;
   on, packs also carry `tag_probes` — and usable packs whose tags need
   agent-side probes are delivered as probe-only entries to devices where
   they are not assigned ([Automatic tags](#automatic-tags)).
-- **Signature:** Ed25519 with the server's command-signing key (derived
+- **Signature:** hybrid Ed25519 + ML-DSA-65 (domain
+  `rmm/server/pack-bundle/v2`, docs/CRYPTO.md) with the server's command-signing key (derived
   from the master key; the key agents pin from HelloAck;
   `gateway.CommandSigningKey`) over
   `cmdsig.PackBundleMessage(device_id, issued_at_ms, expires_at_ms,

@@ -191,7 +191,7 @@ func (r *Runner) poll(ctx context.Context, t *target) hardware.Snapshot {
 		if err != nil {
 			return fail(errors.New("bad password box"), "")
 		}
-		pw, err := r.ID.OpenPassword(sealed)
+		pw, err := r.ID.OpenPassword(t.t.ID, sealed)
 		if err != nil {
 			return fail(err, "")
 		}

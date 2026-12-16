@@ -1,9 +1,9 @@
 package packbundle
 
 import (
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +25,8 @@ func samplePayload(issued time.Time) Payload {
 }
 
 func TestSignOpen(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
+	priv := newKey(t)
+	pub := priv.Public()
 	now := time.Now()
 	env, err := Sign(priv, samplePayload(now))
 	if err != nil {
@@ -48,8 +49,8 @@ func TestSignOpen(t *testing.T) {
 }
 
 func TestOpenRefuses(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
-	otherPub, otherPriv, _ := ed25519.GenerateKey(nil)
+	priv, otherPriv := newKey(t), newKey(t)
+	pub, otherPub := priv.Public(), otherPriv.Public()
 	now := time.Now()
 	good, _ := Sign(priv, samplePayload(now))
 
@@ -84,12 +85,13 @@ func TestOpenRefuses(t *testing.T) {
 	cases := []struct {
 		name string
 		env  Envelope
-		key  ed25519.PublicKey
+		key  *hybridsig.PublicKey
 		last int64
 		want error
 	}{
 		{"unpinned key", good, nil, 0, ErrNoKey},
-		{"corrupt pin", good, ed25519.PublicKey{1, 2}, 0, ErrNoKey},
+		{"stripped ML-DSA half", tamper(func(e *Envelope) { e.Signature = e.Signature[:68] }), pub, 0, ErrSignature},
+		{"oversized signature", tamper(func(e *Envelope) { e.Signature = append(e.Signature, 0) }), pub, 0, ErrSignature},
 		{"wrong key", otherKey, pub, 0, ErrSignature},
 		{"pinned other key", good, otherPub, 0, ErrSignature},
 		{"unsigned", tamper(func(e *Envelope) { e.Signature = nil }), pub, 0, ErrSignature},
@@ -162,4 +164,13 @@ func TestTagProbesValidation(t *testing.T) {
 	if strings.Contains(string(raw), "tag_probes") {
 		t.Fatal("tag_probes serialised when empty")
 	}
+}
+
+func newKey(t *testing.T) *hybridsig.PrivateKey {
+	t.Helper()
+	k, err := hybridsig.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
 }

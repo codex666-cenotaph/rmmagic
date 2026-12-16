@@ -5,8 +5,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -18,20 +16,23 @@ import (
 	"net/url"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/codex666-cenotaph/rmmagic/collector/internal/identity"
 	"github.com/codex666-cenotaph/rmmagic/shared/devicesig"
 	"github.com/codex666-cenotaph/rmmagic/shared/hardware"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
+	"github.com/codex666-cenotaph/rmmagic/shared/tlsconf"
 	"github.com/codex666-cenotaph/rmmagic/shared/version"
 )
 
 // HTTPClient builds the client for the server: system roots plus an
-// optional extra CA bundle (private PKI).
+// optional extra CA bundle (private PKI); TLS 1.3 only, with the hybrid
+// post-quantum key exchange offered (shared/tlsconf).
 func HTTPClient(caFile string) (*http.Client, error) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	cfg := tlsconf.Client()
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {
@@ -105,8 +106,8 @@ func Enroll(ctx context.Context, hc *http.Client, id *identity.Identity, token s
 	req := hardware.EnrollRequest{
 		Token: token, Hostname: host, MachineID: readMachineID(),
 		OS: runtime.GOOS, Arch: runtime.GOARCH, Version: version.Version,
-		Pubkey:    base64.StdEncoding.EncodeToString(id.SignKey.Public().(ed25519.PublicKey)),
-		BoxPubkey: base64.StdEncoding.EncodeToString(id.BoxPub[:]),
+		Pubkey:    hybridsig.EncodePublicKeyText(id.SignKey().Public()),
+		BoxPubkey: base64.StdEncoding.EncodeToString(id.BoxPub),
 	}
 	raw, _ := json.Marshal(req)
 	hr, err := http.NewRequestWithContext(ctx, "POST", id.ServerURL+"/collector/v1/enroll", bytes.NewReader(raw))
@@ -124,10 +125,11 @@ func Enroll(ctx context.Context, hc *http.Client, id *identity.Identity, token s
 		return fmt.Errorf("enrollment refused (%d): %s", resp.StatusCode, serverMessage(body))
 	}
 	var out hardware.EnrollResponse
-	if err := json.Unmarshal(body, &out); err != nil || out.CollectorID == "" {
+	if err := json.Unmarshal(body, &out); err != nil || out.CollectorID == "" || out.TenantID == "" {
 		return fmt.Errorf("unexpected enrollment response: %s", body)
 	}
 	id.CollectorID = out.CollectorID
+	id.TenantID = out.TenantID
 	return nil
 }
 
@@ -145,6 +147,9 @@ func serverMessage(body []byte) string {
 type Client struct {
 	HTTP *http.Client
 	ID   *identity.Identity
+
+	tlsMu   sync.Mutex
+	lastTLS string // "<protocol>; <group>" of the last response
 }
 
 // ErrUnauthorized: the server no longer accepts this collector
@@ -152,19 +157,19 @@ type Client struct {
 var ErrUnauthorized = fmt.Errorf("the server refused the collector's signature (revoked?)")
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
-	signed := body
-	if method == "GET" {
-		signed = []byte(path)
-	}
 	hr, err := http.NewRequestWithContext(ctx, method, c.ID.ServerURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
-	hr.Header.Set(hardware.HeaderCollectorID, c.ID.CollectorID)
-	hr.Header.Set(hardware.HeaderTimestamp, strconv.FormatInt(now, 10))
-	hr.Header.Set(hardware.HeaderSignature, base64.StdEncoding.EncodeToString(devicesig.SignRequest(c.ID.SignKey, now, signed)))
+	if err := devicesig.SignHTTP(c.ID.SignKey(), devicesig.RoleCollector, c.ID.CollectorID, hr, body, time.Now()); err != nil {
+		return nil, err
+	}
 	hr.Header.Set("X-Collector-Version", version.Version)
+	c.tlsMu.Lock()
+	if c.lastTLS != "" {
+		hr.Header.Set(hardware.HeaderClientTLS, c.lastTLS)
+	}
+	c.tlsMu.Unlock()
 	if body != nil {
 		hr.Header.Set("Content-Type", "application/json")
 	}
@@ -173,8 +178,19 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) ([]by
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if p, _, g := tlsconf.Describe(resp.TLS); p != "" {
+		// Reported with the next request (informational).
+		c.tlsMu.Lock()
+		c.lastTLS = p + "; " + g
+		c.tlsMu.Unlock()
+	}
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode == http.StatusUnauthorized {
+		// Keep the server's reason (e.g. "re-enroll it with the current
+		// rmmcollector" for a collector enrolled with classical keys).
+		if msg := serverMessage(out); msg != "" {
+			return nil, fmt.Errorf("%w: %s", ErrUnauthorized, msg)
+		}
 		return nil, ErrUnauthorized
 	}
 	if resp.StatusCode/100 != 2 {

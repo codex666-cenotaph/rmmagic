@@ -2,7 +2,6 @@ package packrun
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/codex666-cenotaph/rmmagic/agent/internal/discovery"
 	agentexec "github.com/codex666-cenotaph/rmmagic/agent/internal/exec"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 	"github.com/codex666-cenotaph/rmmagic/shared/packbundle"
 )
 
@@ -101,8 +101,8 @@ func (s *fakeSink) monitors() []MonitorReport {
 
 type harness struct {
 	t      *testing.T
-	pub    ed25519.PublicKey
-	priv   ed25519.PrivateKey
+	pub    *hybridsig.PublicKey
+	priv   *hybridsig.PrivateKey
 	marker string // the file the pack detects
 	exec   *fakeExec
 	sink   *fakeSink
@@ -111,7 +111,8 @@ type harness struct {
 }
 
 func newHarness(t *testing.T, stateDir string) *harness {
-	pub, priv, _ := ed25519.GenerateKey(nil)
+	priv, _ := hybridsig.GenerateKey()
+	pub := priv.Public()
 	h := &harness{t: t, pub: pub, priv: priv, marker: filepath.Join(t.TempDir(), "app.conf"),
 		exec: newFakeExec(50 * time.Millisecond), sink: &fakeSink{}, issued: time.Now().Add(-time.Minute)}
 	if err := os.WriteFile(h.marker, nil, 0o600); err != nil {
@@ -123,7 +124,7 @@ func newHarness(t *testing.T, stateDir string) *harness {
 
 func (h *harness) runner(stateDir string) *Runner {
 	r := &Runner{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), StateDir: stateDir, DeviceID: devID,
-		PinnedKey: func() ed25519.PublicKey { return h.pub }, Env: discovery.DefaultEnv(),
+		PinnedKey: func() *hybridsig.PublicKey { return h.pub }, Env: discovery.DefaultEnv(),
 		Exec: h.exec.run, Sink: h.sink, MaxConcurrent: 2, unit: 10 * time.Millisecond, detectEvery: time.Hour}
 	return r
 }
@@ -185,7 +186,7 @@ func TestAcceptVerifyPersistReload(t *testing.T) {
 	}
 
 	// Refused bundles change nothing: the last valid one stays.
-	_, otherPriv, _ := ed25519.GenerateKey(nil)
+	otherPriv, _ := hybridsig.GenerateKey()
 	forged, _ := packbundle.Sign(otherPriv, packbundle.Payload{Format: 1, DeviceID: devID,
 		IssuedAtMs: h.issued.Add(time.Hour).UnixMilli(), ExpiresAtMs: h.issued.Add(2 * time.Hour).UnixMilli()})
 	tampered := h.bundle(h.pack("acme.app", "queue"))
@@ -218,7 +219,7 @@ func TestAcceptVerifyPersistReload(t *testing.T) {
 
 	// Without a pinned key nothing is accepted or restored.
 	r3 := h.runner(dir)
-	r3.PinnedKey = func() ed25519.PublicKey { return nil }
+	r3.PinnedKey = func() *hybridsig.PublicKey { return nil }
 	if err := r3.Load(); err == nil {
 		t.Fatal("stored bundle restored without a pinned key")
 	}

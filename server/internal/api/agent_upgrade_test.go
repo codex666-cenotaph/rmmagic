@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -23,6 +22,7 @@ import (
 	"github.com/codex666-cenotaph/rmmagic/server/internal/storage"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/worker"
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
 func TestAgentUpgradeScripts(t *testing.T) {
@@ -71,9 +71,10 @@ func TestAgentUpgradeIntegration(t *testing.T) {
 	if srv.Blobs, err = storage.NewFS(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	pub, key, _ := ed25519.GenerateKey(nil)
-	dir, bins := writeBundle(t, "2.0.0", base64.StdEncoding.EncodeToString(pub))
-	if err := srv.RegisterBundledAgents(ctx, dir, base64.StdEncoding.EncodeToString(key.Seed()), "stable"); err != nil {
+	key := newTestKey(t)
+	pub := key.Public()
+	dir, bins := writeBundle(t, "2.0.0", hybridsig.EncodePublicKeyText(pub))
+	if err := srv.RegisterBundledAgents(ctx, dir, base64.StdEncoding.EncodeToString(key.Bytes()), "stable"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,10 +91,10 @@ func TestAgentUpgradeIntegration(t *testing.T) {
 	site := c.post(t, "/api/v1/customers/"+cust["id"].(string)+"/sites", obj{"name": "HQ"}, 201)
 	tok := c.post(t, "/api/v1/enrollment-tokens", obj{"site_id": site["id"], "max_uses": 10}, 201)
 	enroll := func(host, goos, arch string) string {
-		pk, _, _ := ed25519.GenerateKey(nil)
+		pk := newTestKey(t).Public()
 		res := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 			"token": tok["token"], "hostname": host, "os": goos, "arch": arch,
-			"agent_version": "0.1.0", "pubkey": base64.StdEncoding.EncodeToString(pk),
+			"agent_version": "0.1.0", "pubkey": hybridsig.EncodePublicKeyText(pk),
 		}, 201)
 		return res["device_id"].(string)
 	}
@@ -249,9 +250,10 @@ func TestRollingUpdateIntegration(t *testing.T) {
 	if srv.Blobs, err = storage.NewFS(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	pub, key, _ := ed25519.GenerateKey(nil)
-	dir, _ := writeBundle(t, "2.0.0", base64.StdEncoding.EncodeToString(pub))
-	if err := srv.RegisterBundledAgents(ctx, dir, base64.StdEncoding.EncodeToString(key.Seed()), "stable"); err != nil {
+	key := newTestKey(t)
+	pub := key.Public()
+	dir, _ := writeBundle(t, "2.0.0", hybridsig.EncodePublicKeyText(pub))
+	if err := srv.RegisterBundledAgents(ctx, dir, base64.StdEncoding.EncodeToString(key.Bytes()), "stable"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -272,10 +274,10 @@ func TestRollingUpdateIntegration(t *testing.T) {
 	site := c.post(t, "/api/v1/customers/"+cust["id"].(string)+"/sites", obj{"name": "HQ"}, 201)
 	tok := c.post(t, "/api/v1/enrollment-tokens", obj{"site_id": site["id"], "max_uses": 10}, 201)
 	enroll := func(host, goos, arch string) string {
-		pk, _, _ := ed25519.GenerateKey(nil)
+		pk := newTestKey(t).Public()
 		res := newClient(t, ts.URL).post(t, "/agent/v1/enroll", obj{
 			"token": tok["token"], "hostname": host, "os": goos, "arch": arch,
-			"agent_version": "0.1.0", "pubkey": base64.StdEncoding.EncodeToString(pk),
+			"agent_version": "0.1.0", "pubkey": hybridsig.EncodePublicKeyText(pk),
 		}, 201)
 		return res["device_id"].(string)
 	}

@@ -1,9 +1,9 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,23 +12,28 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/codex666-cenotaph/rmmagic/shared/hybridsig"
 )
 
-func sign(t *testing.T, data []byte) (ed25519.PublicKey, string, string) {
+func sign(t *testing.T, data []byte) (*hybridsig.PublicKey, string, string) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	k, err := hybridsig.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(data)
-	sig := ed25519.Sign(priv, data)
-	return pub, hex.EncodeToString(sum[:]), base64.StdEncoding.EncodeToString(sig)
+	sig, err := k.Sign(hybridsig.DomainAgentUpdate, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.Public(), hex.EncodeToString(sum[:]), base64.StdEncoding.EncodeToString(sig)
 }
 
 func TestVerify(t *testing.T) {
 	data := []byte("a brand new agent binary")
 	pub, shaHex, sigB64 := sign(t, data)
-	keys := []ed25519.PublicKey{pub}
+	keys := []*hybridsig.PublicKey{pub}
 
 	if err := Verify(data, shaHex, sigB64, keys); err != nil {
 		t.Fatalf("valid release rejected: %v", err)
@@ -44,8 +49,31 @@ func TestVerify(t *testing.T) {
 	}
 	// Wrong key => signature mismatch.
 	other, _, _ := sign(t, data)
-	if err := Verify(data, shaHex, sigB64, []ed25519.PublicKey{other}); err == nil {
+	if err := Verify(data, shaHex, sigB64, []*hybridsig.PublicKey{other}); err == nil {
 		t.Error("expected signature mismatch with untrusted key")
+	}
+	raw, _ := base64.StdEncoding.DecodeString(sigB64)
+	// Stripped ML-DSA half, and a classical Ed25519 signature (the old
+	// release format) => refused.
+	if err := Verify(data, shaHex, base64.StdEncoding.EncodeToString(raw[:68]), keys); err == nil {
+		t.Error("signature without its ML-DSA half accepted")
+	}
+	_, edPriv, _ := ed25519.GenerateKey(nil)
+	if err := Verify(data, shaHex, base64.StdEncoding.EncodeToString(ed25519.Sign(edPriv, data)), keys); err == nil {
+		t.Error("classical Ed25519 signature accepted")
+	}
+	// A signature over the same bytes for another purpose (a command) is
+	// no update signature.
+	k, _ := hybridsig.GenerateKey()
+	cmdSig, _ := k.Sign(hybridsig.DomainCommand, data)
+	if err := Verify(data, shaHex, base64.StdEncoding.EncodeToString(cmdSig), []*hybridsig.PublicKey{k.Public()}); err == nil {
+		t.Error("command-domain signature accepted as update signature")
+	}
+	// Tampered ML-DSA component.
+	bad := bytes.Clone(raw)
+	bad[len(bad)-5] ^= 1
+	if err := Verify(data, shaHex, base64.StdEncoding.EncodeToString(bad), keys); err == nil {
+		t.Error("tampered signature accepted")
 	}
 	// Bad signature encoding.
 	if err := Verify(data, shaHex, "!!!not base64!!!", keys); err == nil {
@@ -56,8 +84,8 @@ func TestVerify(t *testing.T) {
 func TestTrustedKeysParsing(t *testing.T) {
 	pub1, _, _ := sign(t, []byte("x"))
 	pub2, _, _ := sign(t, []byte("y"))
-	TrustedKeysB64 = base64.StdEncoding.EncodeToString(pub1) + " , " +
-		base64.StdEncoding.EncodeToString(pub2)
+	TrustedKeysB64 = hybridsig.EncodePublicKeyText(pub1) + " , " +
+		hybridsig.EncodePublicKeyText(pub2)
 	t.Cleanup(func() { TrustedKeysB64 = "" })
 
 	keys, err := TrustedKeys()
@@ -66,6 +94,12 @@ func TestTrustedKeysParsing(t *testing.T) {
 	}
 	if len(keys) != 2 {
 		t.Fatalf("expected 2 keys, got %d", len(keys))
+	}
+	// A classical Ed25519 key in the list is an error, not a trust anchor.
+	edPub, _, _ := ed25519.GenerateKey(nil)
+	TrustedKeysB64 = base64.StdEncoding.EncodeToString(edPub)
+	if _, err := TrustedKeys(); err == nil {
+		t.Fatal("classical trusted key accepted")
 	}
 }
 

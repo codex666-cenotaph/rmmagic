@@ -154,6 +154,12 @@ export interface Device {
   /** Offline and allowed to be (does not run the Agent pack's offline
    * rule): `health` is the last known state, as of `as_of`. */
   away?: AwayInfo | null;
+  /** Scheme of the device's identity key: "ed25519+ml-dsa-65" (hybrid
+   * post-quantum), "ed25519" (enrolled before the switch). */
+  identity_scheme?: string;
+  /** The identity key is classical: the server refuses the device until
+   * it is enrolled again with a current agent. */
+  must_reenroll?: boolean;
 }
 
 export interface AwayInfo {
@@ -2550,6 +2556,67 @@ export interface CodesignRelease {
 export const getCodesignStatus = () =>
   request<{ releases: CodesignRelease[] }>("GET", "/codesign");
 
+/** Post-quantum status (Settings → Post-quantum status). */
+export type PQCRowStatus =
+  | "hybrid"
+  | "symmetric"
+  | "classical"
+  | "plaintext"
+  | "unknown"
+  | "missing"
+  | "not_used";
+
+export interface PQCRow {
+  id: string;
+  label: string;
+  value: string;
+  detail?: string;
+  /** Where the keys live (signature / encryption rows). */
+  keys?: string;
+  status: PQCRowStatus;
+}
+
+export interface PQCSection {
+  id: string;
+  title: string;
+  rows: PQCRow[];
+}
+
+export type PQCFleetStatus = "hybrid" | "classical_kex" | "must_reenroll" | "unknown";
+
+export interface PQCFleetItem {
+  kind: "agent" | "collector";
+  id: string;
+  name: string;
+  location?: string;
+  version: string;
+  last_seen_at: string | null;
+  identity: string;
+  identity_status: "hybrid" | "classical" | "missing";
+  sealing?: string;
+  tls_protocol?: string;
+  tls_cipher?: string;
+  tls_group?: string;
+  tls_seen_at?: string | null;
+  /** What the agent or collector says it negotiated (informational). */
+  client_tls?: string;
+  kex_status: "hybrid" | "classical" | "plaintext" | "unknown";
+  status: PQCFleetStatus;
+  reason: string;
+}
+
+export interface PQCStatus {
+  generated_at: string;
+  server: PQCSection[];
+  fleet: {
+    summary: { total: number; hybrid: number; classical_kex: number; must_reenroll: number; unknown: number };
+    items: PQCFleetItem[];
+  };
+  outside: PQCRow[];
+}
+
+export const getPQCStatus = () => request<PQCStatus>("GET", "/settings/pqc-status");
+
 export interface DeviceUpdate {
   device_id: string;
   version: string;
@@ -3930,6 +3997,10 @@ export interface Collector {
   created_at: string;
   revoked_at: string | null;
   targets: number;
+  key_scheme?: string;
+  box_scheme?: string;
+  /** Classical identity or sealing key: refused until re-enrolled. */
+  must_reenroll?: boolean;
 }
 
 export interface BMCSnapshotSummary {
