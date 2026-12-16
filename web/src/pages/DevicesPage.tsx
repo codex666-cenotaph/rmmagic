@@ -87,15 +87,14 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
     enabled: can("devices.read"),
     staleTime: 60_000,
   });
-  const all = devicesQ.data?.devices ?? [];
-  const active = all.filter((d) => d.status !== "decommissioned");
+  // listDevices leaves decommissioned devices out.
+  const active = devicesQ.data?.devices ?? [];
   const osById = new Map((osQ.data?.devices ?? []).map((x) => [x.device_id, x]));
 
   const online = active.filter((d) => d.online).length;
   // Workstations that are switched off are allowed to be: not "offline".
   const away = active.filter((d) => !d.online && d.away).length;
   const offline = active.length - online - away;
-  const decom = all.length - active.length;
 
   // Customers: device count and how many have something offline.
   const byCustomer = new Map<string, { id: string; name: string; total: number; offline: number }>();
@@ -145,7 +144,6 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
             { label: "Online", value: online, color: CHART.online },
             { label: "Offline", value: offline, color: CHART.offline },
             ...(away > 0 ? [{ label: "Workstations off", value: away, color: CHART.decommissioned }] : []),
-            ...(decom > 0 ? [{ label: "Decommissioned", value: decom, color: CHART.decommissioned }] : []),
           ]}
           onSegmentClick={(seg) =>
             onFilter({
@@ -154,9 +152,7 @@ function DeviceSummary({ onFilter }: { onFilter: (changes: Record<string, string
                   ? "online"
                   : seg.label === "Offline"
                     ? "offline"
-                    : seg.label === "Workstations off"
-                      ? "away"
-                      : "decommissioned",
+                    : "away",
             })
           }
         />

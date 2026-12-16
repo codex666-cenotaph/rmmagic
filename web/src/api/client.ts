@@ -351,8 +351,19 @@ export const revokeToken = (id: string) =>
 
 // ---- Devices ----
 
-export const listDevices = () =>
+/** Every device, decommissioned ones included: for exports and for
+ *  looking up the name of a device that may be gone. Cache it under
+ *  ["devices", "all"], not ["devices"]. */
+export const listAllDevices = () =>
   request<{ devices: Device[] }>("GET", "/devices");
+
+/** The devices lists, pickers and counts work with: decommissioned
+ *  devices are left out. They stay reachable through the Devices page's
+ *  "Decommissioned" filter and their own page. */
+export const listDevices = async () => {
+  const r = await listAllDevices();
+  return { devices: r.devices.filter((d) => d.status !== "decommissioned") };
+};
 
 export const getDevice = (id: string) =>
   request<Device>("GET", `/devices/${id}`);

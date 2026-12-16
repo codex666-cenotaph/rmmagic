@@ -402,7 +402,8 @@ export function useScopeNames(scopes: { scope_type: api.AssignmentScopeType; sco
   const needSites = scopes.some((s) => s.scope_type === "site");
   const needDevices = scopes.some((s) => s.scope_type === "device");
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.listCustomers, enabled: needCustomers });
-  const devices = useQuery({ queryKey: ["devices"], queryFn: api.listDevices, enabled: needDevices });
+  // All devices: an assignment may still name a decommissioned one.
+  const devices = useQuery({ queryKey: ["devices", "all"], queryFn: api.listAllDevices, enabled: needDevices });
   const siteLists = useQueries({
     queries: (needSites ? (customers.data?.customers ?? []) : []).map((c) => ({
       queryKey: ["sites", c.id],

@@ -43,30 +43,43 @@ func TestSearchDevices(t *testing.T) {
 	}
 
 	r := searchDevices(all, deviceSearchQuery{Limit: 50}, now)
-	if r.Total != 125 || len(r.Devices) != 50 || r.NewestAgent != "1.8.2" {
+	if r.Total != 124 || len(r.Devices) != 50 || r.NewestAgent != "1.8.2" {
 		t.Fatalf("total=%d page=%d newest=%q", r.Total, len(r.Devices), r.NewestAgent)
 	}
 	if r.Devices[0].Hostname != "acme-01" {
 		t.Errorf("default sort should be hostname, got %s first", r.Devices[0].Hostname)
 	}
-	if last := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 2}, now); len(last.Devices) != 25 {
-		t.Errorf("last page has %d rows, want 25", len(last.Devices))
+	if last := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 2}, now); len(last.Devices) != 24 {
+		t.Errorf("last page has %d rows, want 24", len(last.Devices))
 	}
-	if past := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 9}, now); len(past.Devices) != 0 || past.Total != 125 {
+	if past := searchDevices(all, deviceSearchQuery{Limit: 50, Page: 9}, now); len(past.Devices) != 0 || past.Total != 124 {
 		t.Errorf("past-the-end page: %d rows, total %d", len(past.Devices), past.Total)
 	}
 
 	c := r.Counts
-	want := deviceSearchCounts{All: 125, Online: 121, Offline: 3, Stale: 1, Never: 1, Critical: 1, Warning: 1, Outdated: 1, Decommissioned: 1}
+	want := deviceSearchCounts{All: 124, Online: 121, Offline: 3, Stale: 1, Never: 1, Critical: 1, Warning: 1, Outdated: 1, Decommissioned: 1}
 	if c != want {
 		t.Errorf("counts = %+v\nwant     %+v", c, want)
+	}
+
+	// "All" (no state) leaves decommissioned devices out; their own
+	// filter still finds them.
+	everything := searchDevices(all, deviceSearchQuery{Limit: 500}, now)
+	for _, d := range everything.Devices {
+		if d.Status == "decommissioned" {
+			t.Errorf("decommissioned device %s listed without the decommissioned filter", d.Hostname)
+		}
+	}
+	gone := searchDevices(all, deviceSearchQuery{Limit: 50, State: "decommissioned"}, now)
+	if gone.Total != 1 || gone.Devices[0].Hostname != "globex-02" {
+		t.Errorf("state=decommissioned = %v", hosts(gone.Devices))
 	}
 
 	st := searchDevices(all, deviceSearchQuery{Limit: 50, State: "offline", Sort: "-last_seen"}, now)
 	if st.Total != 3 || st.Devices[0].Hostname != "acme-02" || st.Devices[2].Hostname != "globex-01" {
 		t.Errorf("offline by last_seen desc = %v", hosts(st.Devices))
 	}
-	if st.Counts.All != 125 {
+	if st.Counts.All != 124 {
 		t.Errorf("counts must ignore the state filter, got all=%d", st.Counts.All)
 	}
 

@@ -617,7 +617,8 @@ function DataExports() {
       customer: true,
       period: false,
       load: async (o) => {
-        const { devices } = await api.listDevices();
+        // The export lists every device with its status, decommissioned too.
+        const { devices } = await api.listAllDevices();
         const rows = devices
           .filter((d) => !o.customer || d.customer_id === o.customer)
           .sort((a, b) => a.customer_name.localeCompare(b.customer_name) || a.hostname.localeCompare(b.hostname));

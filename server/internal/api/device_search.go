@@ -121,7 +121,9 @@ func searchDevices(all []deviceJSON, q deviceSearchQuery, now time.Time) deviceS
 		live := d.Status != "decommissioned"
 		switch s {
 		case "":
-			return true
+			// "All" is every device still in service; decommissioned
+			// ones only show under their own filter.
+			return live
 		case "online":
 			return live && d.Online
 		case "offline":
@@ -166,7 +168,9 @@ func searchDevices(all []deviceJSON, q deviceSearchQuery, now time.Time) deviceS
 			}
 		}
 		c := &res.Counts
-		c.All++
+		if d.Status != "decommissioned" {
+			c.All++
+		}
 		for s, n := range map[string]*int{
 			"online": &c.Online, "offline": &c.Offline, "stale": &c.Stale, "never": &c.Never,
 			"critical": &c.Critical, "warning": &c.Warning, "outdated": &c.Outdated,
