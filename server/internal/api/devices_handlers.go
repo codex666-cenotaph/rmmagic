@@ -267,6 +267,9 @@ func (s *Server) handleDeviceHealth(w http.ResponseWriter, r *http.Request) {
 		"tree":          nil,
 		"tree_state":    nil,
 		"evaluated_at":  nil,
+		// away: the tree is the last known one of a device that is
+		// offline (or just back and not refreshed yet).
+		"away": treeAway(tree, false),
 	}
 	if tree != nil {
 		out["tree"] = tree.Tree

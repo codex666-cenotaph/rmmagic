@@ -377,3 +377,44 @@ func PackTagCoverage(ctx context.Context, tx pgx.Tx, packID string, tags []strin
 	}
 	return out, rows.Err()
 }
+
+// TagTarget is one thing that selects devices by a tag.
+type TagTarget struct {
+	Kind    string    `json:"kind"` // pack_assignment, schedule, deployment_rule, os_update_policy
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	Enabled bool      `json:"enabled"`
+	Detail  string    `json:"detail,omitempty"` // e.g. the assignment's pack id
+}
+
+// TagTargets lists what targets devices carrying tag: tag-scoped pack
+// assignments, schedules with a tag target, deployment rules filtering
+// on the tag and, for "server" / "workstation", OS update policies of
+// that device class (osupdate.EffectiveClass reads those tags).
+func TagTargets(ctx context.Context, tx pgx.Tx, tag string) ([]TagTarget, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT 'pack_assignment', id, name, enabled, pack_id FROM pack_assignments
+		WHERE scope_type = 'tag' AND scope_tag = $1
+		UNION ALL
+		SELECT 'schedule', id, name, enabled, '' FROM schedules WHERE target->>'tag' = $1
+		UNION ALL
+		SELECT 'deployment_rule', id, name, enabled, '' FROM app_deployment_rules
+		WHERE jsonb_typeof(filters->'tags') = 'array' AND filters->'tags' ? $1
+		UNION ALL
+		SELECT 'os_update_policy', id, name, enabled, device_class FROM os_update_policies
+		WHERE device_class = $1 AND $1 IN ('server', 'workstation')
+		ORDER BY 1, 3`, tag)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TagTarget{}
+	for rows.Next() {
+		var t TagTarget
+		if err := rows.Scan(&t.Kind, &t.ID, &t.Name, &t.Enabled, &t.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

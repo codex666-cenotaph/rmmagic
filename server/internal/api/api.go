@@ -288,6 +288,13 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/export", Perm: auth.PermPoliciesRead, Handler: s.handleExportPack},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/knowledge", Perm: auth.PermAlertsRead, Handler: s.handlePackKnowledge},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports", Perm: auth.PermPoliciesRead, Handler: s.handlePackReports},
+		// Automatic tags: a pack's tags with fleet coverage and targets,
+		// the tenant switch, and the role-based Agent setup.
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/tags", Perm: auth.PermPoliciesRead, Handler: s.handlePackTags},
+		{Method: "GET", Pattern: "/api/v1/packs/recommended-setup", Perm: auth.PermPoliciesRead, Handler: s.handleGetRecommendedSetup},
+		{Method: "POST", Pattern: "/api/v1/packs/recommended-setup", Perm: auth.PermPoliciesManage, Handler: s.handleApplyRecommendedSetup},
+		{Method: "GET", Pattern: "/api/v1/settings/packs", Perm: auth.PermPoliciesRead, Handler: s.handleGetPackSettings},
+		{Method: "PUT", Pattern: "/api/v1/settings/packs", Perm: auth.PermPoliciesManage, Handler: s.handleUpdatePackSettings},
 		// Pack reports: run over the recorded history (scope-checked inside).
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports/{report_id}", Perm: auth.PermDevicesRead, Handler: s.handleRunPackReport},
 		{Method: "GET", Pattern: "/api/v1/pack-reports", Perm: auth.PermDevicesRead, Handler: s.handleListPackReports},
