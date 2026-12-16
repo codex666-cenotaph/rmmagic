@@ -232,6 +232,20 @@ Agent (each test device):
    *must re-enroll*). Tags, pack assignments by device id and history stay
    with the old entry; re-apply device-scoped settings to the new one.
 
+CloudManager servers: a re-enrolled cloud server is a new device, and
+CloudManager still points at the old entry (`cloud_servers.device_id`, the
+only place it refers to a device), so the server shows offline although
+its tenants keep serving. Before decommissioning the old entries, re-link
+them with `deploy/scripts/relink-cloud-servers.sql`, run as the database
+owner. It pairs each such server with the re-enrolled device of the same
+hostname, changes nothing unless every server has exactly one live
+replacement, and prints the statements that undo it:
+
+    docker compose -f docker-compose.prod.yml exec -T postgres \
+        psql -U rmm -d rmm < deploy/scripts/relink-cloud-servers.sql            # dry run
+    docker compose -f docker-compose.prod.yml exec -T postgres \
+        psql -U rmm -d rmm -v apply=1 < deploy/scripts/relink-cloud-servers.sql # apply
+
 Collector:
 
 1. Install the current rmmcollector package.
