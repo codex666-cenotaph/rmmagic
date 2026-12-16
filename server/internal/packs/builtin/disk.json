@@ -2,7 +2,7 @@
   "format_version": 1,
   "id": "core.disk",
   "name": "Disks",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "hardware",
   "parent": "device",
   "description": "Usage of each mounted volume from the agent's stats.",
@@ -27,5 +27,8 @@
       "message": "Disk usage on {hostname} {instance} is {value}% (threshold {threshold}%)",
       "knowledge": "## Disk filling up\n\nA mounted volume is used at or above the threshold. params.instances limits the rule to the listed mounts (exact names such as `/` or `C:\\`); empty watches every mount.\n\n**Check**\n1. What grew? Linux: `du -xh --max-depth=1 <mount> | sort -h | tail`; Windows: WinDirStat/TreeSize or `Get-ChildItem -Recurse | Sort Length`.\n2. Usual suspects: logs without rotation, old backups or dumps, Docker images and volumes (`docker system df`), Windows Update cache (`C:\\Windows\\SoftwareDistribution`), temp folders, deleted-but-open files (`lsof +L1`).\n\n**Fix**\n- Remove or archive what is not needed; set up log rotation or retention for what keeps growing.\n- `docker system prune` (after checking) on container hosts.\n- Extend the volume when the data is legitimate."
     }
+  ],
+  "reports": [
+    {"id": "capacity", "name": "Disk capacity", "description": "How full each volume got over the period, which mounts are fullest and grow fastest, and how long they spent above the thresholds.", "sections": [{"type": "timeseries", "title": "Usage per mount", "monitor": "volumes", "value": "usage_pct", "rule": "usage", "limit": 8}, {"type": "top_instances", "title": "Fullest mounts", "by": "value", "monitor": "volumes", "value": "usage_pct", "stat": "last", "limit": 10}, {"type": "timeseries", "title": "Used space", "monitor": "volumes", "value": "used_bytes", "limit": 8}, {"type": "top_instances", "title": "Longest above a threshold", "rule": "usage", "limit": 10}, {"type": "alerts", "title": "Disk alerts"}]}
   ]
 }

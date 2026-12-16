@@ -15,6 +15,8 @@ import {
   ruleMonitor,
   ruleValueSpec,
 } from "../components/packs";
+import { CHART, StateSecondsBar, StateTimeline, TimeSeriesChart } from "../components/charts";
+import { valueFormatter, valueLabel } from "../reports/packReport";
 
 // DeviceHealthTab: the device's monitoring-pack health tree (Device →
 // Agent, OS (→ apps), CPU, Memory, Disks, Hardware → instances) with each
@@ -200,6 +202,7 @@ function TreeNode({
               {rules.map((r) => (
                 <RuleLine
                   key={`${r.rule_id}:${r.instance ?? ""}`}
+                  deviceId={device.id}
                   result={r}
                   // Every rule result carries its rule's name (PACKS.md "Health tree").
                   name={r.rule_name || humanizeId(r.rule_id)}
@@ -233,16 +236,19 @@ function TreeNode({
 }
 
 function RuleLine({
+  deviceId,
   result,
   name,
   showState,
   knowledge,
 }: {
+  deviceId: string;
   result: api.RuleResult;
   name: string;
   showState: boolean;
   knowledge: boolean;
 }) {
+  const [history, setHistory] = useState(false);
   return (
     <li
       className="ht-rule"
@@ -255,8 +261,97 @@ function RuleLine({
         {result.message || (result.state === "healthy" ? "OK" : "—")}
         {!result.evaluated && result.state === "unknown" && !result.message && " (no current data)"}
       </span>
+      <button type="button" className="link-btn knowledge-toggle" aria-expanded={history} onClick={() => setHistory((h) => !h)}>
+        {history ? "Hide history" : "History"}
+      </button>
       {knowledge && <KnowledgeToggle packId={result.pack_id} ruleId={result.rule_id} />}
+      {history && <RuleHistoryPanel deviceId={deviceId} result={result} name={name} />}
     </li>
+  );
+}
+
+const HISTORY_RANGES: { id: string; label: string; days: number }[] = [
+  { id: "1", label: "24 hours", days: 1 },
+  { id: "7", label: "7 days", days: 7 },
+  { id: "30", label: "30 days", days: 30 },
+];
+
+/** A rule's recent history on the device: state timeline and, for numeric
+ *  threshold rules, the value per bucket with its thresholds. */
+function RuleHistoryPanel({ deviceId, result, name }: { deviceId: string; result: api.RuleResult; name: string }) {
+  const [days, setDays] = useState(7);
+  // Rounded to the minute so the query key is stable between renders.
+  const to = Math.ceil(Date.now() / 60_000) * 60_000;
+  const from = to - days * 86_400_000;
+  const q = useQuery({
+    queryKey: ["rule-history", deviceId, result.pack_id, result.rule_id, result.instance ?? "", days],
+    queryFn: () =>
+      api.getRuleHistory(deviceId, {
+        pack_id: result.pack_id,
+        rule_id: result.rule_id,
+        instance: result.instance || undefined,
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+      }),
+    staleTime: 60_000,
+  });
+  const h = q.data;
+  const s = h?.series;
+  const fmt = s ? valueFormatter(s.unit, s.format) : (v: number) => String(v);
+  return (
+    <div className="rule-history" data-rule-history={`${result.pack_id}/${result.rule_id}${result.instance ? `:${result.instance}` : ""}`}>
+      <div className="rule-history-head">
+        <strong>
+          {name}
+          {result.instance ? ` · ${result.instance}` : ""}
+        </strong>
+        <div className="seg-control" role="group" aria-label="History range">
+          {HISTORY_RANGES.map((r) => (
+            <button key={r.id} type="button" className={days === r.days ? "active" : ""} aria-pressed={days === r.days} onClick={() => setDays(r.days)}>
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {q.isLoading && <p className="muted">Loading history…</p>}
+      <ErrorText error={q.error} />
+      {h && (
+        <>
+          <StateTimeline intervals={h.intervals} from={new Date(h.from).getTime()} to={Math.min(new Date(h.to).getTime(), Date.now())} />
+          <StateSecondsBar seconds={h.seconds} height={0} showLegend />
+          {s && (
+            <div className="rule-history-chart">
+              <TimeSeriesChart
+                from={new Date(h.from).getTime()}
+                to={Math.min(new Date(h.to).getTime(), Date.now())}
+                bucketS={s.bucket_s}
+                fmt={fmt}
+                yMax={s.unit === "%" ? 100 : undefined}
+                warning={s.warning}
+                critical={s.critical}
+                height={190}
+                width={1140}
+                emptyText="No values recorded in this range yet"
+                lines={[
+                  {
+                    label: `${valueLabel(s.value)} (average)`,
+                    color: CHART.accent,
+                    band: true,
+                    points: s.points.map((p) => ({ t: new Date(p.t).getTime(), min: p.min, avg: p.avg, max: p.max })),
+                  },
+                ]}
+              />
+            </div>
+          )}
+          {h.changes.length > 0 && (
+            <p className="muted cell-sub">
+              {h.changes.length} state change{h.changes.length === 1 ? "" : "s"}; last{" "}
+              {fmtRelative(h.changes[h.changes.length - 1].at)} ({h.changes[h.changes.length - 1].from} → {h.changes[h.changes.length - 1].to}).
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

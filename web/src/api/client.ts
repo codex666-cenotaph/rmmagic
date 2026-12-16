@@ -1072,11 +1072,251 @@ export interface PackRule {
   has_knowledge: boolean;
 }
 
+// ---- Pack reports (docs/PACKS.md "Reports") ----
+
+export type ReportSectionType = "state_summary" | "availability" | "top_instances" | "timeseries" | "alerts" | "current_state";
+
+/** One section of a report definition (manifest form). */
+export interface PackReportSection {
+  type: ReportSectionType;
+  title?: string;
+  rules?: string[];
+  rule?: string;
+  monitor?: string;
+  value?: string;
+  by?: "bad_time" | "value";
+  stat?: "max" | "avg" | "min" | "last";
+  limit?: number;
+}
+
+/** A report definition of a pack. */
 export interface PackReport {
   id: string;
   name: string;
-  [key: string]: unknown;
+  description?: string;
+  sections: PackReportSection[];
 }
+
+export interface PackReportsEntry {
+  pack_id: string;
+  pack_name: string;
+  kind: PackKind;
+  source: PackSource;
+  reports: PackReport[];
+  invalid_reports: string[];
+  usable: boolean;
+  rules: { id: string; name: string }[];
+}
+
+export const listPackReports = () => request<{ packs: PackReportsEntry[] }>("GET", "/pack-reports");
+
+export type ReportScopeType = "tenant" | "customer" | "site" | "device";
+
+/** Time per state in seconds (time without a result is not counted). */
+export interface StateSeconds {
+  healthy: number;
+  warning: number;
+  critical: number;
+  unknown: number;
+}
+
+export interface StateSummaryRow {
+  rule_id: string;
+  rule_name: string;
+  devices: number;
+  seconds: StateSeconds;
+  healthy_pct: number | null;
+  incidents: number;
+}
+
+export interface AvailabilityData {
+  pct: number | null;
+  monitored_s: number;
+  seconds: StateSeconds;
+  incidents: number;
+  daily: { day: string; pct: number | null; seconds: StateSeconds }[];
+  devices: { device_id: string; hostname: string; pct: number | null; seconds: StateSeconds; down_s: number; incidents: number }[];
+  unmonitored_devices: number;
+}
+
+export interface TopInstanceRow {
+  device_id: string;
+  hostname: string;
+  instance: string;
+  bad_s: number;
+  seconds?: StateSeconds;
+  incidents: number;
+  state?: string;
+  value?: number;
+  min?: number;
+  avg?: number;
+  max?: number;
+  last?: number;
+}
+
+export interface SeriesPoint {
+  t: string;
+  min: number;
+  avg: number;
+  max: number;
+}
+
+export interface ValueSeries {
+  device_id: string | null;
+  hostname: string;
+  instance: string;
+  label: string;
+  points: SeriesPoint[];
+}
+
+export interface ThresholdSet {
+  operator: string;
+  warning: number | null;
+  critical: number | null;
+  source: "effective" | "default";
+}
+
+export interface SeriesData {
+  bucket_s: number;
+  series: ValueSeries[];
+  aggregate: ValueSeries | null;
+  thresholds: ThresholdSet | null;
+  total_series: number;
+}
+
+export interface ReportAlertRow {
+  id: string;
+  device_id: string;
+  hostname: string;
+  rule_id: string;
+  rule_name: string;
+  instance: string;
+  severity: Severity;
+  message: string;
+  status: string;
+  fired_at: string;
+  acked_at: string | null;
+  resolved_at: string | null;
+  ack_s: number | null;
+  resolve_s: number | null;
+}
+
+export interface AlertsData {
+  total: number;
+  critical: number;
+  warning: number;
+  open: number;
+  acknowledged: number;
+  mean_ack_s: number | null;
+  mean_resolve_s: number | null;
+  median_resolve_s: number | null;
+  by_rule: { rule_id: string; rule_name: string; count: number; critical: number }[];
+  rows: ReportAlertRow[];
+}
+
+export interface CurrentRow {
+  device_id: string;
+  hostname: string;
+  rule_id: string;
+  rule_name: string;
+  instance: string;
+  state: PackState;
+  message: string;
+  value: number | string | null;
+  since: string;
+}
+
+/** A computed section; which fields are set depends on type. */
+export interface ReportSectionResult {
+  type: ReportSectionType;
+  title: string;
+  rule_id?: string;
+  rule_name?: string;
+  monitor_id?: string;
+  value?: string;
+  unit?: string;
+  format?: string;
+  decimals?: number;
+  by?: "bad_time" | "value";
+  stat?: string;
+  instance_label?: string;
+  truncated: boolean;
+  note?: string;
+  empty: boolean;
+  period_s: number;
+  states?: StateSummaryRow[];
+  availability?: AvailabilityData;
+  instances?: TopInstanceRow[];
+  series?: SeriesData;
+  alerts?: AlertsData;
+  current?: CurrentRow[];
+}
+
+export interface PackReportResult {
+  pack_id: string;
+  pack_name: string;
+  pack_version: string;
+  report: PackReport;
+  scope: { type: ReportScopeType; id: string | null; name: string };
+  from: string;
+  to: string;
+  generated_at: string;
+  devices: number;
+  history_days: number;
+  truncated: boolean;
+  sections: ReportSectionResult[];
+}
+
+export const runPackReport = (
+  packId: string,
+  reportId: string,
+  p: { scope: ReportScopeType; scope_id?: string; from: string; to: string },
+) => {
+  const q = new URLSearchParams({ scope: p.scope, from: p.from, to: p.to });
+  if (p.scope_id) q.set("scope_id", p.scope_id);
+  return request<PackReportResult>(
+    "GET",
+    `/packs/${encodeURIComponent(packId)}/reports/${encodeURIComponent(reportId)}?${q}`,
+  );
+};
+
+export interface StateInterval {
+  from: string;
+  to: string;
+  state: PackState | "none";
+}
+
+export interface RuleHistory {
+  device_id: string;
+  pack_id: string;
+  rule_id: string;
+  rule_name: string;
+  instance: string;
+  from: string;
+  to: string;
+  intervals: StateInterval[];
+  seconds: StateSeconds;
+  changes: { at: string; from: string; to: string }[];
+  series: {
+    monitor_id: string;
+    value: string;
+    unit: string;
+    format: string;
+    bucket_s: number;
+    points: SeriesPoint[];
+    operator: string;
+    warning: number | null;
+    critical: number | null;
+  } | null;
+}
+
+export const getRuleHistory = (deviceId: string, p: { pack_id: string; rule_id: string; instance?: string; from?: string; to?: string }) => {
+  const q = new URLSearchParams({ pack_id: p.pack_id, rule_id: p.rule_id });
+  if (p.instance) q.set("instance", p.instance);
+  if (p.from) q.set("from", p.from);
+  if (p.to) q.set("to", p.to);
+  return request<RuleHistory>("GET", `/devices/${deviceId}/rule-history?${q}`);
+};
 
 export interface Pack {
   id: string;
@@ -1098,6 +1338,8 @@ export interface Pack {
   monitors: PackMonitor[];
   rules: PackRule[];
   reports: PackReport[] | null;
+  /** Report entries of a stored manifest that do not match the report format (ignored). */
+  invalid_reports?: string[] | null;
 }
 
 /** Built-in and imported packs, in tree order. */
@@ -2443,6 +2685,8 @@ export interface ServiceReport {
   daily: ReportDay[];
   software: ReportSoftware[];
   activity: ReportActivity[] | null;
+  /** Monitoring pack health over the period (packs with history only). */
+  pack_health?: { pack_id: string; pack_name: string; rules: StateSummaryRow[] }[] | null;
   alerts_truncated: boolean;
   jobs_truncated: boolean;
   activity_truncated: boolean;
@@ -2850,12 +3094,16 @@ export interface LogRetentionSettings {
   job_log_days: number;
   min_days: number;
   max_days: number;
+  /** Monitoring pack history (rule state changes, hourly values) for pack reports. */
+  pack_history_days: number;
+  pack_history_min_days: number;
+  pack_history_max_days: number;
 }
 
 export const getLogRetention = () =>
   request<LogRetentionSettings>("GET", "/settings/log-retention");
-export const updateLogRetention = (job_log_days: number) =>
-  request<LogRetentionSettings>("PUT", "/settings/log-retention", { job_log_days });
+export const updateLogRetention = (body: { job_log_days?: number; pack_history_days?: number }) =>
+  request<LogRetentionSettings>("PUT", "/settings/log-retention", body);
 
 // Maintenance (Settings → Maintenance): agent versions kept in the global
 // release catalog (0 = all) and days offline before a device is

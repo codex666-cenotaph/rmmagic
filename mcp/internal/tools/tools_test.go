@@ -38,6 +38,7 @@ func TestRegisterAdvertisesToolsOverProtocol(t *testing.T) {
 		"rmm_list_packs", "rmm_get_pack", "rmm_get_pack_knowledge", "rmm_list_pack_assignments",
 		"rmm_get_pack_assignment", "rmm_create_pack_assignment", "rmm_update_pack_assignment",
 		"rmm_delete_pack_assignment", "rmm_get_effective_packs", "rmm_get_device_health", "rmm_get_alert_knowledge",
+		"rmm_list_pack_reports", "rmm_run_pack_report", "rmm_get_rule_history",
 	} {
 		if !strings.Contains(out.String(), `"`+want+`"`) {
 			t.Errorf("tools/list missing %s", want)
@@ -88,6 +89,8 @@ func TestPackToolsCallEndpoints(t *testing.T) {
 	call("rmm_get_alert_knowledge", `{"alert_id":"`+a+`"}`)
 	call("rmm_create_pack_assignment", `{"pack_id":"core.disk","scope_type":"tag","scope_tag":"server","overrides":{"usage":{"thresholds":{"critical":90}}}}`)
 	call("rmm_delete_pack_assignment", `{"assignment_id":"`+a+`"}`)
+	call("rmm_run_pack_report", `{"pack_id":"core.disk","report_id":"capacity","scope":"device","scope_id":"`+a+`","from":"2026-11-01"}`)
+	call("rmm_get_rule_history", `{"device_id":"`+a+`","pack_id":"core.disk","rule_id":"usage","instance":"/var"}`)
 	want := []string{
 		"GET /api/v1/packs/core.disk ",
 		"GET /api/v1/packs/example.sqlserver/knowledge ",
@@ -96,6 +99,8 @@ func TestPackToolsCallEndpoints(t *testing.T) {
 		"GET /api/v1/alerts/" + a + "/knowledge ",
 		`POST /api/v1/pack-assignments {"overrides":{"usage":{"thresholds":{"critical":90}}},"pack_id":"core.disk","scope_tag":"server","scope_type":"tag"}`,
 		"DELETE /api/v1/pack-assignments/" + a + " ",
+		"GET /api/v1/packs/core.disk/reports/capacity?from=2026-11-01&scope=device&scope_id=" + a + " ",
+		"GET /api/v1/devices/" + a + "/rule-history?instance=%2Fvar&pack_id=core.disk&rule_id=usage ",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("calls %q", got)
@@ -104,6 +109,9 @@ func TestPackToolsCallEndpoints(t *testing.T) {
 		if strings.TrimSpace(got[i]) != strings.TrimSpace(want[i]) {
 			t.Errorf("call %d: got %q, want %q", i, got[i], want[i])
 		}
+	}
+	if out := call("rmm_run_pack_report", `{"pack_id":"core.disk","report_id":"../../users"}`); !strings.Contains(out, "not a valid id") {
+		t.Errorf("bad report id: %s", out)
 	}
 	// A pack id that would change the path is refused before any request.
 	if out := call("rmm_get_pack", `{"pack_id":"../users"}`); !strings.Contains(out, "not a valid pack id") {

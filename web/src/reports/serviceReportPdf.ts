@@ -233,6 +233,30 @@ export async function buildServiceReportPDF(r: ServiceReport, s: ReportSummary, 
     },
   });
 
+  const packRows = (r.pack_health ?? []).flatMap((p) =>
+    p.rules.filter((ru) => ru.devices > 0).map((ru) => [p.pack_name, ru.rule_name, ru.devices, ru.healthy_pct, ru.seconds.warning, ru.seconds.critical, ru.incidents]),
+  );
+  if (packRows.length > 0) {
+    y = pdfTable(
+      doc,
+      {
+        name: "Pack health",
+        columns: [
+          { header: "Pack" },
+          { header: "Rule" },
+          { header: "Devices", type: "int" },
+          { header: "Healthy", type: "pct" },
+          { header: "Warning", type: "duration" },
+          { header: "Critical", type: "duration" },
+          { header: "Incidents", type: "int" },
+        ],
+        rows: packRows,
+      },
+      y,
+      "Health per monitoring pack",
+    );
+  }
+
   // ---- automation ----
   y = pdfSection(
     doc,

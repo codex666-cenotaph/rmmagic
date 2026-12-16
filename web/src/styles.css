@@ -8515,3 +8515,96 @@ pre.script-run-output {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Monitoring history: state bars and timelines (pack reports, device
+   rule history). */
+.state-bar-wrap {
+  min-width: 0;
+}
+.state-bar {
+  display: flex;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--track);
+}
+.state-bar-seg {
+  display: block;
+  height: 100%;
+}
+.state-timeline-band {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--track);
+}
+.state-timeline-band > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.state-timeline-axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.tone-text-ok {
+  color: var(--green);
+}
+.tone-text-warn {
+  color: var(--warn-fg);
+}
+.tone-text-error {
+  color: var(--error);
+}
+.pack-report-doc .report-two {
+  align-items: start;
+}
+.rule-history {
+  flex-basis: 100%;
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.rule-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rule-history-chart {
+  min-width: 0;
+}
+.seg-control {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.seg-control button {
+  min-height: 0;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.seg-control button + button {
+  border-left: 1px solid var(--border);
+}
+.seg-control button.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}

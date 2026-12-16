@@ -4,11 +4,9 @@ import { useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorText, PageHeader } from "../components/ui";
-import { BarRows, StatCard } from "../components/charts";
-import { DownloadIcon } from "../components/icons";
+import { BarRows, StatCard, StateSecondsBar } from "../components/charts";
 import {
   PDF_MAX_ROWS,
-  cellText,
   downloadCSV,
   downloadTablePDF,
   downloadXLSX,
@@ -19,7 +17,9 @@ import {
   toDate,
   type ExportTable,
 } from "../reports/export";
-import { PERIOD_PRESETS, defaultCustomRange, periodError, resolvePeriod, type PeriodPreset } from "../reports/period";
+import { defaultCustomRange, periodError, resolvePeriod, type PeriodPreset } from "../reports/period";
+import { CustomerPicker, ExportButtons, PeriodPicker, PreviewTable } from "../components/reportControls";
+import { PackReports } from "../components/packReport";
 import {
   PATCH_LABELS,
   exportReportCSV,
@@ -30,11 +30,12 @@ import {
   type ReportSummary,
 } from "../reports/serviceReport";
 
-type Tab = "service" | "exports";
+type Tab = "service" | "packs" | "exports";
 
 export function ReportsPage() {
   const [params, setParams] = useSearchParams();
-  const tab: Tab = params.get("tab") === "exports" ? "exports" : "service";
+  const t = params.get("tab");
+  const tab: Tab = t === "exports" || t === "packs" ? t : "service";
   const setTab = (t: Tab) => {
     const next = new URLSearchParams(params);
     if (t === "service") next.delete("tab");
@@ -45,12 +46,13 @@ export function ReportsPage() {
     <div className="reports-page">
       <PageHeader
         title="Reports"
-        description="Service reports that show a customer's full scope and history, and exports of your data — as PDF, Excel or CSV."
+        description="Service reports that show a customer's full scope and history, monitoring reports from the monitoring packs, and exports of your data — as PDF, Excel or CSV."
       />
       <div className="tabs" role="tablist" aria-label="Report type">
         {(
           [
             ["service", "Service reports"],
+            ["packs", "Monitoring reports"],
             ["exports", "Data exports"],
           ] as [Tab, string][]
         ).map(([t, label]) => (
@@ -59,158 +61,7 @@ export function ReportsPage() {
           </button>
         ))}
       </div>
-      {tab === "service" ? <ServiceReports /> : <DataExports />}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------
-// Shared controls
-
-function PeriodPicker({
-  preset,
-  setPreset,
-  custom,
-  setCustom,
-}: {
-  preset: PeriodPreset;
-  setPreset: (p: PeriodPreset) => void;
-  custom: { from: string; to: string };
-  setCustom: (c: { from: string; to: string }) => void;
-}) {
-  return (
-    <>
-      <label>
-        Period
-        <select value={preset} onChange={(e) => setPreset(e.target.value as PeriodPreset)}>
-          {PERIOD_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {preset === "custom" && (
-        <>
-          <label>
-            From
-            <input type="date" value={custom.from} max={custom.to} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
-          </label>
-          <label>
-            To
-            <input type="date" value={custom.to} min={custom.from} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
-          </label>
-        </>
-      )}
-    </>
-  );
-}
-
-function CustomerPicker({
-  value,
-  onChange,
-  allowAll = true,
-  allLabel = "All customers",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  allowAll?: boolean;
-  allLabel?: string;
-}) {
-  const customers = useQuery({ queryKey: ["customers"], queryFn: api.listCustomers });
-  const list = customers.data?.customers ?? [];
-  return (
-    <label>
-      Customer
-      <select value={value} onChange={(e) => onChange(e.target.value)} disabled={customers.isLoading}>
-        {allowAll && <option value="">{allLabel}</option>}
-        {!allowAll && !value && <option value="">Choose a customer…</option>}
-        {list.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.name}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-type Format = "pdf" | "xlsx" | "csv";
-
-function ExportButtons({ onExport, disabled, csvLabel = "CSV" }: { onExport: (f: Format) => Promise<void> | void; disabled?: boolean; csvLabel?: string }) {
-  const [busy, setBusy] = useState<Format | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const run = async (f: Format) => {
-    setBusy(f);
-    setError(null);
-    try {
-      // Let the button show its busy state before the (synchronous) build.
-      await new Promise((r) => setTimeout(r, 30));
-      await onExport(f);
-    } catch (e) {
-      setError(e);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const btn = (f: Format, label: string, primary = false) => (
-    <button type="button" className={primary ? "primary export-btn" : "export-btn"} disabled={disabled || busy !== null} onClick={() => void run(f)}>
-      <DownloadIcon size={15} />
-      {busy === f ? "Preparing…" : label}
-    </button>
-  );
-  return (
-    <div className="export-buttons">
-      {btn("pdf", "PDF", true)}
-      {btn("xlsx", "Excel")}
-      {btn("csv", csvLabel)}
-      <ErrorText error={error} />
-    </div>
-  );
-}
-
-/** First rows of an export table, as the export will show them. */
-function PreviewTable({ table, rows = 10, expandable = true }: { table: ExportTable; rows?: number; expandable?: boolean }) {
-  const [all, setAll] = useState(false);
-  const limit = all ? 500 : rows;
-  const shown = table.rows.slice(0, limit);
-  if (table.rows.length === 0) return <p className="muted report-empty">Nothing to show for this period.</p>;
-  const numeric = (t?: string) => t === "int" || t === "number" || t === "pct" || t === "bytes" || t === "duration";
-  return (
-    <div className="report-table-wrap">
-      <table className="data report-table">
-        <thead>
-          <tr>
-            {table.columns.map((c) => (
-              <th key={c.header} className={numeric(c.type) ? "num" : undefined}>
-                {c.header}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {shown.map((r, i) => (
-            <tr key={i}>
-              {table.columns.map((c, j) => (
-                <td key={j} className={numeric(c.type) ? "num" : undefined}>
-                  {cellText(r[j], c.type) || <span className="muted">—</span>}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {table.rows.length > rows && expandable && (
-        <div className="report-table-more">
-          <span className="muted">
-            Showing {shown.length.toLocaleString()} of {table.rows.length.toLocaleString()} rows
-            {all && table.rows.length > limit ? " (the exports have them all)" : ""}.
-          </span>
-          <button type="button" className="link" onClick={() => setAll(!all)}>
-            {all ? "Show fewer" : "Show more"}
-          </button>
-        </div>
-      )}
+      {tab === "service" ? <ServiceReports /> : tab === "packs" ? <PackReports /> : <DataExports />}
     </div>
   );
 }
@@ -508,6 +359,43 @@ function ReportPreview({ r, s, t }: { r: api.ServiceReport; s: ReportSummary; t:
           </ChartCard>
         </div>
         <PreviewTable table={t.alerts} />
+        {(r.pack_health ?? []).length > 0 && (
+          <>
+            <h3>Health per monitoring pack</h3>
+            <div className="report-table-wrap">
+              <table className="data report-table">
+                <thead>
+                  <tr>
+                    <th>Pack</th>
+                    <th>Rule</th>
+                    <th className="num">Devices</th>
+                    <th style={{ width: "34%" }}>Time per state</th>
+                    <th className="num">Healthy</th>
+                    <th className="num">Incidents</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(r.pack_health ?? []).flatMap((p) =>
+                    p.rules
+                      .filter((ru) => ru.devices > 0)
+                      .map((ru, i) => (
+                        <tr key={`${p.pack_id}/${ru.rule_id}`}>
+                          <td>{i === 0 ? p.pack_name : ""}</td>
+                          <td>{ru.rule_name}</td>
+                          <td className="num">{ru.devices}</td>
+                          <td>
+                            <StateSecondsBar seconds={ru.seconds} />
+                          </td>
+                          <td className="num">{ru.healthy_pct === null ? "—" : `${ru.healthy_pct.toFixed(1)}%`}</td>
+                          <td className="num">{ru.incidents}</td>
+                        </tr>
+                      )),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </Section>
 
       <Section

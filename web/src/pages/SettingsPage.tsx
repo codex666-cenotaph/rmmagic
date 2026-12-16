@@ -218,13 +218,17 @@ function LogRetentionSection() {
     queryFn: api.getLogRetention,
   });
   const [days, setDays] = useState(0);
+  const [packDays, setPackDays] = useState(90);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
-    if (data) setDays(data.job_log_days);
+    if (data) {
+      setDays(data.job_log_days);
+      setPackDays(data.pack_history_days);
+    }
   }, [data]);
 
   const saveMut = useMutation({
-    mutationFn: (value: number) => api.updateLogRetention(value),
+    mutationFn: (value: number) => api.updateLogRetention({ job_log_days: value, pack_history_days: packDays }),
     onSuccess: (r) => {
       setSaved(true);
       qc.setQueryData(["log-retention"], r);
@@ -244,6 +248,12 @@ function LogRetentionSection() {
       )
     )
       return;
+    if (
+      data &&
+      packDays < data.pack_history_days &&
+      !confirm(`Monitoring history older than ${retentionLabel(packDays).toLowerCase()} will be permanently deleted. Pack reports cannot cover it any more. Continue?`)
+    )
+      return;
     saveMut.mutate(days);
   }
 
@@ -260,7 +270,8 @@ function LogRetentionSection() {
           How long the history of finished jobs is kept: script runs, package
           installs, agent updates and CloudManager tasks, with their output.
           Older entries are deleted automatically. Queued and running jobs are
-          never deleted.
+          never deleted. Monitoring history for pack reports is always kept
+          for a bounded time.
         </>
       }
     >
@@ -285,11 +296,27 @@ function LogRetentionSection() {
                 : `Jobs that finished more than ${retentionLabel(days).toLowerCase()} ago are deleted, checked every 10 minutes.`}
             </span>
           </label>
+          <label>
+            Keep monitoring history for
+            <select value={packDays} onChange={(e) => setPackDays(Number(e.target.value))}>
+              {[...new Set([7, 30, 90, 180, 365, 730, data?.pack_history_days ?? 90])]
+                .sort((a, b) => a - b)
+                .map((d) => (
+                  <option key={d} value={d}>
+                    {retentionLabel(d)}
+                  </option>
+                ))}
+            </select>
+            <span className="hint">
+              Rule state changes and hourly values of monitoring packs, which pack reports and the device health
+              history read. A report cannot look further back than this.
+            </span>
+          </label>
           <div className="form-actions">
             <button
               type="submit"
               className="primary"
-              disabled={saveMut.isPending || days === (data?.job_log_days ?? 0)}
+              disabled={saveMut.isPending || (days === (data?.job_log_days ?? 0) && packDays === (data?.pack_history_days ?? 90))}
             >
               {saveMut.isPending ? "Saving…" : "Save changes"}
             </button>

@@ -313,6 +313,96 @@ export function pdfLineChart(doc: jsPDF, x: number, y: number, w: number, h: num
   legend(doc, x + 12, y + h - 8, series);
 }
 
+export interface TimeSeries {
+  label: string;
+  color: RGB;
+  /** ms timestamps (bucket start) and the bucket's min / avg / max. */
+  points: { t: number; min: number; avg: number; max: number }[];
+  band?: boolean;
+}
+
+/**
+ * Time chart for any unit: average lines, optional min-max band, dashed
+ * warning / critical lines. Gaps of more than 1.5 buckets break a line.
+ */
+export function pdfTimeChart(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  title: string,
+  o: { from: number; to: number; bucketS: number; series: TimeSeries[]; fmt: (v: number) => string; yMax?: number; warning?: number | null; critical?: number | null },
+) {
+  const peak = Math.max(0, ...o.series.flatMap((s) => s.points.map((p) => (s.band ? p.max : p.avg))), o.warning ?? 0, o.critical ?? 0);
+  const max = o.yMax ?? niceAxisMax(Math.max(peak * 1.08, 1e-6), false);
+  const { px, py, pw, ph } = chartFrame(doc, x, y, w, h, title, max, o.fmt);
+  const span = Math.max(1, o.to - o.from);
+  const half = (o.bucketS * 1000) / 2;
+  const cx = (t: number) => px + ((Math.min(Math.max(t + half, o.from), o.to) - o.from) / span) * pw;
+  const cy = (v: number) => py + ph - (ph * Math.min(Math.max(v, 0), max)) / max;
+  const gap = o.bucketS * 1500;
+  for (const se of o.series) {
+    if (se.band && se.points.length > 1) {
+      // Light band: vertical strokes per bucket keep it simple and gap-safe.
+      const light: RGB = [Math.round(255 - (255 - se.color[0]) * 0.22), Math.round(255 - (255 - se.color[1]) * 0.22), Math.round(255 - (255 - se.color[2]) * 0.22)];
+      setDraw(doc, light);
+      doc.setLineWidth(Math.max(0.8, (pw / Math.max(1, span / (o.bucketS * 1000))) * 0.9));
+      for (const p of se.points) doc.line(cx(p.t), cy(p.max), cx(p.t), cy(p.min));
+    }
+    setDraw(doc, se.color);
+    doc.setLineWidth(1.3);
+    se.points.forEach((p, i) => {
+      const prev = se.points[i - 1];
+      if (prev && p.t - prev.t <= gap) doc.line(cx(prev.t), cy(prev.avg), cx(p.t), cy(p.avg));
+      else if (!se.points[i + 1] || se.points[i + 1].t - p.t > gap) {
+        setFill(doc, se.color);
+        doc.circle(cx(p.t), cy(p.avg), 1.4, "F");
+      }
+    });
+  }
+  for (const [v, c, label] of [
+    [o.warning, C.amber, "warning"],
+    [o.critical, C.red, "critical"],
+  ] as [number | null | undefined, RGB, string][]) {
+    if (v == null || v > max) continue;
+    setDraw(doc, c);
+    doc.setLineWidth(0.8);
+    doc.setLineDashPattern([4, 3], 0);
+    doc.line(px, cy(v), px + pw, cy(v));
+    doc.setLineDashPattern([], 0);
+    doc.setFontSize(6.5);
+    setText(doc, c);
+    doc.text(pdfText(`${label} ${o.fmt(v)}`), px + pw, cy(v) - 2.5, { align: "right" });
+  }
+  // Date labels.
+  doc.setFontSize(6.5);
+  setText(doc, C.muted);
+  for (let i = 0; i <= 5; i++) {
+    const t = o.from + (span * i) / 5;
+    const d = new Date(t);
+    const label = span <= 2 * 86_400_000 ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+    doc.text(pdfText(label), px + (pw * i) / 5, py + ph + 10, { align: i === 0 ? "left" : i === 5 ? "right" : "center" });
+  }
+  legend(doc, x + 12, y + h - 8, o.series.slice(0, 8));
+}
+
+/** A horizontal stacked bar of time per state, with its share labels. */
+export function pdfStateBar(doc: jsPDF, x: number, y: number, w: number, h: number, parts: { value: number; color: RGB }[]) {
+  const total = parts.reduce((a, p) => a + p.value, 0);
+  setFill(doc, C.soft);
+  doc.rect(x, y, w, h, "F");
+  if (total <= 0) return;
+  let at = x;
+  for (const p of parts) {
+    if (p.value <= 0) continue;
+    const pw = (w * p.value) / total;
+    setFill(doc, p.color);
+    doc.rect(at, y, pw, h, "F");
+    at += pw;
+  }
+}
+
 /** Horizontal bars: label, bar, value — for top-N lists. */
 export function pdfBarRows(doc: jsPDF, x: number, y: number, w: number, title: string, rows: { label: string; value: number; color?: RGB }[], fmt = (v: number) => String(v)): number {
   const rowH = 15;

@@ -2,7 +2,7 @@
   "format_version": 1,
   "id": "core.hardware",
   "name": "Server hardware (BMC)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "hardware",
   "parent": "device",
   "description": "Out-of-band hardware health from the server's BMC (HPE iLO via Redfish), polled by an rmmcollector. Applies to devices with a linked BMC target.",
@@ -21,5 +21,8 @@
       "params": {},
       "knowledge": "## Hardware problem reported by the BMC\n\nThe BMC reports a component (fan, power supply, drive, memory, temperature, ...) in Warning or Critical health, an unrepaired Integrated Management Log entry, or it cannot be polled / its data is stale.\n\nParams: `min_health` (warning|critical), `kinds`, `ignore` (component name globs), `iml`, `stale_after_s` (default 1800), `severity` (empty follows the component health).\n\n**Check**\n1. Open the device's Hardware tab: component, reading and the IML entry.\n2. Log in to the iLO for details (Information > Integrated Management Log, System Information).\n3. \"cannot be polled\" or \"no hardware data\": is the rmmcollector online, can it reach the BMC, did the BMC certificate or password change?\n\n**Fix**\n- Failed or degraded parts: open a hardware case with the vendor (serial number is on the Hardware tab) and plan the replacement; redundant parts (PSU, fans, RAID drives) can usually be swapped hot.\n- Temperature: check airflow, blanking panels, room cooling.\n- Mark the IML entry as repaired in the iLO once fixed, or the alert stays."
     }
+  ],
+  "reports": [
+    {"id": "components", "name": "Hardware health", "description": "Component health from the BMC over the period: time in each state, the components with the most trouble and the alerts.", "sections": [{"type": "state_summary", "title": "Hardware health over the period"}, {"type": "top_instances", "title": "Components longest degraded", "rule": "health", "limit": 10}, {"type": "alerts", "title": "Hardware alerts"}, {"type": "current_state", "title": "Components now"}]}
   ]
 }

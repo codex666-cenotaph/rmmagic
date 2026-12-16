@@ -284,6 +284,66 @@ func Register(s *mcp.Server, clientFor ClientFor) {
 			}
 			return r.do(ctx, "GET", "/api/v1/packs/"+id+"/knowledge", nil, nil)
 		})
+	r.read("rmm_list_pack_reports", "List the report definitions of every monitoring pack (id, name, description and sections such as availability, time per state, top instances, value trends, alerts). Requires devices.read.",
+		props{}, nil,
+		func(ctx context.Context, _ args) (json.RawMessage, error) {
+			return r.do(ctx, "GET", "/api/v1/pack-reports", nil, nil)
+		})
+	r.read("rmm_run_pack_report", "Run a monitoring pack report over the recorded history for a scope and period, e.g. core.agent availability or core.disk capacity for a customer last month. Read-only; requires devices.read on the scope. Periods are at most 366 days; history is kept for the tenant's pack history retention.",
+		props{
+			"pack_id":   strProp("Pack id, e.g. core.disk."),
+			"report_id": strProp("Report id from rmm_list_pack_reports, e.g. capacity."),
+			"scope":     map[string]any{"type": "string", "enum": []string{"tenant", "customer", "site", "device"}, "description": "Scope (default tenant: every device you can see)."},
+			"scope_id":  strProp("Customer, site or device UUID (not for the tenant scope)."),
+			"from":      strProp("Start, RFC3339 or YYYY-MM-DD (optional; default 30 days before to)."),
+			"to":        strProp("End (exclusive), RFC3339 or YYYY-MM-DD (optional; default now)."),
+		}, []string{"pack_id", "report_id"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.packID("pack_id")
+			if err != nil {
+				return nil, err
+			}
+			rep, err := a.localID("report_id")
+			if err != nil {
+				return nil, err
+			}
+			q := url.Values{}
+			if a.strVal("scope_id") != "" {
+				sid, err := a.uuid("scope_id")
+				if err != nil {
+					return nil, err
+				}
+				q.Set("scope_id", sid)
+			}
+			a.setQuery(q, "scope", "from", "to")
+			return r.do(ctx, "GET", "/api/v1/packs/"+id+"/reports/"+rep, q, nil)
+		})
+	r.read("rmm_get_rule_history", "Get the state history of one monitoring pack rule on a device: state intervals and changes over the period and, for numeric threshold rules, the value per bucket (min/avg/max) with the thresholds. Default period: the last 7 days. Requires devices.read.",
+		props{
+			"device_id": strProp("Device UUID."),
+			"pack_id":   strProp("Pack id, e.g. core.disk."),
+			"rule_id":   strProp("Rule id, e.g. usage."),
+			"instance":  strProp("Instance (mount, container, service, ...); omit for the rule summary."),
+			"from":      strProp("Start, RFC3339 or YYYY-MM-DD (optional)."),
+			"to":        strProp("End (exclusive), RFC3339 or YYYY-MM-DD (optional)."),
+		}, []string{"device_id", "pack_id", "rule_id"},
+		func(ctx context.Context, a args) (json.RawMessage, error) {
+			id, err := a.uuid("device_id")
+			if err != nil {
+				return nil, err
+			}
+			pk, err := a.packID("pack_id")
+			if err != nil {
+				return nil, err
+			}
+			rule, err := a.localID("rule_id")
+			if err != nil {
+				return nil, err
+			}
+			q := url.Values{"pack_id": {pk}, "rule_id": {rule}}
+			a.setQuery(q, "instance", "from", "to")
+			return r.do(ctx, "GET", "/api/v1/devices/"+id+"/rule-history", q, nil)
+		})
 	r.read("rmm_list_pack_assignments", "List pack assignments (which pack is enabled for which scope, with per-rule overrides and channels), optionally for one pack.",
 		props{"pack_id": strProp("Pack id filter, e.g. core.disk (optional).")}, nil,
 		func(ctx context.Context, a args) (json.RawMessage, error) {

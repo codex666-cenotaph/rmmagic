@@ -262,7 +262,7 @@ func evalThreshold(now time.Time, p *Pack, er *EffectiveRule, st DeviceState, re
 		level, threshold := judgeThresholds(rule.Operator, v, er.Thresholds)
 		if level == "" {
 			r.State = StateHealthy
-			r.Message = fmt.Sprintf("%s: %s%s", rule.Name, formatValue(spec, v), unitSuffix(spec))
+			r.Message = renderHealthy(rule, spec, st.Hostname, instance, v)
 			return r
 		}
 		r.State = State(level)
@@ -306,11 +306,87 @@ func evalThreshold(now time.Time, p *Pack, er *EffectiveRule, st DeviceState, re
 	return out
 }
 
+// summarize is the summary text of a per-instance threshold rule: what
+// is fine when nothing is, otherwise how many instances have a problem.
 func summarize(name string, bad, total int, label string) string {
-	if bad == 0 {
-		return fmt.Sprintf("%s: OK (%d %s)", name, total, plural(strings.ToLower(label), total))
+	word := plural(strings.ToLower(label), total)
+	switch {
+	case total == 0:
+		return fmt.Sprintf("No %s reported", plural(strings.ToLower(label), 2))
+	case bad == 0 && total == 1:
+		return fmt.Sprintf("%s OK", label)
+	case bad == 0:
+		return fmt.Sprintf("All %d %s OK", total, word)
 	}
-	return fmt.Sprintf("%s: %d of %d %s with a problem", name, bad, total, plural(strings.ToLower(label), total))
+	return fmt.Sprintf("%s: %d of %d %s with a problem", name, bad, total, word)
+}
+
+// builtinSummary is the summary text of a builtin rule without
+// pack-level problem messages: the good state in words when there are no
+// conditions, otherwise a count of what is wrong. Alert messages are the
+// conditions' own and do not change.
+func builtinSummary(evaluator string, o outcome) string {
+	n, bad := len(uniq(o.instances)), 0
+	badInst := map[string]bool{}
+	for _, c := range o.conds {
+		if c.instance != "" && !badInst[c.instance] {
+			badInst[c.instance] = true
+			bad++
+		}
+	}
+	problems := len(o.conds)
+	count := func(n int, one string) string { return fmt.Sprintf("%d %s", n, plural(one, n)) }
+	switch evaluator {
+	case EvalServiceState:
+		switch {
+		case n == 0:
+			return "No services watched"
+		case problems == 0 && n == 1:
+			return "Watched service running"
+		case problems == 0:
+			return fmt.Sprintf("All %d watched services running", n)
+		}
+		return fmt.Sprintf("%d of %s not running", bad, count(n, "watched service"))
+	case EvalDocker:
+		switch {
+		case problems == 0 && n == 0:
+			return "Daemon up, no containers"
+		case problems == 0:
+			return fmt.Sprintf("Daemon up, %s OK", count(n, "container"))
+		}
+		return fmt.Sprintf("%d of %s with a problem", bad, count(n, "container"))
+	case EvalKubernetes:
+		switch {
+		case problems == 0 && !o.all:
+			return "Kubelet healthy (no cluster access from this host)"
+		case problems == 0 && n == 0:
+			return "Kubelet healthy"
+		case problems == 0:
+			return fmt.Sprintf("Kubelet healthy, %s Ready", count(n, "node"))
+		}
+		return count(problems, "problem")
+	case EvalHardware:
+		if problems == 0 {
+			return fmt.Sprintf("All %s OK", count(n, "component"))
+		}
+		return count(problems, "hardware problem")
+	}
+	if problems == 0 {
+		return "OK"
+	}
+	return count(problems, "problem")
+}
+
+func uniq(xs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func plural(word string, n int) string {
@@ -388,6 +464,40 @@ func unitSuffix(spec *ValueSpec) string {
 	return " " + spec.Unit
 }
 
+// renderHealthy is a threshold rule's text in the healthy state: its
+// healthy_message, or "<rule>: <value><unit>". Durations under a minute
+// show in seconds here ("last seen 20s ago"); alert messages keep the
+// minute rounding they always had.
+func renderHealthy(rule *Rule, spec *ValueSpec, hostname, instance string, v Scalar) string {
+	value := formatValue(spec, v)
+	if spec.Format == "duration" && !v.IsStr && v.Num < 60 {
+		value = (time.Duration(v.Num) * time.Second).String()
+	}
+	tmpl := rule.HealthyMessage
+	if tmpl == "" {
+		tmpl = "{rule}: {value}{unit}"
+	}
+	return fillTemplate(tmpl, map[string]string{
+		"{hostname}": hostname, "{rule}": rule.Name, "{instance}": instance,
+		"{value}": value, "{unit}": unitSuffix(spec),
+	})
+}
+
+// fillTemplate replaces placeholders and collapses the double space a
+// template like "{value} {unit}" would otherwise leave before a spaced
+// unit ("60  files").
+func fillTemplate(tmpl string, vars map[string]string) string {
+	pairs := make([]string, 0, 2*len(vars))
+	for k, v := range vars {
+		pairs = append(pairs, k, v)
+	}
+	out := strings.NewReplacer(pairs...).Replace(tmpl)
+	for strings.Contains(out, "  ") {
+		out = strings.ReplaceAll(out, "  ", " ")
+	}
+	return out
+}
+
 // renderMessage fills a threshold rule's message template.
 func renderMessage(rule *Rule, spec *ValueSpec, hostname, instance string, v, threshold Scalar, level Severity) string {
 	tmpl := rule.Message
@@ -397,15 +507,15 @@ func renderMessage(rule *Rule, spec *ValueSpec, hostname, instance string, v, th
 			tmpl = "{rule} {instance} on {hostname} is {value}{unit} ({severity} threshold {threshold}{unit})"
 		}
 	}
-	return strings.NewReplacer(
-		"{hostname}", hostname,
-		"{rule}", rule.Name,
-		"{instance}", instance,
-		"{value}", formatValue(spec, v),
-		"{threshold}", formatValue(spec, threshold),
-		"{unit}", unitSuffix(spec),
-		"{severity}", string(level),
-	).Replace(tmpl)
+	return fillTemplate(tmpl, map[string]string{
+		"{hostname}":  hostname,
+		"{rule}":      rule.Name,
+		"{instance}":  instance,
+		"{value}":     formatValue(spec, v),
+		"{threshold}": formatValue(spec, threshold),
+		"{unit}":      unitSuffix(spec),
+		"{severity}":  string(level),
+	})
 }
 
 // evalBuiltin runs a builtin evaluator rule.
@@ -471,15 +581,10 @@ func evalBuiltin(now time.Time, p *Pack, er *EffectiveRule, st DeviceState, res 
 		r.Details = c.details
 	}
 	summary.State = worst
-	switch {
-	case len(o.conds) == 0 && !o.all:
-		summary.Message = rule.Name + ": OK (partially assessed)"
-	case len(o.conds) == 0:
-		summary.Message = rule.Name + ": OK"
-	case len(packMsgs) > 0:
+	if len(packMsgs) > 0 {
 		summary.Message = clip(packMsgs, len(o.conds))
-	default:
-		summary.Message = fmt.Sprintf("%s: %d problem(s)", rule.Name, len(o.conds))
+	} else {
+		summary.Message = builtinSummary(rule.Evaluator, o)
 	}
 	if !o.all {
 		// Instances not reassessed (e.g. containers while the daemon is

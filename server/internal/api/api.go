@@ -283,6 +283,9 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/export", Perm: auth.PermPoliciesRead, Handler: s.handleExportPack},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/knowledge", Perm: auth.PermAlertsRead, Handler: s.handlePackKnowledge},
 		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports", Perm: auth.PermPoliciesRead, Handler: s.handlePackReports},
+		// Pack reports: run over the recorded history (scope-checked inside).
+		{Method: "GET", Pattern: "/api/v1/packs/{pack_id}/reports/{report_id}", Perm: auth.PermDevicesRead, Handler: s.handleRunPackReport},
+		{Method: "GET", Pattern: "/api/v1/pack-reports", Perm: auth.PermDevicesRead, Handler: s.handleListPackReports},
 		// Imported packs: import, update, delete (tenant-wide
 		// policies.manage). Approving or rejecting a pack's scripts is a
 		// person's decision: HumanOnly, API tokens refused, and it also
@@ -301,6 +304,7 @@ func (s *Server) Routes() []Route {
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/pack-results", Perm: auth.PermDevicesRead, Handler: s.handleDevicePackResults},
 		{Method: "GET", Pattern: "/api/v1/devices/{id}/pack-results/{pack_id}/{monitor_id}/output", Perm: auth.PermScriptsRead, Handler: s.handleDevicePackResultOutput},
 		{Method: "GET", Pattern: "/api/v1/health/rules", Perm: auth.PermDevicesRead, Handler: s.handleFleetRuleStates},
+		{Method: "GET", Pattern: "/api/v1/devices/{id}/rule-history", Perm: auth.PermDevicesRead, Handler: s.handleRuleHistory},
 
 		{Method: "GET", Pattern: "/api/v1/alerts", Perm: auth.PermAlertsRead, Handler: s.handleListAlerts},
 		{Method: "GET", Pattern: "/api/v1/alerts/{id}", Perm: auth.PermAlertsRead, Handler: s.handleGetAlert},

@@ -77,6 +77,9 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 		}
 
 		digests := usableDigests(set.Usable)
+		// Value history is sampled at most every packs.SampleEvery per
+		// tenant (the store also refuses samples closer than that).
+		sample, sampled := w.valueSampleDue(tenantID, now), false
 		for _, dev := range devices {
 			eff := packs.Merge(set.Usable, scopedAssignments(w.Log, assignments, dev))
 			st := evalState(now, dev)
@@ -88,6 +91,19 @@ func (w *Worker) evaluateAlerts(ctx context.Context, tenantID uuid.UUID) error {
 			if err := storeDeviceHealth(ctx, tx, tenantID, dev.DeviceID, now, res, ruleStates[dev.DeviceID]); err != nil {
 				return err
 			}
+			if err := w.storeHistory(ctx, tx, tenantID, dev.DeviceID, now, res, ruleStates[dev.DeviceID]); err != nil {
+				return err
+			}
+			if sample {
+				samples := packs.HistorySamples(now, eff, st, res.Detections)
+				if err := store.UpsertValueSamples(ctx, tx, tenantID, dev.DeviceID, now, samples); err != nil {
+					return err
+				}
+				sampled = sampled || len(samples) > 0
+			}
+		}
+		if sampled {
+			w.lastValueSample.Store(tenantID, now)
 		}
 		return nil
 	})
@@ -203,6 +219,32 @@ func storeDeviceHealth(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.U
 		rows = append(rows, row)
 	}
 	return store.SyncDeviceRuleStates(ctx, tx, tenantID, deviceID, existing, rows)
+}
+
+// storeHistory records the device's rule state changes for reports
+// (docs/PACKS.md "History"): existing holds the states stored before this
+// pass. Only results of assigned, detected packs exist, so nothing else
+// is recorded.
+func (w *Worker) storeHistory(ctx context.Context, tx pgx.Tx, tenantID, deviceID uuid.UUID, now time.Time,
+	res packs.Result, existing map[store.RuleStateKey]store.RuleState) error {
+	old := make(map[packs.ResultKey]string, len(existing))
+	for k, r := range existing {
+		old[packs.ResultKey{PackID: k.PackID, RuleID: k.RuleID, Instance: k.Instance}] = r.State
+	}
+	trans, dropped := packs.RuleTransitions(old, res.Rules)
+	if dropped > 0 {
+		w.Log.Warn("pack history: too many state changes in one pass; some not recorded",
+			"tenant_id", tenantID, "device_id", deviceID, "dropped", dropped)
+	}
+	return store.InsertRuleTransitions(ctx, tx, tenantID, deviceID, now, trans)
+}
+
+// valueSampleDue reports whether this pass samples value history for the
+// tenant: at most every packs.SampleEvery after a pass that recorded
+// samples (the pass marks it when its transaction ran through).
+func (w *Worker) valueSampleDue(tenantID uuid.UUID, now time.Time) bool {
+	last, ok := w.lastValueSample.Load(tenantID)
+	return !ok || now.Sub(last.(time.Time)) >= packs.SampleEvery-10*time.Second
 }
 
 // scopedAssignments keeps the enabled assignments whose scope covers the

@@ -12,7 +12,7 @@ everything needed to monitor it:
 | **monitors** | Where values come from: `builtin` (data the agent already sends), `server` (computed by the server), `script` (a script the agent runs, see [Agent phase](#agent-phase-script-monitors)). |
 | **rules** | Turn monitor values into `healthy` / `warning` / `critical`: a generic `threshold` rule, or a named `builtin` Go evaluator (Docker, Kubernetes, hardware, service state). |
 | **knowledge** | Markdown per rule: what the alert means and what to do, for the technician and the AI assistant. |
-| **reports** | Report definitions. Reserved in the format; not interpreted yet. |
+| **reports** | Declarative report definitions (sections such as availability, time per state, top instances, value trends, alerts), run over the history the worker records. See [Reports](#reports). |
 
 **Assignments** enable a pack for a scope (tenant, customer, site, tag,
 device) with per-rule overrides and notification channels — the successor of
@@ -35,7 +35,7 @@ Contents: [Model and tree](#model-and-tree) ·
 [Evaluation, states and alerts](#evaluation-states-and-alerts) ·
 [Health tree](#health-tree) · [Go API](#go-api-of-the-packs-package) ·
 [Database schema](#database-schema) · [Data migration](#data-migration) ·
-[REST API](#rest-api) · [Assistant and MCP](#assistant-and-mcp-tools) ·
+[REST API](#rest-api) · [Reports](#reports) · [History](#history) · [Assistant and MCP](#assistant-and-mcp-tools) ·
 [Agent phase](#agent-phase-script-monitors) · [Open points](#open-points-and-risks)
 
 ---
@@ -92,8 +92,16 @@ mention policies).
 
 The Docker, Kubernetes and hardware evaluators are the alerts package's
 logic moved unchanged (restart policies and clean exit codes, partial
-evaluation, "daemon down holds container alerts", BMC staleness). Messages of
-all built-in rules are identical to the policy alerts' messages.
+evaluation, "daemon down holds container alerts", BMC staleness). Alert messages
+of all built-in rules are identical to the policy alerts' messages. The
+texts of rules that are **not** firing describe the good state instead
+(0.1.1): `healthy_message` on threshold rules ("Device online, last seen
+20s ago" for `core.agent`; durations under a minute in seconds there), and
+summaries of builtin rules in words ("All 3 watched services running",
+"Daemon up, 4 containers OK", "1 of 4 containers with a problem",
+"Kubelet healthy, 3 nodes Ready", "All 12 components OK"); per-instance
+threshold summaries read "All 3 mounts OK" or "<rule>: 1 of 3 mounts with
+a problem". Every built-in pack has at least one report (version 1.1.0).
 
 ## Manifest format
 
@@ -174,7 +182,20 @@ evaluate it.
     }
   ],
   "reports": [
-    {"id": "database_inventory", "name": "Database inventory"}
+    {
+      "id": "database_health",
+      "name": "Database health",
+      "description": "Availability of the SQL Server service, time each database spent outside ONLINE, transaction log trend and the alerts of the period.",
+      "sections": [
+        {"type": "availability", "title": "SQL Server service availability", "rule": "engine_service"},
+        {"type": "state_summary", "title": "Time in state per rule"},
+        {"type": "top_instances", "title": "Databases longest not online", "rule": "database_online", "limit": 10},
+        {"type": "top_instances", "title": "Fullest transaction logs", "by": "value", "monitor": "databases", "value": "log_used_pct", "stat": "max", "limit": 10},
+        {"type": "timeseries", "title": "Transaction log usage", "monitor": "databases", "value": "log_used_pct", "rule": "log_usage", "limit": 8},
+        {"type": "alerts", "title": "Alerts"},
+        {"type": "current_state", "title": "Databases now", "rules": ["database_online", "log_usage"]}
+      ]
+    }
   ]
 }
 ```
@@ -193,7 +214,7 @@ evaluate it.
 | `detection` | See [Detection](#detection). Required, 1–20 probes. |
 | `monitors` | 1–50, unique `id` (`^[a-z][a-z0-9_]*$`, max 64). See [Monitors](#monitors). |
 | `rules` | 1–100, unique `id` (same syntax). See [Rules](#rules). |
-| `reports` | Optional, at most 50 objects with at least `id` (local id syntax) and `name`. Stored and exported verbatim; not interpreted. |
+| `reports` | Optional, at most 50 report definitions, unique `id` (local id syntax). See [Reports](#reports). Kept as written (raw JSON) for the digest and the export; parsed and validated strictly by `packs.Parse`. |
 
 A pack's **digest** (`Pack.Digest()`) is the SHA-256 of its canonical JSON:
 `json.Marshal` of the parsed pack, normalized once more through a generic
@@ -338,7 +359,8 @@ the pack), optional `enabled` (default `true`), `knowledge` (markdown, ≤
 | `warning`, `critical` | Number or string matching the value's type; at least one. When both are numbers: for `>=`/`>` warning ≤ critical, for `<=`/`<` warning ≥ critical. |
 | `min`, `max` | Optional inclusive bounds for numeric thresholds (also enforced on overrides). |
 | `params` | Only `{"instances": ["exact name", ...]}` (≤ 100; empty = all), only on monitors with instances. Exact names, not globs (mount `C:\` is not a valid glob). |
-| `message` | Optional alert text (≤ 500) with placeholders `{hostname}` `{rule}` (rule name) `{instance}` `{value}` `{threshold}` `{unit}` `{severity}`. Default: `{rule} on {hostname} is {value}{unit} ({severity} threshold {threshold}{unit})`, with ` {instance}` after `{rule}` for instances. Values are formatted per the value spec (`decimals`, `duration` → `1h2m0s`; `{unit}` is empty for durations, whose text carries the unit). |
+| `message` | Optional alert text (≤ 500) with placeholders `{hostname}` `{rule}` (rule name) `{instance}` `{value}` `{threshold}` `{unit}` `{severity}`. Default: `{rule} on {hostname} is {value}{unit} ({severity} threshold {threshold}{unit})`, with ` {instance}` after `{rule}` for instances. Values are formatted per the value spec (`decimals`, `duration` → `1h2m0s`; `{unit}` is empty for durations, whose text carries the unit; `%` is attached, other units carry their leading space, and a double space left by a template such as `{value} {unit}` is collapsed). |
+| `healthy_message` | Optional (≤ 200) text while the value is healthy, placeholders `{hostname}` `{rule}` `{instance}` `{value}` `{unit}`. Default `{rule}: {value}{unit}`. Not an alert text. Builtin rules take none (their evaluator words the summary). |
 
 State: **critical** when `value <op> critical` holds, else **warning** when
 `value <op> warning` holds, else **healthy**. A level that is not set never
@@ -496,13 +518,13 @@ search, detail, health endpoint and service reports
     {"id": "core.agent", "kind": "pack", "pack_id": "core.agent", "name": "Agent", "state": "healthy",
      "assignment_id": "…",
      "rules": [{"pack_id": "core.agent", "rule_id": "offline", "rule_name": "Device offline", "state": "healthy",
-                "message": "Device offline: 0s", "value": 10.2, "details": {"offline_s": 10.2},
+                "message": "Device online, last seen 10s ago", "value": 10.2, "details": {"offline_s": 10.2},
                 "assignment_id": "…", "evaluated": true}]},
     {"id": "core.os", "kind": "pack", "pack_id": "core.os", "name": "Operating system", "state": "warning",
      "rules": [ … ],
      "children": [
        {"id": "core.docker", "kind": "pack", "pack_id": "core.docker", "name": "Docker", "state": "warning",
-        "rules": [{"pack_id": "core.docker", "rule_id": "health", "state": "warning", "message": "Docker health: 1 problem(s)", "evaluated": true, "assignment_id": "…"}],
+        "rules": [{"pack_id": "core.docker", "rule_id": "health", "state": "warning", "message": "1 of 4 containers with a problem", "evaluated": true, "assignment_id": "…"}],
         "children": [
           {"id": "core.docker:db", "kind": "instance", "pack_id": "core.docker", "instance": "db", "name": "db",
            "label": "Container", "state": "warning",
@@ -566,6 +588,15 @@ func DedupKey(deviceID uuid.UUID, packID, ruleID, condition string) string
 func RuleKey(packID, ruleID string) string
 func Worst(states ...State) State
 func ProbeKey(packID string, index int) string; func MonitorKey(packID, monitorID string) string
+
+// Reports and history (docs/PACKS.md "Reports", "History")
+func ParseStored(data []byte) (*Pack, error)               // stored manifests: invalid report entries ignored, not fatal
+func (p *Pack) ReportDefs() []Report; func (p *Pack) Report(id string) *Report; func (p *Pack) InvalidReports() []string
+func HistorySamples(now time.Time, eff Effective, st DeviceState, detections map[string]string) []ValueSample
+func RuleTransitions(old map[ResultKey]string, results []RuleResult) (changes []Transition, dropped int)
+func RunReport(in ReportInput) ReportResult                // pure: transitions, current results, value buckets, alerts -> sections
+func ResultIntervals(from, to, now time.Time, trans []HistoryTransition, cur *CurrentResult) []StateInterval
+func BucketSize(from, to time.Time) time.Duration
 
 // Legacy conversion (data migration reference; remove with policies_legacy)
 var LegacyRules map[string]LegacyRule                      // rule_type -> {PackID, RuleID}
@@ -888,7 +919,7 @@ migration now).
 ### Packs
 
 `Pack` (list/get) =
-`{id, name, version, kind, parent, description, vendor, source: "builtin"|"imported", digest, has_scripts, approval: "not_required"|"pending"|"approved"|"rejected", approved_by, approved_at, imported_at, assignment_count, detection, monitors: [{id, name, source, builtin, instances_label, interval_s, values: [{name, type, unit, decimals, format}]}], rules: [{id, name, kind, monitor, enabled, value, operator, warning, critical, min, max, evaluator, params, has_knowledge}], reports}`
+`{id, name, version, kind, parent, description, vendor, source: "builtin"|"imported", digest, has_scripts, approval: "not_required"|"pending"|"approved"|"rejected", approved_by, approved_at, imported_at, assignment_count, detection, monitors: [{id, name, source, builtin, instances_label, interval_s, values: [{name, type, unit, decimals, format}]}], rules: [{id, name, kind, monitor, enabled, value, operator, warning, critical, min, max, evaluator, params, has_knowledge}], reports: [Report], invalid_reports: [string]}`
 (`monitors[].values` filled from the catalogue for builtin/server monitors;
 built-in packs: `approval: "not_required"`, `imported_at`/`approved_*` null).
 
@@ -913,7 +944,8 @@ of the list (and logged by the worker).
 | POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide), dashboard sessions only (`HumanOnly`; the handler also refuses API tokens and assistant calls with 403) | `{digest}` — must equal the current digest (approves what was reviewed; 409 otherwise; the update is conditional on the digest, so a concurrent change cannot slip through) → 200 `{pack}`. 409 for a pack without scripts, 400 for built-in ids, 404 for unknown ones. Audit `pack.approve` with the digest. |
 | POST /packs/{pack_id}/reject | idem | `{}` (or no body) → 200 `{pack}`; also revokes an approval. 409 for a pack without scripts. `approved_by`/`approved_at` then name who rejected and when. Audit `pack.reject` (with the previous state). |
 | DELETE /packs/{pack_id} | policies.manage (tenant-wide) | 204. 409 `{error, assignment_count}` while assignments exist unless `?force=true`, which deletes them in the same transaction. Open alerts of the pack close as "rule removed" on the next pass. Built-in → 400. Audit `pack.delete` (with the number of assignments deleted). |
-| GET /packs/{pack_id}/reports | policies.read | `{reports: [<definition as in the manifest>]}` — reserved, read-only; no run endpoint yet |
+| GET /packs/{pack_id}/reports | policies.read | `{reports: [Report], invalid_reports: [string]}` — the definitions as parsed (see [Reports](#reports)) |
+| GET /packs/{pack_id}/reports/{report_id} | devices.read on the scope | runs a report, see [Reports API](#reports-api) |
 
 ### Assignments (replace `/policies`)
 
@@ -967,6 +999,191 @@ Removed: `GET/POST /policies`, `GET/PUT/DELETE /policies/{id}`,
 - `/reports/service` `alerts[]` gain `pack_id`, `rule_id`, `instance`,
   `pack_name`, `rule_name` (pack fields null for `cloud_vip`).
 
+## Reports
+
+A pack's `reports` are small declarative definitions: an id, a name, a
+description and an ordered list of **sections** of a fixed set. There is
+no query language; a section names the rules, monitor or value it reads,
+and the server computes it over the [history](#history) for a scope and a
+period. Every built-in pack has at least one report:
+
+| Pack | Report | Sections |
+|---|---|---|
+| `core.agent` | `availability` Agent availability | availability (offline), state_summary, alerts, current_state |
+| `core.os` | `services` Service availability | availability (service_down), top_instances (services longest down), alerts, current_state |
+| `core.cpu` / `core.memory` | `utilisation` | timeseries (usage with thresholds), state_summary, alerts, current_state |
+| `core.disk` | `capacity` Disk capacity | timeseries (usage per mount), top_instances (fullest mounts by last value), timeseries (used bytes), top_instances (longest above a threshold), alerts |
+| `core.docker` | `containers` Problem containers | top_instances (bad time), top_instances (most restarts), timeseries (restart count), state_summary, alerts, current_state |
+| `core.kubernetes` | `cluster` Kubernetes health | state_summary, top_instances (nodes longest not Ready), alerts, current_state |
+| `core.hardware` | `components` Hardware health | state_summary, top_instances (components longest degraded), alerts, current_state |
+
+### Format
+
+```json
+{"id": "capacity", "name": "Disk capacity", "description": "…",
+ "sections": [
+   {"type": "timeseries", "title": "Usage per mount", "monitor": "volumes", "value": "usage_pct", "rule": "usage", "limit": 8},
+   {"type": "top_instances", "title": "Fullest mounts", "by": "value", "monitor": "volumes", "value": "usage_pct", "stat": "last", "limit": 10},
+   {"type": "top_instances", "title": "Longest above a threshold", "rule": "usage"},
+   {"type": "alerts", "title": "Disk alerts"}
+ ]}
+```
+
+| Field | Rules |
+|---|---|
+| `id` | local id syntax, unique in the pack |
+| `name` | 1–120 (the reserved format already used `name`; the brief said "title" — `name` is kept for consistency with every other manifest object) |
+| `description` | optional, ≤ 2000 |
+| `sections` | 1–20, each with `type` and optional `title` (≤ 120); unknown fields refused |
+
+| `type` | Fields | Computes |
+|---|---|---|
+| `state_summary` | `rules` (optional; default every rule) | per rule: time healthy / warning / critical / unknown of the rule summaries summed over the devices, devices with data, healthy % of assessed time, incidents |
+| `availability` | `rule` (required) | healthy ÷ (healthy + warning + critical) of the rule summary: overall, per UTC day, per device (worst first, `limit` default 50, max 500); down time, incidents, devices without data. Unknown time counts neither way. |
+| `top_instances` | `by: bad_time` (default) + `rule` (a rule on a monitor with instances) | instances with the most time in warning + critical (`limit` default 10, max 50), with time per state, incidents and the current state |
+| | `by: value` + `monitor` + `value` (numeric, monitor with instances) + `stat` (`max` default, `avg`, `min`, `last`) | instances ranked by that statistic of the value over the period (min ranks ascending), with min/avg/max/last |
+| `timeseries` | `monitor` + `value` (numeric), optional `rule` (a threshold rule on that value), `limit` (series, default 8, max 20) | min/avg/max per bucket per device and instance; the `limit` series with the highest maximum, plus an aggregate; the rule's thresholds — the effective ones when every device in scope runs it with the same levels (`source: effective`), else the pack's defaults (`source: default`) |
+| `alerts` | `rules` (optional), `limit` (rows, default 200, max 1000) | the pack's alerts that overlap the period: totals by severity, open, acknowledged, mean time to acknowledge, mean and median time to resolve, per rule, rows newest first |
+| `current_state` | `rules` (optional), `limit` (default 100, max 1000) | latest result per device and rule (instance rows where the rule has instances, else the summary), worst first |
+
+An *incident* is a change into warning or critical from a good state
+(the state before is the previous recorded change's target).
+
+**Manifests stored before 0.1.1.** `reports` used to be stored verbatim
+(objects with at least `id` and `name`). Changing the stored manifests
+would change their digest and void script approvals, so they are not
+migrated: the server reads stored manifests with `packs.ParseStored`,
+which ignores report entries that do not match the format (listed as
+`invalid_reports` in the pack JSON and on the pack page) and keeps the
+pack fully working. Imports and updates use `packs.Parse` and refuse
+them. `format_version` stays 1 (the change is additive for every manifest
+whose reports are valid or absent).
+
+### Reports API
+
+`GET /packs/{pack_id}/reports/{report_id}?scope=&scope_id=&from=&to=`
+(devices.read; the visibility rules of `/reports/service`): `scope`
+`tenant` (default; every device the caller can see), `customer` or
+`site` (devices.read on that whole customer or site, like the service
+report's `customer`), or `device` (devices.read on the device), with
+`scope_id`. Devices enrolled after the period are left out. The period is
+the service report's (`from`/`to` RFC 3339 or `YYYY-MM-DD`, `to`
+exclusive, default the last 30 days, at most 366 days); nothing after now
+is counted.
+
+```json
+{"pack_id": "core.agent", "pack_name": "Agent", "pack_version": "1.1.0",
+ "report": {"id": "availability", "name": "Agent availability", "sections": [ … ]},
+ "scope": {"type": "customer", "id": "…", "name": "Contoso Retail"},
+ "from": "…", "to": "…", "generated_at": "…", "devices": 4, "history_days": 90, "truncated": false,
+ "sections": [
+   {"type": "availability", "title": "Agent availability", "rule_id": "offline", "rule_name": "Device offline",
+    "period_s": 2592000, "empty": false, "truncated": false,
+    "availability": {"pct": 99.11, "monitored_s": 10368000, "seconds": {"healthy": 10276000, "warning": 9000, "critical": 83000, "unknown": 0},
+                     "incidents": 11, "unmonitored_devices": 0,
+                     "daily": [{"day": "2026-11-17", "pct": 100, "seconds": {…}}],
+                     "devices": [{"device_id": "…", "hostname": "pos-02", "pct": 97.72, "seconds": {…}, "down_s": 57720, "incidents": 6}]}},
+   {"type": "timeseries", "title": "Usage per mount", "monitor_id": "volumes", "value": "usage_pct", "unit": "%", "decimals": 0,
+    "series": {"bucket_s": 10800, "total_series": 10, "thresholds": {"operator": ">=", "warning": 80, "critical": 92, "source": "effective"},
+               "series": [{"device_id": "…", "hostname": "web-01", "instance": "/var", "label": "web-01 /var",
+                           "points": [{"t": "…", "min": 60.1, "avg": 60.4, "max": 60.8}]}],
+               "aggregate": {"label": "All", "points": [ … ]}}}
+ ]}
+```
+
+Section fields by type: `states` (state_summary), `availability`,
+`instances` (top_instances; with `by`, `stat`, `instance_label`),
+`series` (timeseries), `alerts`, `current` (current_state); value
+sections carry `monitor_id`, `value`, `unit`, `format`, `decimals`.
+`empty` says the section has no data; `truncated` that rows were cut at
+the limit; `note` explains either. Seconds are whole seconds.
+
+`GET /pack-reports` (devices.read) lists every pack's definitions for
+report pickers. `GET /devices/{id}/rule-history?pack_id=&rule_id=&instance=&from=&to=`
+(devices.read on the device; default the last 7 days) returns one
+result's `intervals` (`{from, to, state}`, states including `none`),
+`seconds`, `changes` (changes that changed the state) and, for numeric
+threshold rules, `series` (`bucket_s`, `points`, `unit`, `format`, and the
+device's effective `warning`/`critical`).
+
+**Limits.** At most 5000 devices per report (400 above: choose a customer
+or site), 200,000 state changes and 200,000 value buckets read per
+report/section and 20,000 alerts (beyond: `truncated: true`), section
+row limits as above, buckets sized to at most ~240 per period (1 h up to
+10 days, then 2, 3, 6, 12 or 24 h; 48 h beyond).
+
+The customer **service report** (`/reports/service`) carries a
+`pack_health` array: per pack with history on its devices in the period,
+a `state_summary` (time per state per rule). The dashboard shows it in
+"Monitoring and alerts" and the PDF in the same section.
+
+**Dashboard.** Pack detail → Reports tab and Reports → Monitoring reports:
+pick a report, a scope (all devices, customer, site, device) and a period
+(the service report's presets); each section renders with the report
+chart components (`TimeSeriesChart`, `StateSecondsBar`, `StateTimeline`
+in `components/charts.tsx`, `BarRows`, `StatCard`) and exports to PDF
+(`reports/packReportPdf.ts`), Excel and CSV (zip, one file per section
+table). Device → Health: each rule line has "History" (state timeline,
+time per state, and for numeric threshold rules the value series with the
+thresholds; 24 h / 7 d / 30 d).
+
+## History
+
+Migration `0051_pack_history` (RLS as 0049, grants to `rmm_app`,
+partitioned by month like `device_stats`: a default partition plus the
+previous, current and next two months).
+
+```sql
+pack_rule_transitions (tenant_id, device_id, pack_id, rule_id, instance, at,
+    from_state, to_state,            -- healthy | warning | critical | unknown | none
+    message, value jsonb,
+    PRIMARY KEY (device_id, pack_id, rule_id, instance, at)) PARTITION BY RANGE (at)
+pack_value_hourly (tenant_id, device_id, pack_id, monitor_id, value_name, instance, hour,
+    n, sum, min, max, last, last_at,
+    PRIMARY KEY (device_id, pack_id, monitor_id, value_name, instance, hour)) PARTITION BY RANGE (hour)
+log_retention_settings.pack_history_days int NOT NULL DEFAULT 90 CHECK (7..730)
+```
+
+**State changes** are written by the worker in the evaluation pass, from
+the stored rule states before the pass and this pass's results
+(`packs.RuleTransitions`): every change of a rule summary; for instances,
+every change of the first 50 instances per device/pack/rule by name
+(`MaxTrackedInstances`) and every change into or out of warning/critical
+of any instance (so time in a bad state is exact for all of them); a
+result that appears changes from `none`, one that disappears (pack
+unassigned or undetected, rule off, instance gone) to `none`. At most 500
+per device and pass (`MaxTransitionsPerPass`, summaries first; the rest
+is logged). Only results of assigned, detected packs exist, so nothing
+else is recorded. Time in state is then exact: the state at the start of
+a period is the last change before it; if retention pruned it, the first
+change in the period says what it changed from; with no change at all,
+the stored current result (`device_rule_states.state_since`) holds.
+
+**Values**: the numeric values of the threshold rules enabled for the
+device and the values report sections read
+(`packs.HistorySamples`), from monitors with current data of positively
+detected packs, at most 20 instances per device/pack/monitor (the first
+by name; `MaxValueInstances`). The worker samples at most every 5 minutes
+per tenant (`packs.SampleEvery`) and upserts into the hour's row
+(n, sum, min, max, last); a sample less than 4.5 minutes after the
+series' last one is ignored, so several workers or a restart do not
+over-count. Reports aggregate hours into their buckets.
+
+**Expected volume per device and day**: state changes are sparse (a
+stable device writes none; a flapping container a few dozen, bounded by
+500 per pass). Value rows: one per series per hour — a typical server
+(CPU, memory, offline time, 3 mounts × usage and used bytes) has 9
+series → 216 rows/day (~25 KB), ~2,600 upserts/day; a Docker host with 20
+containers adds 20 restart-count series. With the default 90 days:
+≈ 20,000 rows per device.
+
+**Retention**: the worker's log retention pass (every 10 minutes per
+tenant) deletes history older than `pack_history_days` in batches of
+5000 per table (`store.PrunePackHistory`); default 90 days, 7–730,
+configured next to the job log retention (`GET/PUT
+/settings/log-retention`, field `pack_history_days`; Settings → Log
+retention). History is always bounded, unlike job logs (0 = keep).
+
 ## Assistant and MCP tools
 
 Assistant (`server/internal/api/assistant.go`):
@@ -987,14 +1204,21 @@ Assistant (`server/internal/api/assistant.go`):
   refuses assistant calls in any case — tested).
 
 Implemented as specified; `update_pack_assignment` reads the current
-assignment through `list_pack_assignments`.
+assignment through `list_pack_assignments`. Reports (read-only):
+`list_pack_reports` (GET /pack-reports), `run_pack_report` (GET
+/packs/{pack_id}/reports/{report_id}) and `get_rule_history` (GET
+/devices/{id}/rule-history); the system prompt points history questions
+("how often was it offline last month", "is the disk filling up") at them.
 
 MCP (`mcp/internal/tools`): `rmm_list_packs`, `rmm_get_pack`,
 `rmm_get_pack_knowledge`, `rmm_list_pack_assignments`,
 `rmm_get_pack_assignment`, `rmm_create_pack_assignment` (write),
 `rmm_update_pack_assignment` (write), `rmm_delete_pack_assignment` (write),
 `rmm_get_effective_packs` (replaces `rmm_get_effective_policy`),
-`rmm_get_device_health`, `rmm_get_alert_knowledge`. Remove
+`rmm_get_device_health`, `rmm_get_alert_knowledge`, and for reports
+(read-only) `rmm_list_pack_reports`, `rmm_run_pack_report`,
+`rmm_get_rule_history` (pack, report and rule ids validated client-side).
+Remove
 `rmm_list_policies`. (Done; pack ids are validated client-side so they
 cannot change the request path.) Imported packs are read-only over MCP:
 the list and get tools show them with `source`, `has_scripts`, `approval`
@@ -1261,3 +1485,24 @@ of the agent-side probes are reported (`state` + `reason`) every pass.
 17. **Registry key validation** (`HKLM\…`, no HKCU) was added with the
     agent phase; an imported pack stored earlier with another hive no
     longer parses and is skipped (logged) until it is updated.
+18. **History partitions.** Like `device_stats`, the history tables get
+    monthly partitions only from the migration (previous month to two
+    months ahead); later rows land in the default partition. Retention
+    deletes per tenant (tenants differ), so partitions are not dropped. A
+    partition-maintenance job (needs DDL rights the app role lacks) is
+    open for both.
+19. **Value resolution is hourly.** There is no raw (5-minute) table:
+    the device history's 24-hour view shows hourly min/avg/max. A raw tier
+    with a short retention could be added if wanted.
+20. **Large scopes.** Timeseries and value top lists read every series
+    of the scope's devices (capped at 200,000 buckets, then `truncated`)
+    and rank in Go; ranking in SQL would scale further. Reports over more
+    than 5000 devices are refused.
+21. **Value sampling is per tenant pass** (every 5 minutes after a pass
+    that recorded samples); devices evaluated in the same pass are sampled
+    together. Several workers are safe (the store ignores samples closer
+    than 4.5 minutes per series).
+22. **Thresholds drawn in fleet charts** are the effective ones only when
+    every device in scope runs the rule with the same levels; otherwise
+    the pack defaults (marked). Per-device threshold lines are on the
+    device health history.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/codex666-cenotaph/rmmagic/server/internal/auth"
+	"github.com/codex666-cenotaph/rmmagic/server/internal/packs"
 	"github.com/codex666-cenotaph/rmmagic/server/internal/store"
 )
 
@@ -171,6 +173,12 @@ type reportActivityJSON struct {
 	Details    json.RawMessage `json:"details"`
 }
 
+type reportPackHealthJSON struct {
+	PackID   string                  `json:"pack_id"`
+	PackName string                  `json:"pack_name"`
+	Rules    []packs.StateSummaryRow `json:"rules"`
+}
+
 type serviceReportJSON struct {
 	GeneratedAt time.Time            `json:"generated_at"`
 	From        time.Time            `json:"from"`
@@ -185,6 +193,11 @@ type serviceReportJSON struct {
 	Software    []reportSoftwareJSON `json:"software"`
 	// nil when the caller may not read the audit log.
 	Activity []reportActivityJSON `json:"activity"`
+
+	// Monitoring pack health over the period: per pack that monitored
+	// any device in scope, time per state of each rule (docs/PACKS.md
+	// "Reports"). Packs without history in the period are left out.
+	PackHealth []reportPackHealthJSON `json:"pack_health"`
 
 	AlertsTruncated   bool `json:"alerts_truncated"`
 	JobsTruncated     bool `json:"jobs_truncated"`
@@ -263,7 +276,7 @@ func (s *Server) handleServiceReport(w http.ResponseWriter, r *http.Request) {
 		GeneratedAt: now, From: from, To: to, LoadSince: loadFrom,
 		Sites: []reportSiteJSON{}, Devices: []reportDeviceJSON{},
 		Alerts: []reportAlertJSON{}, Jobs: []reportJobJSON{},
-		Daily: []reportDayJSON{}, Software: []reportSoftwareJSON{},
+		Daily: []reportDayJSON{}, Software: []reportSoftwareJSON{}, PackHealth: []reportPackHealthJSON{},
 	}
 
 	err := s.Store.WithTenant(ctx, p.TenantID, func(tx pgx.Tx) error {
@@ -501,6 +514,10 @@ func (s *Server) handleServiceReport(w http.ResponseWriter, r *http.Request) {
 			out.Software = append(out.Software, reportSoftwareJSON(it))
 		}
 
+		if out.PackHealth, err = servicePackHealth(ctx, tx, packSet, devices, from, to, now); err != nil {
+			return err
+		}
+
 		// Activity: audit entries on the customer, its sites and devices,
 		// for callers who may read the audit log.
 		if customerID != nil && requireInTx(ctx, tx, auth.PermAuditRead, auth.TenantScope()) == nil {
@@ -677,4 +694,27 @@ func optStr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// servicePackHealth computes a state summary per pack for the service
+// report: every pack with history (state changes or current results) on
+// the devices in the period.
+func servicePackHealth(ctx context.Context, tx pgx.Tx, set store.PackSet, devices []store.Device, from, to, now time.Time) ([]reportPackHealthJSON, error) {
+	out := []reportPackHealthJSON{}
+	if len(devices) == 0 || len(devices) > packReportMaxDevices {
+		return out, nil
+	}
+	for _, pk := range set.All.List() {
+		rep := &packs.Report{ID: "health", Name: "Health", Sections: []packs.ReportSection{{Type: packs.SectionStateSummary}}}
+		res, _, err := runPackReport(ctx, tx, set, pk, rep, devices, from, to, now)
+		if err != nil {
+			return nil, err
+		}
+		sec := res.Sections[0]
+		if sec.Empty {
+			continue
+		}
+		out = append(out, reportPackHealthJSON{PackID: pk.ID, PackName: pk.Name, Rules: sec.States})
+	}
+	return out, nil
 }

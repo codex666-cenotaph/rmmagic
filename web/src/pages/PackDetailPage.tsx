@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as api from "../api/client";
 import { useAuth } from "../auth";
 import { EmptyState, ErrorText, fmtRelative, fmtTime, PageHeader, SectionHeader } from "../components/ui";
@@ -17,6 +17,7 @@ import {
   StateBadge,
 } from "../components/packs";
 import { AssignmentGroups, newAssignmentUrl, PACKS_BASE, SourceBadge } from "./PacksPage";
+import { PackReports, SECTION_LABEL } from "../components/packReport";
 
 // PackDetailPage shows one pack: what it detects, its monitors, its rules
 // with their defaults and knowledge, where it is assigned and how its rules
@@ -25,6 +26,14 @@ export function PackDetailPage() {
   const { packId = "" } = useParams<{ packId: string }>();
   const { can, hasTenantWide } = useAuth();
   const canManage = hasTenantWide("policies.manage");
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "reports" ? "reports" : "overview";
+  const setTab = (t: string) => {
+    const next = new URLSearchParams(params);
+    if (t === "overview") next.delete("tab");
+    else next.set("tab", t);
+    setParams(next, { replace: true });
+  };
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [updating, setUpdating] = useState(false);
@@ -111,6 +120,60 @@ export function PackDetailPage() {
         />
       )}
       {pack.source === "imported" && pack.has_scripts && <PackApproval pack={pack} manifest={q.data!.manifest} />}
+
+      <div className="tabs" role="tablist" aria-label="Pack views">
+        {(
+          [
+            ["overview", "Overview"],
+            ["reports", `Reports${(pack.reports ?? []).length ? ` (${(pack.reports ?? []).length})` : ""}`],
+          ] as [string, string][]
+        ).map(([t, label]) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "reports" &&
+        (can("devices.read") ? (
+          <PackReports packId={pack.id} />
+        ) : (
+          <p className="muted">Running reports needs permission to read devices.</p>
+        ))}
+      {tab === "overview" && (
+        <PackOverview
+          pack={pack}
+          knowledge={knowledge}
+          canManage={canManage}
+          canDevices={can("devices.read")}
+          assignments={assignments}
+          packs={packs.data?.packs}
+          onReports={() => setTab("reports")}
+        />
+      )}
+    </div>
+  );
+}
+
+function PackOverview({
+  pack,
+  knowledge,
+  canManage,
+  canDevices,
+  assignments,
+  packs,
+  onReports,
+}: {
+  pack: api.Pack;
+  knowledge: Map<string, string>;
+  canManage: boolean;
+  canDevices: boolean;
+  assignments: { data?: { assignments: api.PackAssignment[] }; error: unknown; isLoading: boolean };
+  packs?: api.Pack[];
+  onReports: () => void;
+}) {
+  return (
+    <>
 
       <div className="card">
         <dl className="meta-grid">
@@ -206,14 +269,25 @@ export function PackDetailPage() {
         ))}
       </section>
 
-      {(pack.reports ?? []).length > 0 && (
+      {((pack.reports ?? []).length > 0 || (pack.invalid_reports ?? []).length > 0) && (
         <section className="page-section">
-          <SectionHeader title="Reports" description="Report definitions of the pack. Not run yet." />
+          <SectionHeader title="Reports" description="Report definitions of the pack, run over the recorded monitoring history on the Reports tab." />
           <ul className="rule-list">
             {(pack.reports ?? []).map((r) => (
-              <li key={r.id}>{r.name}</li>
+              <li key={r.id}>
+                <button type="button" className="link" onClick={onReports}>
+                  {r.name}
+                </button>
+                <span className="muted"> — {r.sections.map((x) => x.title || SECTION_LABEL[x.type]).join(" · ")}</span>
+              </li>
             ))}
           </ul>
+          {(pack.invalid_reports ?? []).length > 0 && (
+            <p className="warn-text">
+              Ignored report entries (written before the report format existed; update the pack to fix them):{" "}
+              {(pack.invalid_reports ?? []).join("; ")}
+            </p>
+          )}
         </section>
       )}
 
@@ -240,15 +314,15 @@ export function PackDetailPage() {
         {(assignments.data?.assignments ?? []).length > 0 && (
           <AssignmentGroups
             assignments={assignments.data!.assignments}
-            packs={packs.data?.packs ?? [pack]}
+            packs={packs ?? [pack]}
             canManage={canManage}
             showPack={false}
           />
         )}
       </section>
 
-      {can("devices.read") && <FleetStates pack={pack} />}
-    </div>
+      {canDevices && <FleetStates pack={pack} />}
+    </>
   );
 }
 

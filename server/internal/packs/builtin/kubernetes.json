@@ -2,7 +2,7 @@
   "format_version": 1,
   "id": "core.kubernetes",
   "name": "Kubernetes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "app",
   "parent": "os",
   "description": "The kubelet of the host and, on control-plane hosts, cluster nodes and failing pods. Applies where agent discovery found Kubernetes.",
@@ -21,5 +21,8 @@
       "params": {},
       "knowledge": "## Kubernetes problem\n\nFires for an unhealthy kubelet, an unreachable API server, nodes that are NotReady or under pressure, and failing pods (CrashLoopBackOff, ImagePullBackOff, Failed/Evicted, Unschedulable). Params: `namespaces` / `ignore_namespaces` (globs for pod alerts), `restart_threshold` (also alert on pods restarted at least n times), `severity`.\n\nWorker nodes only see their own kubelet; cluster-wide alerts come from control-plane hosts (once per control-plane host).\n\n**Check**\n1. Kubelet: `systemctl status kubelet` (or k3s/rke2), `journalctl -u kubelet -n 100`.\n2. Nodes: `kubectl get nodes`, `kubectl describe node <name>` (Conditions: Ready, MemoryPressure, DiskPressure, PIDPressure).\n3. Pods: `kubectl -n <ns> describe pod <pod>`, `kubectl -n <ns> logs <pod> --previous`.\n\n**Fix**\n- CrashLoopBackOff: fix the application error in the logs or the configuration it reads.\n- ImagePullBackOff: image name/tag, registry credentials, registry reachability.\n- Pressure: free disk (images: `crictl rmi --prune`) or memory on the node."
     }
+  ],
+  "reports": [
+    {"id": "cluster", "name": "Kubernetes health", "description": "Time the kubelet, API and nodes spent in a bad state, the worst nodes and the alerts of the period.", "sections": [{"type": "state_summary", "title": "Kubernetes health over the period"}, {"type": "top_instances", "title": "Nodes longest not Ready", "rule": "health", "limit": 10}, {"type": "alerts", "title": "Kubernetes alerts (nodes and pods)"}, {"type": "current_state", "title": "Nodes now"}]}
   ]
 }

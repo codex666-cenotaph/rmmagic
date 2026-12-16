@@ -228,13 +228,13 @@ func TestDigestIgnoresRawJSONSpelling(t *testing.T) {
 		"monitors":[{"id":"services","source":"builtin","builtin":"services"}],
 		"rules":[{"id":"chrony","name":"chrony","kind":"builtin","evaluator":"service_state","monitor":"services",
 		          "params":{"severity":"critical","services":["chronyd"]}}],
-		"reports":[{"name":"Inventory","id":"inv","limit":1e2}]}`
+		"reports":[{"name":"Inventory","id":"inv","sections":[{"type":"current_state","limit":100}]}]}`
 	const b = `{"format_version":1,"id":"acme.ntp","name":"NTP","version":"1.0.0","kind":"app","parent":"os",
 		"detection":{"probes":[{"type":"service","name":"chronyd"}]},
 		"monitors":[{"id":"services","source":"builtin","builtin":"services"}],
 		"rules":[{"id":"chrony","name":"chrony","kind":"builtin","evaluator":"service_state","monitor":"services",
 		          "params":{"services":["chronyd"], "severity":"critical"}}],
-		"reports":[{"id":"inv","limit":100,"name":"Inventory"}]}`
+		"reports":[{"id":"inv","sections":[{"limit":100,"type":"current_state"}],"name":"Inventory"}]}`
 	pa, err := Parse([]byte(a))
 	if err != nil {
 		t.Fatal(err)

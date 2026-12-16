@@ -40,6 +40,12 @@ func TestAssistantToolBuildsPaths(t *testing.T) {
 		{"get_alert_knowledge", map[string]any{"alert_id": "33333333-3333-3333-3333-333333333333"},
 			"GET", "/api/v1/alerts/33333333-3333-3333-3333-333333333333/knowledge"},
 		{"create_pack_assignment", map[string]any{"pack_id": "core.disk", "scope_type": "tenant"}, "POST", "/api/v1/pack-assignments"},
+		{"run_pack_report", map[string]any{"pack_id": "core.agent", "report_id": "availability", "scope": "customer",
+			"scope_id": "22222222-2222-2222-2222-222222222222", "from": "2026-11-01"},
+			"GET", "/api/v1/packs/core.agent/reports/availability?from=2026-11-01&scope=customer&scope_id=22222222-2222-2222-2222-222222222222"},
+		{"get_rule_history", map[string]any{"device_id": "11111111-1111-1111-1111-111111111111", "pack_id": "core.disk", "rule_id": "usage", "instance": "/"},
+			"GET", "/api/v1/devices/11111111-1111-1111-1111-111111111111/rule-history?instance=%2F&pack_id=core.disk&rule_id=usage"},
+		{"list_pack_reports", nil, "GET", "/api/v1/pack-reports"},
 		{"update_pack_assignment", map[string]any{"assignment_id": "44444444-4444-4444-4444-444444444444", "scope_type": "tenant"},
 			"PUT", "/api/v1/pack-assignments/44444444-4444-4444-4444-444444444444"},
 	}
@@ -223,5 +229,17 @@ func TestAssistantPackAssignmentBody(t *testing.T) {
 	}
 	if _, _, _, err := tl.build(map[string]any{"pack_id": "core.disk", "scope_type": "site", "scope_id": "x"}); err == nil {
 		t.Fatal("bad scope_id must be an error")
+	}
+}
+
+func TestAssistantPackReportRejectsBadIDs(t *testing.T) {
+	tl := findTool(t, "run_pack_report")
+	for _, a := range []map[string]any{
+		{"pack_id": "../users", "report_id": "x"},
+		{"pack_id": "core.disk", "report_id": "../../users"},
+	} {
+		if _, _, _, err := tl.build(a); err == nil {
+			t.Errorf("%v accepted", a)
+		}
 	}
 }

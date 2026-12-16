@@ -2,7 +2,7 @@
   "format_version": 1,
   "id": "core.memory",
   "name": "Memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "hardware",
   "parent": "device",
   "description": "Memory usage from the agent's stats.",
@@ -26,5 +26,8 @@
       "message": "Memory usage on {hostname} is {value}% (threshold {threshold}%)",
       "knowledge": "## High memory usage\n\nThe used share of physical memory in the latest sample is at or above the threshold.\n\n**Check**\n1. Which processes hold the memory? Linux: `ps aux --sort=-rss | head` and `free -m` (page cache counts as available); Windows: Task Manager > Details sorted by memory.\n2. Is a process growing without bound (leak)? Compare with the Stats graph over days.\n3. Is the machine swapping/paging heavily? That is what makes it slow.\n\n**Fix**\n- Restart the leaking service and report the leak to its vendor.\n- Databases and caches use memory on purpose (SQL Server, Elasticsearch): cap them in their own configuration or raise the threshold for that device.\n- Add memory when the working set has simply grown."
     }
+  ],
+  "reports": [
+    {"id": "utilisation", "name": "Memory utilisation", "description": "Memory usage over the period against the thresholds, time above them and the alerts.", "sections": [{"type": "timeseries", "title": "Memory usage", "monitor": "memory", "value": "usage_pct", "rule": "usage", "limit": 8}, {"type": "state_summary", "title": "Time per state"}, {"type": "alerts", "title": "Memory alerts"}, {"type": "current_state", "title": "Memory now"}]}
   ]
 }

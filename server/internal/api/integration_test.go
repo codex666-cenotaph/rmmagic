@@ -347,7 +347,7 @@ func testAlertScoping(t *testing.T, ctx context.Context, priv *store.Store, tena
 	}
 	tech.get(t, "/api/v1/alerts/"+otherAlert, 404)
 	if k := tech.get(t, "/api/v1/alerts/"+ownAlert+"/knowledge", 200); k["pack_id"] != "core.agent" ||
-		k["rule_name"] != "Device offline" || k["pack_version"] != "1.0.0" || k["knowledge"] == "" {
+		k["rule_name"] != "Device offline" || k["pack_version"] != "1.1.0" || k["knowledge"] == "" {
 		t.Fatalf("alert knowledge: %v", k)
 	}
 	tech.get(t, "/api/v1/alerts/"+otherAlert+"/knowledge", 404)
@@ -423,8 +423,9 @@ func testPolicyJSONShape(t *testing.T, alpha *client) {
 	if know["pack_name"] != "Disks" || len(know["rules"].([]any)) != 1 {
 		t.Fatalf("knowledge: %v", know)
 	}
-	if n := len(alpha.get(t, "/api/v1/packs/core.disk/reports", 200)["reports"].([]any)); n != 0 {
-		t.Fatalf("reports: %d", n)
+	if reps := alpha.get(t, "/api/v1/packs/core.disk/reports", 200)["reports"].([]any); len(reps) != 1 ||
+		reps[0].(map[string]any)["id"] != "capacity" || len(reps[0].(map[string]any)["sections"].([]any)) == 0 {
+		t.Fatalf("reports: %v", reps)
 	}
 	alpha.get(t, "/api/v1/packs/core.nope", 404)
 	alpha.get(t, "/api/v1/policies", 404)
@@ -437,7 +438,7 @@ func testPolicyJSONShape(t *testing.T, alpha *client) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Disposition") != `attachment; filename="core.disk-1.0.0.json"` {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Disposition") != `attachment; filename="core.disk-1.1.0.json"` {
 		t.Fatalf("export: %d %v", resp.StatusCode, resp.Header)
 	}
 	var manifest map[string]any

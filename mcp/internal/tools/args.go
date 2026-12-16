@@ -68,6 +68,22 @@ func (a args) packID(key string) (string, error) {
 	return s, nil
 }
 
+// localIDPattern is the syntax of rule, monitor and report ids within a
+// pack (docs/PACKS.md).
+var localIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// localID returns the value at key validated as a rule or report id.
+func (a args) localID(key string) (string, error) {
+	s, ok := a[key].(string)
+	if !ok || s == "" {
+		return "", fmt.Errorf("%s is required", key)
+	}
+	if len(s) > 64 || !localIDPattern.MatchString(s) {
+		return "", fmt.Errorf("%s is not a valid id: %q", key, s)
+	}
+	return s, nil
+}
+
 // stringSlice returns the value at key as a []string, accepting a JSON
 // array of strings.
 func (a args) stringSlice(key string) ([]string, error) {

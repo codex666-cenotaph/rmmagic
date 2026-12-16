@@ -69,6 +69,19 @@
     }
   ],
   "reports": [
-    {"id": "database_inventory", "name": "Database inventory"}
+    {
+      "id": "database_health",
+      "name": "Database health",
+      "description": "Availability of the SQL Server service, time each database spent outside ONLINE, transaction log trend and the alerts of the period.",
+      "sections": [
+        {"type": "availability", "title": "SQL Server service availability", "rule": "engine_service"},
+        {"type": "state_summary", "title": "Time in state per rule"},
+        {"type": "top_instances", "title": "Databases longest not online", "rule": "database_online", "limit": 10},
+        {"type": "top_instances", "title": "Fullest transaction logs", "by": "value", "monitor": "databases", "value": "log_used_pct", "stat": "max", "limit": 10},
+        {"type": "timeseries", "title": "Transaction log usage", "monitor": "databases", "value": "log_used_pct", "rule": "log_usage", "limit": 8},
+        {"type": "alerts", "title": "Alerts"},
+        {"type": "current_state", "title": "Databases now", "rules": ["database_online", "log_usage"]}
+      ]
+    }
   ]
 }

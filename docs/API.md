@@ -538,7 +538,9 @@ merge semantics, health tree, JSON shapes) is docs/PACKS.md.
 | GET /packs/{pack_id} | policies.read | `{pack: Pack, manifest}` |
 | GET /packs/{pack_id}/export | policies.read | the manifest (canonical form) as a JSON download (`<pack_id>-<version>.json`); re-imports with the same digest |
 | GET /packs/{pack_id}/knowledge | alerts.read | `{pack_id, pack_name, version, rules: [{rule_id, name, knowledge}]}` |
-| GET /packs/{pack_id}/reports | policies.read | `{reports: [...]}` (reserved) |
+| GET /packs/{pack_id}/reports | policies.read | `{reports: [Report], invalid_reports: [string]}` — the pack's report definitions (docs/PACKS.md "Reports"); `invalid_reports` lists entries of a manifest stored before 0.1.1 that do not match the format (ignored) |
+| GET /packs/{pack_id}/reports/{report_id}?scope=&scope_id=&from=&to= | devices.read (on the scope) | runs a report over the recorded history. `scope`: `tenant` (default: every device the caller can see), `customer`, `site` (devices.read on that whole customer / site) or `device`, with `scope_id`. Period as for `/reports/service` (default 30 days, at most 366). → `{pack_id, pack_name, pack_version, report, scope: {type, id, name}, from, to, generated_at, devices, history_days, truncated, sections: [SectionResult]}`; 400 for a bad scope or period or more than 5000 devices; 404 for an unknown pack, report or scope target |
+| GET /pack-reports | devices.read | `{packs: [{pack_id, pack_name, kind, source, usable, reports: [Report], invalid_reports, rules: [{id, name}]}]}` — every pack's report definitions, for report pickers |
 | POST /packs[?dry_run=true] | policies.manage (tenant-wide) | body: the manifest (`application/json`, at most 1 MiB) → 201 `{pack}`; 400 with the validation message (unknown fields, `core.` prefix reserved, size); 409 if the id is already imported. Packs with scripts start `approval: pending`. `dry_run=true` validates only → 200 `{pack, warnings: []}`. Audit `pack.import` |
 | PUT /packs/{pack_id}[?dry_run=true] | policies.manage (tenant-wide) | body: the new manifest (same id) → 200 `{pack, warnings: [string]}`; a content change of a pack with scripts resets approval to `pending`; `warnings`: approval reset, rules removed, assignments whose overrides no longer validate (kept, rule held). Built-in ids 400. `dry_run=true` stores nothing. Audit `pack.update` |
 | POST /packs/{pack_id}/approve | policies.manage **and** scripts.manage (tenant-wide); dashboard sessions only — API tokens and the assistant get 403 | `{digest}` (the digest that was reviewed) → 200 `{pack}`; 409 when the pack changed since or has no scripts. Audit `pack.approve` with the digest |
@@ -553,6 +555,7 @@ merge semantics, health tree, JSON shapes) is docs/PACKS.md.
 | GET /devices/{id}/pack-results | devices.read (device) | what the agent reported for its packs: `{bundle: {fetched_at, issued_at, pack_ids} \| null, detections: [{pack_id, probe_index, probe_type, state, reason, reported_at, current}], monitors: [{pack_id, monitor_id, monitor_name, interval_s, started_at, finished_at, collected_at, exit_code, timed_out, error, output, output_bytes, truncated, current, stale}]}` — `error` non-empty = failed run (rules unknown); `output` is the parsed script output; `current` = reported for the pack's approved digest |
 | GET /devices/{id}/pack-results/{pack_id}/{monitor_id}/output | scripts.read (device) | `{pack_id, monitor_id, finished_at, exit_code, stdout, stderr, truncated}` — raw output of the last run (stdout ≤ 64 KiB, stderr ≤ 8 KiB) |
 | GET /health/rules?pack_id=&rule_id=&state= | devices.read (scope-filtered) | `{rules: [{device_id, hostname, pack_id, rule_id, instance, state, message, value, state_since}]}`, worst first, at most 1000 |
+| GET /devices/{id}/rule-history?pack_id=&rule_id=&instance=&from=&to= | devices.read (device) | one rule result's history (default the last 7 days): `{device_id, pack_id, rule_id, rule_name, instance, from, to, intervals: [{from, to, state}], seconds: {healthy, warning, critical, unknown}, changes: [{at, from, to}], series: {monitor_id, value, unit, format, bucket_s, points: [{t, min, avg, max}], operator, warning, critical} \| null}` — `state` includes `none` (no result: pack not assigned/detected); `series` only for numeric threshold rules, with the device's effective thresholds |
 
 Agent endpoints (device Ed25519 body signature, like `/agent/v1/stats`;
 agents built before 0.1.1 never call them). Details: docs/PACKS.md,
@@ -582,7 +585,7 @@ webhooks send `alert.<event>` with `assignment_id`, `pack_id`, `rule_id`,
 
 | Method & path | Permission | Notes |
 |---|---|---|
-| GET /reports/service?customer=&from=&to= | devices.read | A service report: everything that happened on a customer's endpoints in a period. `from`/`to` are RFC 3339 or `YYYY-MM-DD` (`to` exclusive; default the last 30 days; at most 366 days). With `customer` the caller needs devices.read on the whole customer; without it the report covers every visible device. Returns `{generated_at, from, to, load_since, customer, sites, devices, alerts, jobs, daily, software, activity, alerts_truncated, jobs_truncated, activity_truncated}` |
+| GET /reports/service?customer=&from=&to= | devices.read | A service report: everything that happened on a customer's endpoints in a period. `from`/`to` are RFC 3339 or `YYYY-MM-DD` (`to` exclusive; default the last 30 days; at most 366 days). With `customer` the caller needs devices.read on the whole customer; without it the report covers every visible device. Returns `{generated_at, from, to, load_since, customer, sites, devices, alerts, jobs, daily, software, activity, pack_health, alerts_truncated, jobs_truncated, activity_truncated}` |
 
 - `devices[]`: inventory (OS, hardware, serial, app count), current health and
   patch state (`patch: {state, pending, security, reboot_required, …}`), and
@@ -590,6 +593,10 @@ webhooks send `alert.<event>` with `assignment_id`, `pack_id`, `rule_id`,
   `cpu_avg/cpu_max/mem_avg/mem_max`, `disk_pct` (fullest volume at the last
   sample), and counts of alerts and jobs. Devices enrolled after the period
   are left out.
+- `pack_health[]`: per monitoring pack with history on the devices in the
+  period, `{pack_id, pack_name, rules: [{rule_id, rule_name, devices,
+  seconds: {healthy, warning, critical, unknown}, healthy_pct, incidents}]}`
+  (a pack report `state_summary` section; docs/PACKS.md "Reports").
 - `alerts[]`: alerts open at any point in the period, with `duration_s`
   (to resolution, or to the end of the period while open), `rule_type`,
   `pack_id`, `rule_id`, `instance`, `pack_name`, `rule_name` (pack fields

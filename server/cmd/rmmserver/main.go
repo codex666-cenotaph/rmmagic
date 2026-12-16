@@ -242,21 +242,7 @@ func runServe(log *slog.Logger) {
 				srv.Assistant = api.NewAssistant(key, os.Getenv("RMM_ASSISTANT_MODEL"))
 				log.Info("AI assistant enabled")
 			}
-			mux.Handle("/api/v1/", srv.Handler())
-			mux.Handle("/agent/v1/enroll", srv.Handler())
-			mux.Handle("/agent/v1/stats", srv.Handler())
-			mux.Handle("/agent/v1/inventory", srv.Handler())
-			mux.Handle("/agent/v1/discovery", srv.Handler())
-			mux.Handle("/agent/v1/monitors", srv.Handler())
-			// Monitoring packs, agent phase: signed bundle, results.
-			mux.Handle("/agent/v1/packs", srv.Handler())
-			mux.Handle("/agent/v1/pack-results", srv.Handler())
-			// Subtree mount so the {id} download route reaches the API mux.
-			mux.Handle("/agent/v1/releases/", srv.Handler())
-			// Hardware collectors (rmmcollector): enroll, targets, snapshots.
-			mux.Handle("/collector/v1/", srv.Handler())
-			// Public installer downloads (latest agent binary per os/arch).
-			mux.Handle("/releases/", srv.Handler())
+			mountAPI(mux, srv.Handler())
 			// Register the agent binaries compiled into this image (signed
 			// with RMM_UPDATE_SIGNING_KEY) so every deploy ships its agent.
 			srv.RegisterBundledAgentsWithRetry(ctx,

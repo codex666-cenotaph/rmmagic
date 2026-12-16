@@ -77,7 +77,8 @@ type packJSON struct {
 	Detection       packs.Detection   `json:"detection"`
 	Monitors        []packMonitorJSON `json:"monitors"`
 	Rules           []packRuleJSON    `json:"rules"`
-	Reports         []json.RawMessage `json:"reports"`
+	Reports         []packs.Report    `json:"reports"`
+	InvalidReports  []string          `json:"invalid_reports"`
 }
 
 func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
@@ -85,10 +86,8 @@ func toPackJSON(p *packs.Pack, row *store.ImportedPack, count int) packJSON {
 		ID: p.ID, Name: p.Name, Version: p.Version, Kind: p.Kind, Parent: p.Parent,
 		Description: p.Description, Vendor: p.Vendor, Source: "builtin", Digest: p.Digest(),
 		HasScripts: p.HasScripts(), Approval: store.PackApprovalNotRequired, AssignmentCount: count,
-		Detection: p.Detection, Monitors: []packMonitorJSON{}, Rules: []packRuleJSON{}, Reports: p.Reports,
-	}
-	if out.Reports == nil {
-		out.Reports = []json.RawMessage{}
+		Detection: p.Detection, Monitors: []packMonitorJSON{}, Rules: []packRuleJSON{}, Reports: reportDefs(p),
+		InvalidReports: append([]string{}, p.InvalidReports()...),
 	}
 	if row != nil {
 		created := row.CreatedAt
@@ -256,17 +255,6 @@ func (s *Server) handlePackKnowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handlePackReports(w http.ResponseWriter, r *http.Request) {
-	reports := []json.RawMessage{}
-	if !s.withPack(w, r, func(_ pgx.Tx, _ store.PackSet, p *packs.Pack, _ *store.ImportedPack) error {
-		reports = append(reports, p.Reports...)
-		return nil
-	}) {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
 }
 
 // --- assignments ---

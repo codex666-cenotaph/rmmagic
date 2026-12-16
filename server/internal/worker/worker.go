@@ -56,6 +56,9 @@ type Worker struct {
 	// lastDecommission: per tenant, when offline devices were last
 	// checked for automatic decommissioning (same cadence as lastPrune).
 	lastDecommission sync.Map
+	// lastValueSample: per tenant, when pack value history was last
+	// sampled (packs.SampleEvery).
+	lastValueSample sync.Map
 
 	// Blobs holds agent release binaries; old ones are deleted when the
 	// catalog is trimmed. nil trims catalog rows only.
@@ -276,13 +279,24 @@ func mustJSONRaw(v map[string]any) json.RawMessage {
 
 // pruneLogs applies the tenant's log retention: finished jobs (and their
 // output and CloudManager task records) older than the configured number
-// of days are deleted. Runs at most every pruneEvery per tenant.
+// of days are deleted, and monitoring pack history older than
+// pack_history_days. Runs at most every pruneEvery per tenant.
 func (w *Worker) pruneLogs(ctx context.Context, tenantID uuid.UUID, now time.Time) error {
 	if last, ok := w.lastPrune.Load(tenantID); ok && now.Sub(last.(time.Time)) < pruneEvery {
 		return nil
 	}
 	w.lastPrune.Store(tenantID, now)
 	return w.Store.WithTenant(ctx, tenantID, func(tx pgx.Tx) error {
+		// Monitoring pack history (always bounded; default 90 days).
+		hdays, err := store.GetPackHistoryDays(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if n, err := store.PrunePackHistory(ctx, tx, now.AddDate(0, 0, -hdays), pruneBatch); err != nil {
+			return err
+		} else if n > 0 {
+			w.Log.Info("pruned pack history", "tenant_id", tenantID, "rows", n, "retention_days", hdays)
+		}
 		days, err := store.GetJobLogDays(ctx, tx)
 		if err != nil || days == 0 {
 			return err
