@@ -219,7 +219,23 @@ Without the timer: `deploy/redeploy.sh --channel beta`, or set
 ## Rolling back
 
 Databases migrate forward only, so the safe rollback is the next build
-with a fix. If a site must go back, restore its database backup from
-before the update, then `deploy/redeploy.sh --channel <channel> --force`
-after deleting the bad tag, or deploy the older version by hand with
-`IMAGE_TAG=<version> deploy/redeploy.sh --no-sync`.
+with a fix. If a site must go back, it needs the database from before the
+update as well as the older images. `deploy/redeploy.sh` (and `deploy.sh`)
+save that database to `deploy/backups/` before every deploy
+(`deploy/db-backup.sh`, see the README), so:
+
+    deploy/db-backup.sh list
+    deploy/db-backup.sh restore <file> --rollback
+
+restores the backup, checks out the release tag of the version it was
+taken on and deploys that version. Everything written since the backup is
+lost. Right after a failed update the file is `latest`.
+
+A site on the auto-update timer deploys the newest release again on its
+next run: stop the timer first (`sudo systemctl disable --now
+rmmagic-update.timer`) and start it again once a fixed build is out, or
+delete the bad tag. `--rollback` does not cross a Postgres major-version
+upgrade; the pre-upgrade volume is kept for that.
+
+To deploy an older version by hand instead:
+`git checkout v<version> && IMAGE_TAG=<version> deploy/redeploy.sh --no-sync`.

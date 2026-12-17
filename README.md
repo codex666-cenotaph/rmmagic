@@ -237,6 +237,39 @@ the copy, and every table's row count is checked afterwards. The old
 `docker volume rm <project>_pgdata` once you're happy. `make dev-stack` does
 the same for the local dev stack.
 
+### Database backups and going back a version
+
+`deploy/db-backup.sh` writes compressed backups of the database to
+`deploy/backups/` on the host and restores them. `deploy.sh` and
+`deploy/redeploy.sh` take one before every deploy, since migrations only go
+forward; the newest 10 are kept (`RMM_BACKUP_KEEP`).
+
+    deploy/db-backup.sh backup --note "before the import"
+    deploy/db-backup.sh list
+    deploy/db-backup.sh restore latest --rollback    # database and release it was taken on
+    deploy/db-backup.sh restore rmm-20261216T033000Z-0.1.0.tar
+
+A backup is one `.tar` with a `pg_dump` custom-format dump (gzip level 9),
+the cluster's roles, and a manifest naming the rmmagic version, schema
+migration and Postgres version it was taken on. It is taken while the stack
+runs.
+
+`restore` stops the server, backs up the current database, restores the
+backup beside it and only then drops the old one, so a failed restore leaves
+the database as it was. With `--rollback` it then checks out the release
+tag of the backup's version and deploys that. Without it, the stack is
+started when the backup's schema is the one the current checkout runs;
+otherwise the server stays stopped and the script prints how to go back to
+the backup's version, or forward again on the current one (`--start`).
+
+Each restore first adds a backup of the database it replaces, so after one,
+`latest` is that backup: name the file you want. A backup can't be restored
+into an older Postgres major version than it was taken on. The backups hold
+all tenant data and password hashes (directory mode 700); they do not hold
+the env file's secrets, such as `RMM_MASTER_KEY`, or the MinIO volume, and
+they are on the same disk as the database: copy them elsewhere for disaster
+recovery. For the dev stack add `--compose-file docker-compose.yml`.
+
 ## Docker & Kubernetes monitoring
 
 Agents discover installed software at start and every 6 hours

@@ -8,7 +8,9 @@
 #               (docs/RELEASING.md)
 #   2. pull     docker compose pull (fetches the latest images from GHCR)
 #   3. restart  docker compose up -d --wait (migrations run inside the container);
-#               first moves the Postgres data to a new major version if needed
+#               first backs up the database to deploy/backups (deploy/db-backup.sh;
+#               restore it with `deploy/db-backup.sh restore latest --rollback`)
+#               and moves the Postgres data to a new major version if needed
 #
 # Configuration comes from the environment, optionally via an env file
 # (default: deploy/rmmagic.env — see deploy/rmmagic.env.example). Secrets
@@ -33,6 +35,7 @@
 #     --build           build images from source instead of pulling from registry
 #     --no-sync         skip the git resync
 #     --no-restart      skip docker compose up
+#     --no-backup       don't back up the database first (or RMM_BACKUP_BEFORE_DEPLOY=0)
 #     -h, --help        show this help
 
 set -euo pipefail
@@ -52,6 +55,7 @@ ALLOW_DIRTY=0
 DO_BUILD=0
 DO_SYNC=1
 DO_RESTART=1
+DO_BACKUP=1
 
 # --- arg parsing -----------------------------------------------------------
 while [[ $# -gt 0 ]]; do
@@ -64,7 +68,8 @@ while [[ $# -gt 0 ]]; do
     --build)       DO_BUILD=1; shift ;;
     --no-sync)     DO_SYNC=0; shift ;;
     --no-restart)  DO_RESTART=0; shift ;;
-    -h|--help)     sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-backup)   DO_BACKUP=0; shift ;;
+    -h|--help)     sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -194,6 +199,16 @@ fi
 
 # --- 3. restart ------------------------------------------------------------
 if [[ "$DO_RESTART" == 1 ]]; then
+  # The new version's migrations can't be undone, so keep a way back: a
+  # compressed dump of the database as the running version leaves it
+  # (nothing to do on a first install, when Postgres isn't running yet).
+  if [[ "$DO_BACKUP" == 1 && "${RMM_BACKUP_BEFORE_DEPLOY:-1}" != 0 ]]; then
+    "$REPO_ROOT/deploy/db-backup.sh" backup --if-running \
+      --note "before deploying ${RMM_DEPLOY_VERSION:-$(git rev-parse --short HEAD)}" \
+      --env-file "$ENV_FILE" --compose-file "$COMPOSE_FILE" \
+      || die "Database backup failed (see above); nothing was changed. Fix it, or skip the backup with --no-backup."
+  fi
+
   # A Postgres major-version bump can't reuse the old data volume; copy it
   # to the new version first (no-op when there is nothing to migrate).
   # shellcheck source=lib/postgres-upgrade.sh
